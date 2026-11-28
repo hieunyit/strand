@@ -16,10 +16,12 @@ type Config struct {
 	TableLevelThreshold int // Mặc định: 50.000 khóa/bảng/Txn
 	WritesetBudget      int // Mặc định: 2.000.000 entry
 	MaxHoles            int // Mặc định: 4.096
-	// MaxPending / MaxPendingBytes: trần số Txn và tổng phần RAM (heldBytes: Txn.Bytes, hoặc ước lượng
-	// khóa + metadata với Txn tràn đĩa) của Txn đang chờ phụ thuộc trong DAG (chưa emit). Cùng với trần
-	// entry khóa giữ theo seq (≤ WritesetBudget), đây là backpressure của Admit (invariant: CO-2,
-	// review R09): một Txn kẹt ở target không làm RAM tăng vô hạn.
+	// MaxPending: trần số Txn đang chờ phụ thuộc trong DAG (chưa emit). MaxPendingBytes: trần tổng phần
+	// RAM (heldBytes: Txn.Bytes, hoặc ước lượng khóa + metadata với Txn tràn đĩa) của MỌI Txn đã nhận mà
+	// chưa Done — chờ trong DAG, đã sẵn sàng (readyCh, overflow, hàng đợi strict, batch của writer) hay
+	// đang ghi. Trước đây chỉ Txn chờ trong DAG được tính: target chậm + Txn độc lập thì hàng nghìn Txn đã
+	// sẵn sàng nằm trong RAM ngoài trần (review OOM). Cùng với trần entry khóa giữ theo seq (≤
+	// WritesetBudget), đây là backpressure của Admit (invariant: CO-2, review R09).
 	MaxPending      int   // Mặc định: 65.536
 	MaxPendingBytes int64 // Mặc định: 512 MiB
 	// Serial: mọi Txn được phát ngay theo thứ tự seq, không dựng DAG writeset. Dùng cho
@@ -81,6 +83,9 @@ type Scheduler struct {
 	tablesBySeq  map[uint64][]string
 	retainedKeys int   // tổng len(keysBySeq[*])
 	pendingBytes int64 // tổng heldBytes của pendingTxns
+	// heldBySeq / heldTotal: heldBytes của mọi Txn đã Admit mà chưa Done (tính vào MaxPendingBytes).
+	heldBySeq map[uint64]int64
+	heldTotal int64
 
 	// Làn tuần tự (model.Txn.Lane): Txn làn không phụ thuộc nhau qua writeset — thứ tự giữa chúng là
 	// thứ tự Admit, do một worker riêng apply (NextLaneBatch); phụ thuộc với Txn thường giữ nguyên ở
@@ -143,6 +148,7 @@ func NewScheduler(cfg Config) *Scheduler {
 		laneReady:      make(map[uint64]*model.Txn),
 		laneActive:     make(map[uint64]struct{}),
 		laneHeld:       make(map[uint64]int64),
+		heldBySeq:      make(map[uint64]int64),
 		laneWake:       make(chan struct{}),
 	}
 }
@@ -207,11 +213,12 @@ func (s *Scheduler) TableWritesetEntries(tbl string) int {
 	return 0
 }
 
-// PendingBytes is the amount currently charged against MaxPendingBytes.
+// PendingBytes is the amount currently charged against MaxPendingBytes: every admitted transaction that
+// is not done yet.
 func (s *Scheduler) PendingBytes() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.pendingBytes + s.laneHeldBytes
+	return s.heldTotal
 }
 
 // TotalWritesetEntries trả về tổng số entry trong map rows của tất cả các bảng.
@@ -292,12 +299,19 @@ func heldBytes(t *model.Txn) int64 {
 // đi qua, nó đã bị nâng cấp bảng ở Admit), nên không bao giờ tự khóa chết: Txn đang chờ chỉ phụ
 // thuộc Txn đã nhận trước đó, và mỗi Done đánh thức Admit.
 func (s *Scheduler) overBudgetLocked(t *model.Txn) bool {
-	// review N02: Txn làn đang giữ (chưa Done) cũng tính vào trần; vẫn luôn nhận khi không còn gì giữ.
+	// Không còn Txn nào chưa Done thì luôn nhận (Txn đơn lẻ lớn hơn trần vẫn đi qua): không tự khóa chết.
+	if len(s.heldBySeq) == 0 {
+		return false
+	}
+	if s.heldTotal+heldBytes(t) > s.cfg.MaxPendingBytes {
+		return true
+	}
+	// review N02: Txn làn đang giữ (chưa Done) cũng tính vào trần số; vẫn luôn nhận khi không còn gì chờ.
 	queued := len(s.pendingTxns) + len(s.laneHeld)
 	if s.cfg.Serial || queued == 0 {
 		return false
 	}
-	if queued >= s.cfg.MaxPending || s.pendingBytes+s.laneHeldBytes+heldBytes(t) > s.cfg.MaxPendingBytes {
+	if queued >= s.cfg.MaxPending {
 		return true
 	}
 	return s.retainedKeys+writesetKeys(t) > s.cfg.WritesetBudget
@@ -380,6 +394,11 @@ func (s *Scheduler) Admit(ctx context.Context, t *model.Txn) error {
 		t.SetSeq(s.nextSeq)
 	}
 	seq := t.Seq()
+	if _, dup := s.heldBySeq[seq]; !dup {
+		b := heldBytes(t)
+		s.heldBySeq[seq] = b
+		s.heldTotal += b
+	}
 
 	if s.cfg.Serial {
 		s.activeSeqs[seq] = struct{}{}
@@ -576,6 +595,10 @@ func (s *Scheduler) Done(seq uint64, err error) {
 		return
 	}
 	delete(s.laneActive, seq)
+	if b, ok := s.heldBySeq[seq]; ok {
+		delete(s.heldBySeq, seq)
+		s.heldTotal -= b
+	}
 	if b, ok := s.laneHeld[seq]; ok {
 		// review N02: nhả phần trần của Txn làn; Admit được đánh thức qua holeWaitCh bên dưới.
 		delete(s.laneHeld, seq)

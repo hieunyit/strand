@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"strand/internal/txntrace"
+	"sync"
 	"time"
 
 	"github.com/jackc/pglogrepl"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
+	"golang.org/x/sync/semaphore"
 
 	"strand/internal/checkpoint"
 	"strand/internal/exitcode"
@@ -88,6 +90,7 @@ type streamState struct {
 	ctx     context.Context
 	out     chan<- reader.Event
 	applied checkpoint.AppliedSet
+	queued  *semaphore.Weighted // Config.MaxQueuedBytes; nil = không giới hạn
 
 	rels      map[uint32]*relState
 	relSeq    uint64
@@ -129,6 +132,9 @@ func (r *Reader) readLoop(ctx context.Context, stop context.CancelFunc, out chan
 		announced: map[uint32]uint64{},
 		streams:   map[uint32]*txnBuf{},
 		prepared:  map[uint32]*txnBuf{},
+	}
+	if r.cfg.MaxQueuedBytes > 0 {
+		st.queued = semaphore.NewWeighted(r.cfg.MaxQueuedBytes)
 	}
 
 	// Thoát (lỗi, dừng): xóa file tạm của các Txn còn treo — server stream lại chúng khi kết nối lại.
@@ -549,12 +555,26 @@ func (st *streamState) emitBuffered(buf *txnBuf, pos model.Pos, ts time.Time, xi
 	return st.emit(reader.Event{Type: reader.EventQuery, Query: "COMMIT", Pos: pos, Timestamp: ts, XID: uint64(xid)})
 }
 
-// emit gửi Event; trả errStop nếu ctx bị hủy trong lúc chờ (backpressure).
+// emit gửi Event; trả errStop nếu ctx bị hủy trong lúc chờ (backpressure). Event có row chờ trần
+// MaxQueuedBytes trước (một event lớn hơn trần tính bằng trần nên vẫn đi được khi hàng đợi trống).
 func (st *streamState) emit(ev reader.Event) error {
+	var charged int64
+	if st.queued != nil && len(ev.Rows) > 0 {
+		charged = min(reader.RowBytes(ev.Rows), st.r.cfg.MaxQueuedBytes)
+		if err := st.queued.Acquire(st.ctx, charged); err != nil {
+			return errStop
+		}
+		sem := st.queued
+		var once sync.Once
+		ev.Release = func() { once.Do(func() { sem.Release(charged) }) }
+	}
 	select {
 	case st.out <- ev:
 		return nil
 	case <-st.ctx.Done():
+		if charged > 0 {
+			st.queued.Release(charged)
+		}
 		return errStop
 	}
 }

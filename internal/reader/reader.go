@@ -50,6 +50,27 @@ type Event struct {
 	// không biết). Dùng để kiểm schema tại vị trí CREATE TABLE mà không phải quét binlog từ đầu file.
 	BinlogFile string `json:"binlog_file,omitempty"`
 	BinlogPos  uint64 `json:"binlog_pos,omitempty"`
+	// Release (có thể nil): consumer gọi đúng một lần khi đã xử lý xong event, để reader có trần byte
+	// (MySQL Config.MaxBufferedBytes, PG Config.MaxQueuedBytes) trả lại phần của event.
+	Release func() `json:"-"`
+}
+
+// RowBytes ước lượng RAM giữ bởi các row của một event (giá trị chuỗi/byte + phần cố định mỗi giá trị).
+func RowBytes(rows [][]any) int64 {
+	n := int64(64)
+	for _, row := range rows {
+		n += 24
+		for _, v := range row {
+			n += 16
+			switch v := v.(type) {
+			case string:
+				n += int64(len(v))
+			case []byte:
+				n += int64(len(v))
+			}
+		}
+	}
+	return n
 }
 
 // Reader là hợp đồng giữa tầng Reader và Txn Assembler theo spec/02 §3.

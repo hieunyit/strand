@@ -1303,9 +1303,14 @@ Governor chỉ điều tốc **phần đọc snapshot** trên source. Stream lu�
 
 Bộ nhớ: không có trần RSS (`resources.memory` chưa thi hành). Các phần lớn được tràn ra đĩa:
 
-- Assembler tràn theo **số row** (handoff dòng 30).
+- Assembler tràn mỗi Txn ra đĩa khi vượt 10.000 row hoặc 64 MiB (nên một Txn trong RAM tới 64 MiB).
 - Reader PG giữ Txn streaming/2PC trong RAM tới tổng 64 MiB, vượt thì tràn ra `<spool.path>/pg-reader-<name>`.
 - Chunk snapshot có trần byte; đọc vượt trần thì chunk được tách.
+- Event đã đọc mà assembler chưa xử lý (MySQL và PG): tối đa 32 MiB giá trị row. Với MySQL, thư viện binlog đệm thêm tối đa 256 event (row 1 MiB: ~256 MiB).
+- Txn đã ráp xong chờ router: tối đa 32 MiB (Txn lớn hơn đi một mình).
+- Txn đã nhận vào scheduler mà chưa ghi xong (chờ phụ thuộc, đã sẵn sàng, trong batch của writer hay đang ghi): tối đa 256 MiB phần trong RAM (Txn tràn đĩa chỉ tính khóa và metadata). Vượt trần thì router chờ writer ghi xong; khi không còn Txn nào đang giữ, một Txn lớn hơn trần vẫn được nhận. Target chậm vì thế làm lag tăng và backlog nằm ở log của source (binlog/WAL) thay vì trong RAM của Strand.
+
+Các trần trên tính theo kích thước dữ liệu; RSS thực tế khoảng gấp đôi (bộ thu gom rác của Go), cộng nền tiến trình. Đo với target bị khóa và backlog Txn 1 MiB: source MySQL, RSS đỉnh khoảng 1,05 GiB với backlog 1,2 GiB và 1,2 GiB với backlog 2,4 GiB (trước bản sửa: 2,3 GiB và 4,3–4,8 GiB); source PG, khoảng 0,95 GiB với backlog 1,5 GiB (trước bản sửa: 3,4 GiB). Mongo chưa có trần byte cho buffer reader (4.096 event). Đặt giới hạn bộ nhớ container (Compose: `WEB_MEMORY`, mặc định 2 GiB, dùng chung cho mọi pipeline chạy nền trong container web) theo số pipeline chạy cùng lúc: khoảng 1,2 GiB cho mỗi pipeline có Txn cỡ MiB.
 
 ### 8.2 Metric (`GET /metrics` trên `observability.metrics`)
 

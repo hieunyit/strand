@@ -28,6 +28,7 @@ import (
 
 	drivermysql "github.com/go-sql-driver/mysql"
 	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/sync/semaphore"
 
 	"strand/internal/admin"
 	"strand/internal/assemble"
@@ -120,6 +121,8 @@ type Pipeline struct {
 
 	// Source PG: reader (để báo lwd bền vững), bộ theo dõi LSN cho Vouch, lwd bền vững ở strict.
 	pgReader *pgreader.Reader
+	// preRoute: trần byte của Txn đang chờ router (sendToRouter / router), xem preRouteBytes.
+	preRoute *semaphore.Weighted
 	lsns     *lsnTracker
 	// Chế độ vị trí binlog (source MySQL không GTID, xem binlogpos.go): posMode, tên gốc file binlog,
 	// định danh server nguồn, và khóa kết thúc của Txn router xử lý gần nhất (router tuần tự).
@@ -917,6 +920,9 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 	}
 	// --- Scheduler, writer, coordinator ---
 	scfg := sched.DefaultConfig()
+	// Trần phần RAM của Txn đã nhận mà chưa ghi xong. Đo (e2e TestMEM_E2E_…): RSS ≈ 2 × phần được tính
+	// (GC của Go để heap tới 2 × phần sống), nên 256 MiB ở đây ≈ 512 MiB RSS.
+	scfg.MaxPendingBytes = pipelinePendingBytes
 	scfg.Serial = p.strict // strict: một writer, apply tuần tự theo seq (xem sched.Config.Serial)
 	p.sched = sched.NewScheduler(scfg)
 	nWorkers := p.cfg.Resources.Workers.Max
@@ -1109,8 +1115,10 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 		slot, pub := p.pgSlotNames()
 		prd, err := pgreader.New(pgreader.Config{DSN: p.srcDSN, Slot: slot, Publication: pub,
 			// Phần thân Txn streaming / two-phase vượt trần RAM tràn vào spool của pipeline (review R08).
-			SpillDir:   filepath.Join(p.cfg.Resources.Spool.Path, "pg-reader-"+p.id),
-			CreateSlot: p.cfg.Source.CreateSlot, Failover: p.cfg.Source.FailoverSlot,
+			SpillDir: filepath.Join(p.cfg.Resources.Spool.Path, "pg-reader-"+p.id),
+			// Event đã đọc mà assembler chưa xử lý: trần byte, không chỉ số event.
+			MaxQueuedBytes: readerBufferedBytes,
+			CreateSlot:     p.cfg.Source.CreateSlot, Failover: p.cfg.Source.FailoverSlot,
 			ExportOnCreate: len(pending) > 0 && p.cfg.Source.CreateSlot,
 			// P3-01b: cung cấp metadata cột hiện tại để pgreader so sánh với RelationMessage của pgoutput.
 			TableSchema: func(schema, table string) ([]pgreader.ColumnMeta, bool) {
@@ -1142,7 +1150,8 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 			return err
 		}
 		mrd, err := mysqlreader.New(mysqlreader.Config{DSN: p.srcDSN, ServerID: p.cfg.Source.ServerID, Flavor: srcVer.SyncerFlavor(), CollationCharsets: charsets,
-			TableInfo: mysqlreader.NewInfoSchemaProvider(p.src), SchemaHistory: p.state,
+			MaxBufferedBytes: readerBufferedBytes,
+			TableInfo:        mysqlreader.NewInfoSchemaProvider(p.src), SchemaHistory: p.state,
 			RejectDisabledForeignKeys: func(schema, table string) bool {
 				return (len(p.cascade.signatures) > 0 || len(p.pgCascade.signatures) > 0) && p.table(model.TableID{Schema: schema, Table: table}) != nil
 			}})
@@ -1162,6 +1171,7 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 	// Nguồn Txn cho router: spool prefetch (nếu có) trước, rồi stream trực tiếp từ
 	// applied ∪ spool (server gửi đúng phần còn thiếu theo GTID).
 	txns := make(chan *model.Txn, 128)
+	p.preRoute = semaphore.NewWeighted(preRouteBytes)
 	asmErr := make(chan error, 1)
 	go func() {
 		defer close(txns)
@@ -1191,9 +1201,7 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 					}
 					return
 				}
-				select {
-				case txns <- t:
-				case <-rctx.Done():
+				if !p.sendToRouter(rctx, txns, t) {
 					if t.SpillOwned {
 						_ = os.Remove(t.SpillPath)
 					}
@@ -1493,6 +1501,46 @@ func (p *Pipeline) checkLogAvailable(ctx context.Context, applied *checkpoint.My
 
 // ---------------------------------------------------------------------------
 // Router
+// preRouteBytes: trần RAM của Txn đã ráp xong đang chờ router (kênh txns). Kênh chỉ giới hạn theo số
+// (128 Txn, mỗi Txn trong RAM tới ngưỡng tràn đĩa 64 MiB): target chậm làm router chặn ở Admit, và hàng
+// đợi trước router có thể giữ hàng GB (review OOM). Txn lớn hơn trần vẫn đi một mình.
+const preRouteBytes = 32 << 20
+
+// pipelinePendingBytes: trần sched.MaxPendingBytes của pipeline (xem chỗ dựng scheduler).
+const pipelinePendingBytes = 256 << 20
+
+// readerBufferedBytes: trần byte của event đã đọc mà assembler chưa xử lý (mysqlreader.MaxBufferedBytes,
+// pgreader.MaxQueuedBytes).
+const readerBufferedBytes = 32 << 20
+
+// preRouteCharge: phần của t tính vào preRouteBytes (Txn tràn đĩa: payload trên đĩa, chỉ metadata).
+func preRouteCharge(t *model.Txn) int64 {
+	b := int64(1024)
+	if !t.IsSpilled() && t.Bytes > b {
+		b = t.Bytes
+	}
+	return min(b, preRouteBytes)
+}
+
+// sendToRouter gửi t vào kênh của router khi trần RAM trước router còn chỗ; false nếu ctx bị hủy.
+func (p *Pipeline) sendToRouter(ctx context.Context, out chan<- *model.Txn, t *model.Txn) bool {
+	c := preRouteCharge(t)
+	if p.preRoute != nil {
+		if err := p.preRoute.Acquire(ctx, c); err != nil {
+			return false
+		}
+	}
+	select {
+	case out <- t:
+		return true
+	case <-ctx.Done():
+		if p.preRoute != nil {
+			p.preRoute.Release(c)
+		}
+		return false
+	}
+}
+
 // ---------------------------------------------------------------------------
 
 func (p *Pipeline) router(ctx context.Context, txns <-chan *model.Txn, asmErr <-chan error) {
@@ -1501,6 +1549,9 @@ func (p *Pipeline) router(ctx context.Context, txns <-chan *model.Txn, asmErr <-
 		case <-ctx.Done():
 			return
 		case t, ok := <-txns:
+			if ok && p.preRoute != nil {
+				p.preRoute.Release(preRouteCharge(t))
+			}
 			if !ok {
 				// The producer sends the error before closing txns. Process every
 				// queued transaction before reporting the final stream failure.
@@ -1891,13 +1942,11 @@ func (p *Pipeline) drainPrefetch(ctx context.Context, out chan<- *model.Txn) err
 				return fmt.Errorf("validate prefetch replay identity: %w", err)
 			}
 		}
-		select {
-		case out <- t:
-			n++
-		case <-ctx.Done():
+		if !p.sendToRouter(ctx, out, t) {
 			it.Close()
 			return nil
 		}
+		n++
 	}
 	it.Close()
 	p.log.Info("prefetch spool replayed; switching to live stream", "transactions", n)

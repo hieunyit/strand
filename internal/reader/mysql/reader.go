@@ -14,6 +14,7 @@ import (
 	"github.com/go-mysql-org/go-mysql/replication"
 	drivermysql "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
+	"golang.org/x/sync/semaphore"
 
 	"strand/internal/checkpoint"
 	"strand/internal/exitcode"
@@ -39,6 +40,13 @@ type Config struct {
 	ServerID   uint32
 	Flavor     string
 	BufferSize int
+	// MaxBufferedBytes > 0: trần byte (ước lượng giá trị row) của event đã đọc mà consumer chưa Release.
+	// Kênh chỉ giới hạn theo số event (BufferSize, và EventCacheCount của go-mysql), nên với row lớn
+	// (BLOB/TEXT) hàng nghìn event giữ hàng GB khi phía sau chậm (review OOM). Consumer PHẢI gọi
+	// Event.Release (assemble.Process làm việc này); 0 = không giới hạn.
+	MaxBufferedBytes int64
+	// EventCacheCount: số event go-mysql đệm giữa socket và reader (0 = 256).
+	EventCacheCount int
 	// TLS cho kết nối replication; New lấy từ tham số tls= của DSN (true, skip-verify, preferred hoặc
 	// tên đã RegisterTLSConfig). Thiếu bước này thì binlog đi plaintext dù DSN yêu cầu TLS (review R15).
 	TLS *tls.Config
@@ -191,6 +199,13 @@ func (r *MySQLReader) Start(ctx context.Context, from checkpoint.AppliedSet) (<-
 		ParseTime:               false,
 		TimestampStringLocation: time.UTC,
 		TLSConfig:               r.cfg.TLS,
+		// Mặc định của go-mysql là 10.240 event: với row 1 MiB là 10 GB trong RAM khi reader chờ.
+		// 256 giữ thông lượng như 10.240 với txn nhỏ (đo 300k txn: ~33k txn/s cả hai mức)
+		// mà trần là 256 × cỡ row event lớn nhất (row 1 MiB → ~256 MiB) thay vì ~10 GB.
+		EventCacheCount: r.cfg.EventCacheCount,
+	}
+	if syncerCfg.EventCacheCount <= 0 {
+		syncerCfg.EventCacheCount = 256
 	}
 	if r.cfg.Flavor == "mariadb" {
 		// Cột COMPRESSED của MariaDB dùng kiểu TABLE_MAP mà go-mysql không biết (mariadb_tablemap.go).
@@ -244,11 +259,27 @@ func (r *MySQLReader) Start(ctx context.Context, from checkpoint.AppliedSet) (<-
 				st.hist, st.infoCache = openSchemaHistory(r.cfg.SchemaHistory, gset)
 			}
 		}
+		var budget *semaphore.Weighted
+		if r.cfg.MaxBufferedBytes > 0 {
+			budget = semaphore.NewWeighted(r.cfg.MaxBufferedBytes)
+		}
 		emit := func(e reader.Event) bool {
+			var charged int64
+			if budget != nil && len(e.Rows) > 0 {
+				charged = min(reader.RowBytes(e.Rows), r.cfg.MaxBufferedBytes)
+				if err := budget.Acquire(ctxRead, charged); err != nil {
+					return false
+				}
+				var once sync.Once
+				e.Release = func() { once.Do(func() { budget.Release(charged) }) }
+			}
 			select {
 			case out <- e:
 				return true
 			case <-ctxRead.Done():
+				if charged > 0 {
+					budget.Release(charged)
+				}
 				return false
 			}
 		}

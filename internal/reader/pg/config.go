@@ -30,6 +30,11 @@ type Config struct {
 	// được đổ ra file tạm trong SpillDir (mặc định thư mục tạm của hệ thống).
 	SpillDir         string
 	MaxBufferedBytes int64
+	// MaxQueuedBytes > 0: trần byte (ước lượng giá trị row) của event đã phát mà consumer chưa Release.
+	// Kênh chỉ giới hạn theo số event (BufferSize), nên với row lớn (bytea/text) hàng nghìn event giữ
+	// hàng GB khi phía sau chậm. Consumer PHẢI gọi Event.Release (assemble.Process làm việc này);
+	// 0 = không giới hạn.
+	MaxQueuedBytes int64
 
 	ownSpillDir bool // SpillDir do bên gọi chỉ định (riêng của reader này): được dọn file cũ khi Start
 

@@ -592,7 +592,8 @@ func (a *Assembler) finishTxnAt(end reader.Event) (*model.Txn, error) {
 
 // Process nhận stream reader.Event qua channel và xuất ra stream *model.Txn qua channel.
 func (a *Assembler) Process(ctx context.Context, in <-chan reader.Event) (<-chan *model.Txn, <-chan error) {
-	out := make(chan *model.Txn, 128)
+	// Bộ đệm nhỏ: mỗi Txn trong RAM tới 64 MiB; hàng đợi thật nằm sau, có trần byte (pipeline.preRouteBytes).
+	out := make(chan *model.Txn, 4)
 	errCh := make(chan error, 1)
 
 	go func() {
@@ -627,6 +628,10 @@ func (a *Assembler) Process(ctx context.Context, in <-chan reader.Event) (<-chan
 				}
 
 				txn, err := a.Push(ev)
+				// Row của event giờ thuộc Txn (trong RAM: tính ở hàng đợi sau; tràn đĩa: không còn trong RAM).
+				if ev.Release != nil {
+					ev.Release()
+				}
 				if err != nil {
 					select {
 					case errCh <- err:
