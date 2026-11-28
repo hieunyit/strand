@@ -81,3 +81,50 @@ func TestSnapshotAddPersist_E2E_PGSurvivesRestart(t *testing.T) {
 	}
 	comparePG(t, src, dst, pgAppTables...)
 }
+
+// Review enterprise: phạm vi chạy = tables.include + bảng thêm lúc chạy, mà bảng thêm lúc chạy trước đây chỉ
+// nằm trong pipeline-state.json cục bộ. Dựng lại pipeline trên máy khác chỉ với YAML (DR), hoặc mất state cục
+// bộ, làm app.events lặng lẽ rời CDC. Giờ danh sách còn được ghi ở metadata trên target.
+func TestSnapshotAddPersist_E2E_MySQLMovedHostKeepsAddedTable(t *testing.T) {
+	src, dst := newPair(t)
+	for i := 1; i <= 500; i++ {
+		src.exec(t, fmt.Sprintf("INSERT INTO app.events VALUES (%d, UUID_SHORT(), 'pre')", i))
+	}
+	cfg := strandCfg{Name: "e2e-snapadd-moved", SourceDSN: src.RootDSN, TargetDSN: dst.RootDSN + "strand",
+		Include: []string{"app.accounts", "app.orders"}, Dir: testDir(t)}
+	p := startStrand(t, cfg.write(t))
+	waitSynced(t, &cfg, p, 3*time.Minute)
+	out, code := runStrandCLI(t, 30*time.Second, "snapshot", "add", "--table", "app.events", "--socket", cfg.Socket)
+	if code != 0 {
+		t.Fatalf("snapshot add: exit %d: %s", code, out)
+	}
+	waitStrandLog(t, p, `"snapshot done"`, 2*time.Minute)
+	waitSynced(t, &cfg, p, 3*time.Minute)
+	if code := p.stop(t); code != 0 {
+		t.Fatalf("exit %d\n%s", code, p.tail())
+	}
+
+	// "Máy mới": cùng YAML, thư mục state (spool.path) trống.
+	moved := cfg
+	moved.Dir, moved.Socket = testDir(t), ""
+	p2 := startStrand(t, moved.write(t))
+	waitSynced(t, &moved, p2, 3*time.Minute)
+	for i := 1001; i <= 1100; i++ {
+		src.exec(t, fmt.Sprintf("INSERT INTO app.events VALUES (%d, UUID_SHORT(), 'post')", i))
+	}
+	deadline := time.Now().Add(2 * time.Minute)
+	for scRows(t, dst, "app.events") != 600 {
+		if time.Now().After(deadline) {
+			t.Fatalf("app.events has %d rows on the target, want 600: the table added with snapshot add left the pipeline when it was moved with its YAML only\n%s",
+				scRows(t, dst, "app.events"), p2.tail())
+		}
+		time.Sleep(time.Second)
+	}
+	if code := p2.stop(t); code != 0 {
+		t.Fatalf("exit %d\n%s", code, p2.tail())
+	}
+	if !strings.Contains(p2.output.String(), "recorded on the target but not in the local state") {
+		t.Fatalf("no warning about the table kept from the target metadata\n%s", p2.tail())
+	}
+	compareFinal(t, src, dst, "app.events")
+}

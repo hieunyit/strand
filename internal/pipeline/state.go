@@ -12,7 +12,6 @@ import (
 	"sync"
 
 	"strand/internal/admin"
-	"strand/internal/config"
 	"strand/internal/exitcode"
 	"strand/internal/model"
 	mysqlreader "strand/internal/reader/mysql"
@@ -87,17 +86,6 @@ func VerificationAddedTables(dir, pipelineID string) ([]string, error) {
 		return nil, fmt.Errorf("local state is for pipeline %q, expected %q", state.PipelineID, pipelineID)
 	}
 	return state.AddedTables, nil
-}
-
-// EffectiveInclude: tables.include cộng các bảng đã thêm lúc chạy (snapshot add, lưu trong state cục bộ ở
-// resources.spool.path) — phạm vi mà pipeline thực sự chạy (tables.exclude vẫn thắng khi discover). doctor,
-// validate và verify dùng cùng phạm vi này với runtime.
-func EffectiveInclude(cfg *config.Config) ([]string, error) {
-	added, err := VerificationAddedTables(cfg.Resources.Spool.Path, cfg.Name)
-	if err != nil {
-		return cfg.Tables.Include, fmt.Errorf("read tables added during sync: %w", err)
-	}
-	return append(slices.Clone(cfg.Tables.Include), added...), nil
 }
 
 // AddedTables trả các bảng đã thêm qua snapshot add (đã sắp xếp).
@@ -287,13 +275,20 @@ func openLocalState(dir, pipelineID string) (*localState, error) {
 	case err != nil:
 		return nil, fmt.Errorf("read state: %w", err)
 	}
+	// File hỏng hoặc của pipeline khác: dừng thay vì coi như rỗng. Coi như rỗng thì khởi động âm thầm
+	// snapshot lại mọi bảng và (trước khi bảng thêm lúc chạy được ghi ở target) bỏ các bảng `snapshot add`
+	// khỏi CDC, dù file vẫn còn trên máy (review enterprise). Người vận hành sửa file hoặc dời nó đi.
 	var f stateFile
 	if err := json.Unmarshal(raw, &f); err != nil {
-		// File hỏng: coi như mất, snapshot lại toàn bộ (an toàn).
-		return s, nil
+		return nil, fmt.Errorf("local pipeline state %s is unreadable (%v): restore it from a backup, or move it aside to start without it "+
+			"(every table is then copied again; tables added with snapshot add are kept from the target metadata)", s.path, err)
 	}
-	if f.PipelineID != pipelineID || f.Done == nil {
-		return s, nil
+	if f.PipelineID != pipelineID {
+		return nil, fmt.Errorf("local pipeline state %s belongs to pipeline %q, not %q: give each pipeline its own resources.spool.path, "+
+			"or move the file aside to start without it", s.path, f.PipelineID, pipelineID)
+	}
+	if f.Done == nil {
+		f.Done = map[string]bool{}
 	}
 	s.data = f
 	return s, nil

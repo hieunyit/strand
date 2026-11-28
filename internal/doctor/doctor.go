@@ -59,7 +59,7 @@ func Run(ctx context.Context, cfg *config.Config, c *findings.Collector) {
 		return
 	}
 	// Cùng phạm vi với runtime: tables.include cộng bảng đã thêm lúc chạy (snapshot add).
-	if include, err := pipeline.EffectiveInclude(cfg); err != nil {
+	if include, err := pipeline.EffectiveInclude(ctx, cfg); err != nil {
 		c.Warn("table_scope_incomplete", "", err.Error()+"; checking only the tables in the configuration", "")
 	} else if len(include) != len(cfg.Tables.Include) {
 		scoped := *cfg

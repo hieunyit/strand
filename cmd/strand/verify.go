@@ -444,7 +444,7 @@ func newVerifyCmd() *cobra.Command {
 // mysqlUTCDSN: DSN MySQL với phiên time_zone='+00:00' và time.Time ở UTC.
 // A successful strict run covers the entire configured and runtime-added scope.
 func strictVerifyTables(ctx context.Context, src *sql.DB, cfg *config.Config) ([]model.TableID, error) {
-	include, err := pipeline.EffectiveInclude(cfg)
+	include, err := pipeline.EffectiveInclude(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}

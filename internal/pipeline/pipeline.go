@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strand/internal/txntrace"
 	"strconv"
@@ -500,6 +501,21 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 		sc, t, _ := strings.Cut(name, ".")
 		return p.filter.Target(model.TableID{Schema: sc, Table: t}).String()
 	}
+	// Bảng thêm lúc chạy ghi ở target (xem added_tables_target.go): hợp vào state cục bộ, để pipeline
+	// chuyển sang máy khác chỉ với YAML, hoặc mất state cục bộ, vẫn giữ chúng trong CDC.
+	targetAdded, err := readTargetAddedTables(ctx, p.dst, p.dstEngine, p.id)
+	if err != nil {
+		return fmt.Errorf("read tables added at runtime from the target metadata: %w", err)
+	}
+	for _, name := range targetAdded {
+		if !slices.Contains(p.state.AddedTables(), name) {
+			p.log.Warn("table added with snapshot add is recorded on the target but not in the local state "+
+				"(pipeline moved to another host, or local state lost): keeping it in the pipeline", "table", name)
+			if err := p.state.AddTable(name); err != nil {
+				return err
+			}
+		}
+	}
 	addedTables := p.state.AddedTables()
 	excludedAddedTables := mergeAddedTables(p.filter, addedTables)
 	if p.tables, err = p.loadTables(ctx, p.filter); err != nil {
@@ -530,6 +546,17 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 	}
 	if err := p.store.EnsureTables(ctx); err != nil {
 		return fmt.Errorf("ensure metadata tables: %w", err)
+	}
+	if err := ensureTargetAddedTables(ctx, p.dst, p.dstEngine); err != nil {
+		return fmt.Errorf("ensure metadata tables: %w", err)
+	}
+	// State cục bộ từ bản cũ (chưa ghi ở target): ghi bổ sung.
+	for _, name := range addedTables {
+		if !slices.Contains(targetAdded, name) && !slices.Contains(excludedAddedTables, name) {
+			if err := recordTargetAddedTable(ctx, p.dst, p.dstEngine, p.id, name); err != nil {
+				return fmt.Errorf("record tables added at runtime on the target: %w", err)
+			}
+		}
 	}
 	// Đã giữ khóa pipeline: mọi instance khác cùng pipeline_id là instance cũ. Ngắt kết nối
 	// target của chúng TRƯỚC khi tăng epoch, vì transaction dở của chúng giữ row lock trên
@@ -564,6 +591,9 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 		p.log.Warn("table added by `snapshot add` is excluded by tables.exclude (or its name is invalid): exclude wins, dropping it from the pipeline", "table", name)
 		if err := p.state.DropAddedTable(name); err != nil {
 			return err
+		}
+		if err := dropTargetAddedTable(ctx, p.dst, p.dstEngine, p.id, name); err != nil {
+			return fmt.Errorf("forget an excluded table on the target: %w", err)
 		}
 	}
 	for _, name := range addedTables {
@@ -2736,6 +2766,10 @@ func (p *Pipeline) SnapshotAdd(ctx context.Context, table string) error {
 	// Ghi nhớ bảng mới TRƯỚC khi nó vào p.tables: crash giữa chừng thì lần khởi động sau snapshot tiếp
 	// (Done=false), không để bảng rời pipeline âm thầm.
 	if p.table(id) == nil {
+		// Ghi ở target trước (bền khi chuyển máy / mất state cục bộ), rồi ở state cục bộ.
+		if err := recordTargetAddedTable(ctx, p.dst, p.dstEngine, p.id, id.String()); err != nil {
+			return fmt.Errorf("record the added table on the target: %w", err)
+		}
 		if err := p.state.AddTable(id.String()); err != nil {
 			return err
 		}

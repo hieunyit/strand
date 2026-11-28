@@ -61,7 +61,7 @@ func newValidateCmd() *cobra.Command {
 				return err
 			}
 			// Cùng phạm vi với runtime: tables.include cộng bảng đã thêm lúc chạy (snapshot add).
-			if include, err := pipeline.EffectiveInclude(cfg); err != nil {
+			if include, err := pipeline.EffectiveInclude(cmd.Context(), cfg); err != nil {
 				return err
 			} else if len(include) != len(cfg.Tables.Include) {
 				scoped := *cfg
