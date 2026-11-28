@@ -195,11 +195,17 @@ func TestLoadKeyring(t *testing.T) {
 	if err := os.WriteFile(path, []byte("# rotation\nb:"+k2+"\na:"+k1+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// Tường minh: quyền của WriteFile bị umask cắt (umask 0077 cho ra 0600, mức được chấp nhận).
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	env[EnvEncryptionKeysFile] = path
 	if _, err := LoadKeyring(get); err == nil || !strings.Contains(err.Error(), "chmod 600") {
 		t.Fatalf("world-readable file accepted: %v", err)
 	}
-	_ = os.Chmod(path, 0o600)
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	r, err = LoadKeyring(get)
 	if err != nil || r.Active.ID != "b" {
 		t.Fatalf("file: %v", err)

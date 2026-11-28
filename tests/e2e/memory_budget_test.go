@@ -87,6 +87,9 @@ func mysqlSlowTargetBacklogRSS(t *testing.T, memSoft string, n int) int64 {
 		time.Sleep(time.Second)
 	}
 	hwm, maxRSS, samples := rss.finish(p.cmd.Process.Pid)
+	if samples == 0 || hwm <= 0 {
+		t.Fatalf("no RSS measurement of strand (pid %d): %d samples, peak %d KiB; cannot check the memory budget", p.cmd.Process.Pid, samples, hwm)
+	}
 	if code := p.stop(t); code != 0 {
 		t.Fatalf("stop: exit %d\n%s", code, p.tail())
 	}
@@ -149,6 +152,9 @@ func TestMEM_E2E_PGSlowTargetKeepsMediumTxnsWithinBudget(t *testing.T) {
 		time.Sleep(time.Second)
 	}
 	hwm, maxRSS, samples := rss.finish(p.cmd.Process.Pid)
+	if samples == 0 || hwm <= 0 {
+		t.Fatalf("no RSS measurement of strand (pid %d): %d samples, peak %d KiB; cannot check the memory budget", p.cmd.Process.Pid, samples, hwm)
+	}
 	if code := p.stop(t); code != 0 {
 		t.Fatalf("stop: exit %d\n%s", code, p.tail())
 	}
