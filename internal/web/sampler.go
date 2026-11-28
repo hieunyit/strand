@@ -635,8 +635,40 @@ type Overview struct {
 	Total          int            `json:"total"`
 	MaxLagSeconds  float64        `json:"max_lag_seconds"`
 	MaxLagPipeline string         `json:"max_lag_pipeline,omitempty"`
-	RowsPerSec     float64        `json:"rows_per_sec"`
-	Pipelines      []*Snap        `json:"pipelines"`
+	// LagMeasured: số pipeline có số đo lag (mẫu admin hợp lệ). 0 nghĩa là MaxLagSeconds không phải số đo.
+	LagMeasured int `json:"lag_measured"`
+	// LagAsOf: khi một số đo lag dùng ở đây là của lần lấy mẫu tốt trước (lần gần nhất thất bại), thời điểm
+	// của số đo cũ nhất trong đó; rỗng khi mọi số đo đều mới.
+	LagAsOf    time.Time `json:"lag_as_of,omitempty"`
+	RowsPerSec float64   `json:"rows_per_sec"`
+	Pipelines  []*Snap   `json:"pipelines"`
+}
+
+// LagKPI là ô "Max lag" của Overview: chỉ hiện một con số khi có số đo, để "0 s" không bị đọc nhầm khi chưa
+// có pipeline hay chưa có mẫu (review DBA: trước đây cả ba trường hợp đều hiện "0.00 s / no lag").
+type LagKPI struct {
+	Value, Sub string
+	Measured   bool
+}
+
+func (ov Overview) LagKPI() LagKPI {
+	switch {
+	case ov.Total == 0:
+		return LagKPI{Value: "-", Sub: "no pipelines"}
+	case ov.LagMeasured == 0:
+		return LagKPI{Value: "-", Sub: "no lag data yet"}
+	}
+	k := LagKPI{Value: fmtLag(ov.MaxLagSeconds), Sub: ov.MaxLagPipeline, Measured: true}
+	if ov.MaxLagSeconds <= 0 {
+		k.Sub = "every pipeline at 0 s"
+		if ov.LagMeasured < ov.Total {
+			k.Sub = fmt.Sprintf("%d of %d pipelines measured", ov.LagMeasured, ov.Total)
+		}
+	}
+	if !ov.LagAsOf.IsZero() {
+		k.Sub += " · as of " + ov.LagAsOf.Local().Format("15:04:05")
+	}
+	return k
 }
 
 // BuildOverview tổng hợp từ các Snap mới nhất.
@@ -654,8 +686,12 @@ func (s *Sampler) BuildOverview() Overview {
 		ov.Counts[snap.State]++
 		ov.Total++
 		if snap.Top != nil {
-			if snap.Top.LagSeconds > ov.MaxLagSeconds {
+			ov.LagMeasured++
+			if ov.LagMeasured == 1 || snap.Top.LagSeconds > ov.MaxLagSeconds {
 				ov.MaxLagSeconds, ov.MaxLagPipeline = snap.Top.LagSeconds, p.Name
+			}
+			if snap.Stale && !snap.LastOK.IsZero() && (ov.LagAsOf.IsZero() || snap.LastOK.Before(ov.LagAsOf)) {
+				ov.LagAsOf = snap.LastOK
 			}
 		}
 		ov.RowsPerSec += snap.Rates.Rows

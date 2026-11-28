@@ -503,20 +503,14 @@ func (s *Server) liveOverview(now time.Time) LiveOverview {
 		lo.Names = append(lo.Names, v.Name)
 	}
 	sort.Strings(lo.Names)
-	maxLag := "0.00 s"
-	if ov.MaxLagPipeline != "" {
-		maxLag = fmtLag(ov.MaxLagSeconds)
-	}
+	lagKPI := ov.LagKPI()
 	sub := strconv.Itoa(b.Healthy) + " healthy"
 	if len(b.Attn) > 0 {
 		sub += ", " + strconv.Itoa(len(b.Attn)) + " need attention"
 	}
 	lo.F = map[string]string{"total": strconv.Itoa(ov.Total), "healthy_sub": sub, "attn": strconv.Itoa(len(b.Attn)),
-		"max_lag": maxLag, "max_lag_pipeline": "no lag", "rows": fmtNum(ov.RowsPerSec), "tables_done": "-", "tables_total": "",
+		"max_lag": lagKPI.Value, "max_lag_pipeline": lagKPI.Sub, "rows": fmtNum(ov.RowsPerSec), "tables_done": "-", "tables_total": "",
 		"tables_pct": ""}
-	if ov.MaxLagPipeline != "" {
-		lo.F["max_lag_pipeline"] = ov.MaxLagPipeline
-	}
 	if b.TblTotal > 0 {
 		lo.F["tables_done"] = strconv.FormatInt(b.TblDone, 10)
 		lo.F["tables_total"] = "/ " + strconv.FormatInt(b.TblTotal, 10)
