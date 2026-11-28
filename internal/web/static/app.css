@@ -471,6 +471,8 @@ tr.empty td, tr.nomatch td, tr.empty-row td { padding: var(--sp-5) var(--sp-4); 
 tr.is-running td { background: var(--accent-soft); }
 tr.is-running:hover td { background: var(--accent-soft); }
 tr.is-running td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+tr.is-focus td { background: var(--info-soft); }
+tr.is-focus td:first-child { box-shadow: inset 3px 0 0 var(--info-solid); }
 
 /* row overflow menu: <details class="rowmenu"><summary class="btn small">...</summary><div class="rowmenu-list">buttons</div></details> */
 details.rowmenu { position: relative; display: inline-block; text-align: left; }
@@ -1275,3 +1277,10 @@ dialog.qsearch::backdrop { background: rgba(11, 18, 32, .45); }
 /* Promote decision (exit 10) */
 .decision-options { margin: 6px 0 0 18px; padding: 0; display: grid; gap: 6px; }
 .decision-options li { line-height: 1.45; }
+
+/* Data path: verification next to the CDC state (cutover: "caught up, and which tables are checked?") */
+.status-pair { display: inline-flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.status-item { display: inline-flex; gap: 6px; align-items: center; }
+.status-k { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+a.badge { text-decoration: none; }
+.verify-gaps summary { cursor: pointer; }

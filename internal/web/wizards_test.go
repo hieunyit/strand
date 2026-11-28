@@ -21,14 +21,22 @@ import (
 var (
 	testLagMu sync.Mutex
 	testLag   = 0.25
+	// testVerification: top.verification của admin socket giả (nil: không có).
+	testVerification *admin.VerificationEvidence
 )
+
+func setTestVerification(v *admin.VerificationEvidence) {
+	testLagMu.Lock()
+	testVerification = v
+	testLagMu.Unlock()
+}
 
 func setTestLag(v float64) { testLagMu.Lock(); testLag = v; testLagMu.Unlock() }
 
 func (m *recPipeline) Top(ctx context.Context) (*admin.TopInfo, error) {
 	testLagMu.Lock()
 	defer testLagMu.Unlock()
-	return &admin.TopInfo{PipelineID: "orders", State: "synced", LagSeconds: testLag, Throughput: 1234, Zone: "green", SlotWAL: m.slotWAL}, nil
+	return &admin.TopInfo{PipelineID: "orders", State: "synced", LagSeconds: testLag, Throughput: 1234, Zone: "green", SlotWAL: m.slotWAL, Verification: testVerification}, nil
 }
 
 // wizFake thay script strand giả bằng bản in nội dung file `out.txt` (nếu có), ghi calls.log như newFakeStrand.

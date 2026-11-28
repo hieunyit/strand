@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -880,6 +881,7 @@ type detailBody struct {
 	HasHistory                          bool // chế độ DB: lịch sử số liệu quá 1 giờ (6 h, 24 h, 7 d) trong DB
 	Metrics                             map[string]float64
 	Tables                              TablesView
+	Verify                              VerifySummary // thẻ Data path: đối soát cạnh trạng thái CDC
 	TablesBase                          string
 	Checkpoint                          CheckpointView
 	Errors                              ErrorsView
@@ -1030,6 +1032,7 @@ func (s *Server) pageDetail(w http.ResponseWriter, r *http.Request, sess *Sessio
 		b.Status = s.statusView(ctx, p)
 		if sn := s.samp.Latest(p.Name); sn != nil {
 			b.Metrics = sn.Metrics
+			b.Verify = verifySummary(sn.Top, sn.Tables)
 		}
 		e := engines(b.View.Pair)
 		b.SourceLabel, b.TargetLabel = e[0].Label, e[1].Label
@@ -1062,6 +1065,15 @@ func (s *Server) pageDetail(w http.ResponseWriter, r *http.Request, sess *Sessio
 		if p.Cfg != nil && !p.Cfg.IsMongoDB() && p.Cfg.Resources.Spool.Path != "" {
 			added, err := pipeline.VerificationAddedTables(p.Cfg.Resources.Spool.Path, p.Cfg.Name)
 			b.AddedTables, b.AddedTablesError = added, err != nil
+		}
+		// Process đang chạy biết cả bảng lấy lại từ metadata ở target (state cục bộ mất / máy khác).
+		if snap := s.samp.Latest(p.Name); snap != nil {
+			for _, t := range snap.Tables {
+				if t.Scope == admin.TableScopeAdded && !slices.Contains(b.AddedTables, t.Table) {
+					b.AddedTables = append(b.AddedTables, t.Table)
+				}
+			}
+			sort.Strings(b.AddedTables)
 		}
 		b.Tuning = s.tuningView(p)
 		b.Env = s.getEnvView(p)

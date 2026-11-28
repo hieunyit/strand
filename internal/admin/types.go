@@ -125,8 +125,16 @@ type StatusInfo struct {
 }
 
 // TableInfo là trạng thái snapshot của một bảng (lệnh `tables`).
+// TableInfo.Scope: vì sao bảng thuộc pipeline.
+const (
+	TableScopeConfig = "config" // khớp tables.include của file cấu hình
+	TableScopeAdded  = "added"  // thêm lúc chạy bằng snapshot add (lưu ở state và metadata target)
+)
+
 type TableInfo struct {
 	Table string `json:"table"`
+	// Scope: TableScopeConfig | TableScopeAdded (rỗng: process cũ không báo).
+	Scope string `json:"scope,omitempty"`
 	// State: done | running | pending (snapshot logic); bảng seed/start_at đã xong báo done.
 	State string `json:"state"`
 	// Ranges: số range theo trạng thái (chỉ bảng đang snapshot).

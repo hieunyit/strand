@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"strand/internal/admin"
 	"strand/internal/assemble"
 	"strand/internal/exitcode"
 	"strand/internal/model"
@@ -125,15 +126,35 @@ func (f *tableFilter) targetKey(t model.TableID) model.TableID {
 }
 
 func (f *tableFilter) Included(t model.TableID) bool {
+	return (f.added[t.String()] || f.configured(t)) && !f.excluded(t)
+}
+
+// configured: t khớp tables.include của cấu hình (không tính bảng thêm lúc chạy).
+func (f *tableFilter) configured(t model.TableID) bool {
 	name := t.String()
-	in := f.added[name]
 	for _, p := range f.include {
 		if ok, _ := path.Match(p, name); ok {
-			in = true
-			break
+			return true
 		}
 	}
-	return in && !f.excluded(t)
+	return false
+}
+
+// tableScopes trả hàm cho TableInfo.Scope: "added" khi bảng chỉ thuộc pipeline vì `snapshot add` (có trong
+// state, kể cả bảng thêm trong lần chạy này, và không khớp tables.include), còn lại "config".
+func (p *Pipeline) tableScopes() func(model.TableID) string {
+	added := map[string]bool{}
+	if p.state != nil {
+		for _, t := range p.state.AddedTables() {
+			added[t] = true
+		}
+	}
+	return func(t model.TableID) string {
+		if added[t.String()] && (p.filter == nil || !p.filter.configured(t)) {
+			return admin.TableScopeAdded
+		}
+		return admin.TableScopeConfig
+	}
 }
 
 // Target trả về tên bảng ở đích (sau rename).

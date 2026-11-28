@@ -99,9 +99,10 @@ func (h *adminHandler) Tables(ctx context.Context) ([]admin.TableInfo, error) {
 	}
 	rowCounts := p.tableRowCounts(ids)
 	out := make([]admin.TableInfo, 0, len(metas))
+	scope := p.tableScopes()
 	for _, m := range metas {
 		name := m.ID.String()
-		ti := admin.TableInfo{Table: name, PK: m.PK, GenericPK: !m.PKNumeric, Key: keyLabel(m)}
+		ti := admin.TableInfo{Table: name, PK: m.PK, GenericPK: !m.PKNumeric, Key: keyLabel(m), Scope: scope(m.ID)}
 		rc, active := counts[name]
 		switch {
 		case p.state.IsDone(name):
@@ -160,9 +161,10 @@ func (h *adminHandler) autoSeedTables(ctx context.Context) []admin.TableInfo {
 	p.tablesMu.RUnlock()
 	sort.Slice(metas, func(i, j int) bool { return metas[i].ID.String() < metas[j].ID.String() })
 	out := make([]admin.TableInfo, 0, len(metas))
+	scope := p.tableScopes()
 	for _, m := range metas {
 		name := m.ID.String()
-		ti := admin.TableInfo{Table: name, PK: m.PK, GenericPK: !m.PKNumeric, Key: keyLabel(m), State: "pending"}
+		ti := admin.TableInfo{Table: name, PK: m.PK, GenericPK: !m.PKNumeric, Key: keyLabel(m), State: "pending", Scope: scope(m.ID)}
 		i, inGroup := order[name]
 		switch {
 		case inGroup && i < done:

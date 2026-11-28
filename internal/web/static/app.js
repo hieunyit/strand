@@ -669,6 +669,12 @@
       if (res.status >= 200 && res.status < 300) {
         form.removeAttribute('data-dirty');
         if (res.j.job_id && !form.hasAttribute('data-stay')) { location.href = '/jobs/' + res.j.job_id; return; }
+        // Add tables: open the Tables tab on the rows of the tables just added (state and seed progress).
+        var started = action === 'snapshot-add' && res.j.data && res.j.data.started;
+        if (started && started.length) {
+          location.href = '/pipelines/' + encodeURIComponent(form.getAttribute('data-pipeline')) + '/tables?focus=' + encodeURIComponent(started.join(','));
+          return;
+        }
         toast(action + ': ' + (res.j.message || 'ok'), true);
         if (action === 'delete') {
           setTimeout(function () { location.href = '/'; }, 1000);
@@ -1409,6 +1415,28 @@
     try { history.replaceState(null, '', location.pathname + location.search.replace(/([?&])doctor=1(&|$)/, function (m, a, b) { return b ? a : ''; }) + location.hash); } catch (e) { /* ignore */ }
     runDoctor(el.getAttribute('data-doctor-result'));
     if (el.scrollIntoView) { el.closest('section') ? el.closest('section').scrollIntoView() : el.scrollIntoView(); }
+  })();
+
+  // /pipelines/<name>/tables?focus=a.b,c.d (after Add tables): highlight and scroll to those rows. On a paged
+  // list where they are not on this page, search for the first one.
+  (function () {
+    var m = /[?&]focus=([^&]*)/.exec(location.search);
+    var tbl = document.getElementById('tables-table');
+    if (!m || !tbl) { return; }
+    var names = decodeURIComponent(m[1]).split(',').filter(Boolean);
+    var rows = [];
+    Array.prototype.forEach.call(tbl.querySelectorAll('tr[data-table]'), function (tr) {
+      if (names.indexOf(tr.getAttribute('data-table')) >= 0) { rows.push(tr); }
+    });
+    if (!rows.length) {
+      if (tbl.hasAttribute('data-paged') && names.length && !/[?&]tq=/.test(location.search)) {
+        location.replace(location.pathname + '?tq=' + encodeURIComponent(names[0]) + '&focus=' + encodeURIComponent(names.join(',')));
+      }
+      return;
+    }
+    rows.forEach(function (tr) { tr.classList.add('is-focus'); });
+    if (rows[0].scrollIntoView) { rows[0].scrollIntoView({ block: 'center' }); }
+    toast('Added ' + rows.length + ' table' + (rows.length > 1 ? 's' : '') + ' to the pipeline: their copy progress is shown here.', true);
   })();
 
   // Unsaved changes: leaving a page with a dirty form[data-guard] asks first. The periodic refresh never
