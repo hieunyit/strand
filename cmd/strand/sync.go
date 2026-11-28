@@ -17,6 +17,7 @@ import (
 	"strand/internal/admin"
 	"strand/internal/config"
 	"strand/internal/exitcode"
+	"strand/internal/memlimit"
 	"strand/internal/pipeline"
 )
 
@@ -189,6 +190,11 @@ func newSyncCmd() *cobra.Command {
 				if !cfg.IsMongoDB() {
 					logger.Warn(config.UnimplementedWarning(k), "key", k)
 				}
+			}
+			// Giới hạn bộ nhớ của Go: resources.memory, nếu không có thì theo cgroup (container, systemd).
+			memSoft, memHard, _ := cfg.Resources.Memory.Bytes() // đã kiểm khi nạp cấu hình
+			if lim, src := memlimit.Apply(memSoft, memHard, memlimit.OS); src != memlimit.SourceNone {
+				logger.Info("Go memory limit set", "limit_mib", lim>>20, "source", src)
 			}
 
 			// SIGTERM/SIGINT: ngừng đọc, chờ writer xong, ghi checkpoint rồi thoát (01 §3).

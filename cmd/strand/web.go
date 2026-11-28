@@ -12,6 +12,7 @@ import (
 	"golang.org/x/term"
 
 	"strand/internal/exitcode"
+	"strand/internal/memlimit"
 	"strand/internal/web"
 	"strand/internal/web/store"
 )
@@ -38,6 +39,8 @@ chỉ là bản vật chất hóa cho tiến trình strand. Bản cài cũ khôn
 			if err != nil {
 				return exitcode.New("invalid_syntax", exitcode.InvalidSyntax, err.Error(), err)
 			}
+			// Giới hạn bộ nhớ của Go theo cgroup (container, systemd) khi không có GOMEMLIMIT.
+			memlimit.Apply(0, 0, memlimit.OS)
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, os.Interrupt)
 			defer stop()
 			scheme := "http"

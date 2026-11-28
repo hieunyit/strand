@@ -408,7 +408,7 @@ func (r *runner) stream(ctx context.Context) (err error) {
 	}
 	// The reader goroutine fetches and copies events while the previous batch commits on
 	// the target (source reads and target writes overlap; the channel bounds memory).
-	items, readerDone, stopReader, budget := startReader(ctx, cs)
+	items, readerDone, stopReader, budget := startReader(ctx, cs, cfg.readerBytes)
 	defer func() {
 		stopReader()
 		<-readerDone
@@ -488,7 +488,7 @@ func (r *runner) stream(ctx context.Context) (err error) {
 			}
 			continue
 		case it = <-items:
-			budget.Release(it.bytes())
+			budget.Release(it.charge)
 		}
 		if it.err != nil {
 			if ctx.Err() != nil {
@@ -612,7 +612,7 @@ func (r *runner) stream(ctx context.Context) (err error) {
 				cs = nil
 				return fmt.Errorf("reopen MongoDB change stream after invalidate: %w", err)
 			}
-			items, readerDone, stopReader, budget = startReader(ctx, cs)
+			items, readerDone, stopReader, budget = startReader(ctx, cs, cfg.readerBytes)
 			continue
 		}
 		if err := flush(); err != nil {
@@ -624,9 +624,10 @@ func (r *runner) stream(ctx context.Context) (err error) {
 // streamItem is one event (raw != nil), an empty getMore (raw == nil, token = post-batch
 // resume token), or a terminal error.
 type streamItem struct {
-	raw   bson.Raw
-	token bson.Raw
-	err   error
+	raw    bson.Raw
+	token  bson.Raw
+	err    error
+	charge int64 // bytes taken from the reader budget
 }
 
 func (it streamItem) bytes() int64 {
@@ -634,26 +635,35 @@ func (it streamItem) bytes() int64 {
 }
 
 const (
-	readerBuffer      = 4096
-	readerBufferBytes = 64 << 20
+	readerBuffer = 4096
+	// readerBufferBytes bounds the fetched events of a pipeline that the apply loop has
+	// not taken yet; with several databases each gets a share (Config.readerBytes).
+	readerBufferBytes    = 64 << 20
+	minReaderBufferBytes = 8 << 20
 )
 
-func startReader(parent context.Context, cs *mongo.ChangeStream) (<-chan streamItem, <-chan struct{}, context.CancelFunc, *semaphore.Weighted) {
+// startReader: limit bounds the bytes of queued events (an event larger than limit
+// is charged as limit, so it still passes when the queue is empty).
+func startReader(parent context.Context, cs *mongo.ChangeStream, limit int64) (<-chan streamItem, <-chan struct{}, context.CancelFunc, *semaphore.Weighted) {
+	if limit <= 0 {
+		limit = readerBufferBytes
+	}
 	ctx, cancel := context.WithCancel(parent)
 	out := make(chan streamItem, readerBuffer)
 	done := make(chan struct{})
-	budget := semaphore.NewWeighted(readerBufferBytes)
+	budget := semaphore.NewWeighted(limit)
 	go func() {
 		defer close(done)
 		send := func(it streamItem) bool {
-			if err := budget.Acquire(ctx, it.bytes()); err != nil {
+			it.charge = min(it.bytes(), limit)
+			if err := budget.Acquire(ctx, it.charge); err != nil {
 				return false
 			}
 			select {
 			case out <- it:
 				return true
 			case <-ctx.Done():
-				budget.Release(it.bytes())
+				budget.Release(it.charge)
 				return false
 			}
 		}

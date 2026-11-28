@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -14,12 +15,39 @@ import (
 // Đo trên máy dev: code cũ 2.270 MiB với backlog 1.200 MiB (tăng theo backlog); code mới ~1.050 MiB với
 // backlog 1.200 MiB và ~1.200 MiB với 2.400 MiB. Trần 1.536 MiB (STRAND_E2E_MEM_RSS_MB để đổi).
 func TestMEM_E2E_SlowTargetKeepsMediumTxnsWithinBudget(t *testing.T) {
+	n := envInt("STRAND_E2E_MEM_TXNS", 1500)
+	hwm := mysqlSlowTargetBacklogRSS(t, "", n)
+	limit := int64(envInt("STRAND_E2E_MEM_RSS_MB", 1536))
+	if hwm>>10 > limit {
+		t.Fatalf("strand held %d MiB with a slow target and a %d MiB backlog of 1 MiB txns (limit %d MiB)",
+			hwm>>10, n, limit)
+	}
+}
+
+// resources.memory.soft thành giới hạn bộ nhớ của Go (GOMEMLIMIT): trước đây khóa này chỉ có cảnh
+// báo "chưa thi hành", GC chạy theo GOGC nên RSS ~ gấp đôi phần dữ liệu đang giữ. Với soft 512 MiB,
+// GC chạy dày hơn khi heap tới gần giới hạn nên RSS đỉnh thấp hơn rõ rệt cùng backlog.
+// Đo (backlog 1.200 MiB, soft 512 MiB): code cũ 1.186 MiB; code mới 592-594 MiB, thời gian bắt kịp như nhau.
+// Trần 800 MiB (STRAND_E2E_MEM_SOFT_RSS_MB để đổi).
+func TestMEM_E2E_MemorySoftLimitBoundsRSS(t *testing.T) {
+	n := envInt("STRAND_E2E_MEM_TXNS", 1200)
+	hwm := mysqlSlowTargetBacklogRSS(t, "512MiB", n)
+	limit := int64(envInt("STRAND_E2E_MEM_SOFT_RSS_MB", 800))
+	if hwm>>10 > limit {
+		t.Fatalf("strand held %d MiB with resources.memory.soft 512MiB, a slow target and a %d MiB backlog of 1 MiB txns (limit %d MiB)",
+			hwm>>10, n, limit)
+	}
+}
+
+// mysqlSlowTargetBacklogRSS: backlog n Txn 1 MiB ở source MySQL, target bị khóa 30s rồi thả; trả RSS đỉnh (KiB).
+func mysqlSlowTargetBacklogRSS(t *testing.T, memSoft string, n int) int64 {
+	t.Helper()
 	src, dst := newPair(t)
 	for _, n := range []*mysqlNode{src, dst} {
 		n.exec(t, "CREATE TABLE app.blobs (id BIGINT PRIMARY KEY, b LONGBLOB NOT NULL)")
 	}
 	cfg := strandCfg{Name: "e2e-mem", SourceDSN: src.RootDSN, TargetDSN: dst.RootDSN + "strand",
-		Include: []string{"app.blobs"}, Dir: testDir(t)}
+		Include: []string{"app.blobs"}, Dir: testDir(t), MemorySoft: memSoft}
 	path := cfg.write(t)
 	p := startStrand(t, path)
 	waitSynced(t, &cfg, p, 3*time.Minute)
@@ -27,7 +55,6 @@ func TestMEM_E2E_SlowTargetKeepsMediumTxnsWithinBudget(t *testing.T) {
 		t.Fatalf("stop: exit %d\n%s", code, p.tail())
 	}
 
-	n := envInt("STRAND_E2E_MEM_TXNS", 1500)
 	for i := 1; i <= n; i++ {
 		src.exec(t, fmt.Sprintf("INSERT INTO app.blobs VALUES (%d, REPEAT('x', 1048576))", i))
 	}
@@ -63,13 +90,12 @@ func TestMEM_E2E_SlowTargetKeepsMediumTxnsWithinBudget(t *testing.T) {
 	if code := p.stop(t); code != 0 {
 		t.Fatalf("stop: exit %d\n%s", code, p.tail())
 	}
-	limit := int64(envInt("STRAND_E2E_MEM_RSS_MB", 1536))
-	t.Logf("backlog %d MiB in %d txns; strand RSS peak (VmHWM) %d MiB, max sampled VmRSS %d MiB over %d samples; limit %d MiB",
-		backlogMiB, n, hwm>>10, maxRSS>>10, samples, limit)
-	if hwm>>10 > limit {
-		t.Fatalf("strand held %d MiB with a slow target and a %d MiB backlog of 1 MiB txns (limit %d MiB)",
-			hwm>>10, backlogMiB, limit)
+	t.Logf("backlog %d MiB in %d txns, memory.soft %q; strand RSS peak (VmHWM) %d MiB, max sampled VmRSS %d MiB over %d samples",
+		backlogMiB, n, memSoft, hwm>>10, maxRSS>>10, samples)
+	if memSoft != "" && !strings.Contains(p.output.String(), "Go memory limit set") {
+		t.Fatalf("no \"Go memory limit set\" log with resources.memory.soft %s\n%s", memSoft, p.tail())
 	}
+	return hwm
 }
 
 // Như trên với source PostgreSQL: kênh event của reader PG chỉ giới hạn theo số event (1.024), nên với

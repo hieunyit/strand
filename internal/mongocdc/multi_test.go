@@ -3,6 +3,7 @@ package mongocdc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync"
@@ -181,5 +182,34 @@ func TestTablesETAAfterRestart(t *testing.T) {
 	}
 	if eta := tables[0].ETASeconds; eta < 9000 || eta > 11000 {
 		t.Fatalf("ETA %.0f s, want about 9990 s", eta)
+	}
+}
+
+// The reader byte budget is per pipeline, not per database: before, every database had
+// its own 64 MiB of queued change events, so a pipeline of 8 databases could queue 512 MiB.
+func TestDatabaseConfigsShareTheReaderBudget(t *testing.T) {
+	for n := 1; n <= 12; n++ {
+		dbs := make([]Database, n)
+		for i := range dbs {
+			dbs[i] = Database{Source: fmt.Sprintf("db%d", i), Target: fmt.Sprintf("db%d", i)}
+		}
+		cfgs, err := DatabaseConfigs(context.Background(), Config{Pipeline: "p"}, dbs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var total int64
+		for _, c := range cfgs {
+			b := c.readerBytes
+			if b == 0 {
+				b = readerBufferBytes
+			}
+			if b < minReaderBufferBytes {
+				t.Fatalf("%d databases: %d bytes for one, below the %d floor", n, b, minReaderBufferBytes)
+			}
+			total += b
+		}
+		if want := max(int64(readerBufferBytes), int64(n)*minReaderBufferBytes); total > want {
+			t.Errorf("%d databases may queue %d MiB of change events together, want at most %d MiB", n, total>>20, want>>20)
+		}
 	}
 }

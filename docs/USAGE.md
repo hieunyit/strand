@@ -573,7 +573,7 @@ Biến môi trường:
 
 - `source.read_from=standby`, `tables.mask`
 - `resources.source.bandwidth`, `resources.target.bandwidth`, `resources.network.backup_read`, `resources.schedule`
-- `resources.memory.*` (không có giới hạn RSS), `resources.target.iops` (ghi target không bị điều tốc), `resources.spool.soft`
+- `resources.memory.hard` (không có gì dừng tiến trình ở mức này; chỉ dùng làm giới hạn bộ nhớ của Go khi thiếu `soft`, xem 8.1), `resources.target.iops` (ghi target không bị điều tốc), `resources.spool.soft`
 - `target.write_mode=insert` (writer luôn upsert)
 - `resources.workers.min` khi khác `workers.max` (số worker cố định)
 - `bootstrap.per_table.<t>.seed.{credentials, encryption_key, load, verify_after}`
@@ -1301,7 +1301,16 @@ Governor chỉ điều tốc **phần đọc snapshot** trên source. Stream lu�
 - **Restart / kill -9:** mỗi bảng dở dang chạy tiếp từ plan riêng (`pipeline-state.json`); `strand top` và tab Tables của Web UI hiện mọi bảng đang chạy, ETA theo tốc độ riêng của từng bảng.
 - **Source PostgreSQL:** luôn tuần tự (khóa được nhận, có cảnh báo khi `validate`/`sync`).
 
-Bộ nhớ: không có trần RSS (`resources.memory` chưa thi hành). Các phần lớn được tràn ra đĩa:
+Bộ nhớ: không có trần RSS cứng. `strand sync` đặt giới hạn bộ nhớ của Go runtime (như `GOMEMLIMIT`), theo thứ tự:
+
+1. Biến môi trường `GOMEMLIMIT` nếu có (runtime tự áp dụng, Strand không đổi).
+2. `resources.memory.soft`.
+3. 90% `resources.memory.hard` khi thiếu `soft`.
+4. 70% giới hạn bộ nhớ của cgroup (container, `MemoryMax` của systemd) khi cấu hình không đặt; `strand web` cũng theo cgroup.
+
+Log khi khởi động: `Go memory limit set` kèm `limit_mib` và `source`. Khi heap tới gần giới hạn, GC chạy dày hơn (tốn CPU, Go chặn ở khoảng 50% CPU) thay vì để RSS phình tới mức bị OOM kill. Đo với target bị khóa và backlog 1,2 GiB Txn 1 MiB: `soft: 512MiB` cho RSS đỉnh khoảng 0,6 GiB (không đặt: khoảng 1,05–1,2 GiB), thời gian bắt kịp như nhau. Đây không phải trần cứng: dữ liệu đang giữ lớn hơn giới hạn vẫn được cấp phát, nên các trần theo byte dưới đây mới là giới hạn chính. `soft`/`hard` sai cú pháp hoặc `soft` > `hard`: `validate`/`sync` báo lỗi cú pháp.
+
+Các phần lớn được tràn ra đĩa hoặc có trần:
 
 - Assembler tràn mỗi Txn ra đĩa khi vượt 10.000 row hoặc 64 MiB (nên một Txn trong RAM tới 64 MiB).
 - Reader PG giữ Txn streaming/2PC trong RAM tới tổng 64 MiB, vượt thì tràn ra `<spool.path>/pg-reader-<name>`.
@@ -1310,7 +1319,7 @@ Bộ nhớ: không có trần RSS (`resources.memory` chưa thi hành). Các ph�
 - Txn đã ráp xong chờ router: tối đa 32 MiB (Txn lớn hơn đi một mình).
 - Txn đã nhận vào scheduler mà chưa ghi xong (chờ phụ thuộc, đã sẵn sàng, trong batch của writer hay đang ghi): tối đa 256 MiB phần trong RAM (Txn tràn đĩa chỉ tính khóa và metadata). Vượt trần thì router chờ writer ghi xong; khi không còn Txn nào đang giữ, một Txn lớn hơn trần vẫn được nhận. Target chậm vì thế làm lag tăng và backlog nằm ở log của source (binlog/WAL) thay vì trong RAM của Strand.
 
-Các trần trên tính theo kích thước dữ liệu; RSS thực tế khoảng gấp đôi (bộ thu gom rác của Go), cộng nền tiến trình. Đo với target bị khóa và backlog Txn 1 MiB: source MySQL, RSS đỉnh khoảng 1,05 GiB với backlog 1,2 GiB và 1,2 GiB với backlog 2,4 GiB (trước bản sửa: 2,3 GiB và 4,3–4,8 GiB); source PG, khoảng 0,95 GiB với backlog 1,5 GiB (trước bản sửa: 3,4 GiB). Mongo chưa có trần byte cho buffer reader (4.096 event). Đặt giới hạn bộ nhớ container (Compose: `WEB_MEMORY`, mặc định 2 GiB, dùng chung cho mọi pipeline chạy nền trong container web) theo số pipeline chạy cùng lúc: khoảng 1,2 GiB cho mỗi pipeline có Txn cỡ MiB.
+Các trần trên tính theo kích thước dữ liệu; RSS thực tế khoảng gấp đôi (bộ thu gom rác của Go), cộng nền tiến trình. Đo với target bị khóa và backlog Txn 1 MiB: source MySQL, RSS đỉnh khoảng 1,05 GiB với backlog 1,2 GiB và 1,2 GiB với backlog 2,4 GiB (trước bản sửa: 2,3 GiB và 4,3–4,8 GiB); source PG, khoảng 0,95 GiB với backlog 1,5 GiB (trước bản sửa: 3,4 GiB). Mongo: change event đã đọc mà vòng apply chưa lấy có trần 64 MiB cho cả pipeline (chia đều cho các database, mỗi database tối thiểu 8 MiB), cộng batch đang apply (tới `max_transaction_bytes`, mặc định 64 MiB, mỗi database). Đặt giới hạn bộ nhớ container (Compose: `WEB_MEMORY`, mặc định 2 GiB, dùng chung cho mọi pipeline chạy nền trong container web) theo số pipeline chạy cùng lúc: khoảng 1,2 GiB cho mỗi pipeline có Txn cỡ MiB.
 
 ### 8.2 Metric (`GET /metrics` trên `observability.metrics`)
 

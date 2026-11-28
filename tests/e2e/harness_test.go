@@ -279,6 +279,15 @@ type strandCfg struct {
 	SchemaOnlineDDL string
 	// TablesExtra: các dòng thêm trong khối tables (YAML, mỗi dòng thụt 2 khoảng trắng, kết thúc bằng xuống dòng), ví dụ "  keyless: full_row\n".
 	TablesExtra string
+	// MemorySoft: resources.memory.soft (rỗng = không ghi khóa).
+	MemorySoft string
+}
+
+func (c *strandCfg) memoryYAML() string {
+	if c.MemorySoft == "" {
+		return ""
+	}
+	return fmt.Sprintf("  memory: { soft: %s }\n", c.MemorySoft)
 }
 
 func (c *strandCfg) startAtYAML() string {
@@ -380,14 +389,14 @@ tables:
 %sbootstrap: { default: %s, create_schema: %s%s, logical: { chunk_rows: %s%s } }
 checkpoint: { store: target, flush_every: 200ms }
 resources:
-  spool: { path: %q, soft: 1GiB, hard: 2GiB, overflow: %q }
+%s  spool: { path: %q, soft: 1GiB, hard: 2GiB, overflow: %q }
   source: { iops: { soft: %d, hard: %d } }
   workers: { min: 1, max: %d }
 governor: { algorithm: %s%s, tick: 1s, lag_slo: %s, breaker: { strand_query_p99: { max_ratio: 1000 }, replica_lag: { max: %s } } }
 verify: { delta: %s, post_seed_window: %s }
 observability: { metrics: %q, admin_socket: %q, log: { level: info, format: json } }
 `, c.Name, c.SourceKind, c.SourceDSN, 40000+rand.Intn(20000), c.SourceExtra, c.TargetKind, c.TargetDSN, c.CommitOrder, batch.MaxRows, batch.MaxBytes, batch.MaxWait, q(c.Include), q(c.Exclude), c.TablesExtra,
-		c.Bootstrap, c.CreateSchema, c.startAtYAML(), c.chunkRows(), c.maxParallel(), filepath.Join(c.Dir, "state"), c.Overflow, c.SourceIOPS, c.SourceIOPS*3/2, c.Workers, c.GovernorAlgo, probe, c.LagSLO, c.BreakerLag, c.VerifyDelta, c.PostSeedWindow, c.MetricsAddr, c.socket(t))
+		c.Bootstrap, c.CreateSchema, c.startAtYAML(), c.chunkRows(), c.maxParallel(), c.memoryYAML(), filepath.Join(c.Dir, "state"), c.Overflow, c.SourceIOPS, c.SourceIOPS*3/2, c.Workers, c.GovernorAlgo, probe, c.LagSLO, c.BreakerLag, c.VerifyDelta, c.PostSeedWindow, c.MetricsAddr, c.socket(t))
 	if c.SchemaOnlineDDL != "" {
 		add := c.SchemaAdditive
 		if add == "" {

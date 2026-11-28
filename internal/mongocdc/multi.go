@@ -57,6 +57,7 @@ func DatabaseConfigs(ctx context.Context, base Config, dbs []Database) ([]Config
 			c.Exclude = patternsFor(base.Exclude, d.Source)
 			c.SnapshotParallel = parallel
 			c.copyPool = pool
+			c.readerBytes = max(readerBufferBytes/int64(len(dbs)), minReaderBufferBytes)
 			c.Pipeline = name + checkpointSeparator + d.Source
 		}
 		out[i] = c

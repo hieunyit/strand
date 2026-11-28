@@ -135,6 +135,11 @@ type Config struct {
 	// together (DatabaseConfigs): a database whose copy is done hands its workers to
 	// the others instead of leaving them idle.
 	copyPool chan struct{}
+	// readerBytes bounds the fetched change events of this database that the apply loop
+	// has not taken yet (0: readerBufferBytes). DatabaseConfigs splits readerBufferBytes
+	// between the databases of a pipeline, so the total stays the same however many
+	// databases it streams (each keeps at least minReaderBufferBytes).
+	readerBytes int64
 }
 
 func (c *Config) setDefaults() {

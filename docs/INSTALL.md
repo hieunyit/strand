@@ -489,7 +489,7 @@ Mọi biến nằm trong `.env.example` (kèm giải thích). Các biến chính
 | `STRAND_WEB_ADMIN_PASSWORD` hoặc `STRAND_WEB_ADMIN_PASSWORD_FILE` | Mật khẩu admin, chỉ dùng khi database chưa có admin (tối thiểu 12 ký tự, khác username). `_FILE` dành cho docker secrets (`/run/secrets/...`), tránh để mật khẩu lộ qua `docker inspect`. Đổi sau này: `docker compose exec web strand web passwd --user admin`; quản lý người dùng: `docker compose exec web strand web user add|list|disable|enable|set-role|reset-password`; token script: trang My account hoặc `strand web token`. |
 | `STRAND_WEB_BIND`, `STRAND_WEB_PORT` | Địa chỉ/cổng publish trên host (mặc định `127.0.0.1:8080`). |
 | `STRAND_WEB_ALLOW_PLAIN_HTTP`, `STRAND_WEB_TLS_CERT`, `STRAND_WEB_TLS_KEY`, `STRAND_WEB_SECURE_COOKIES`, `STRAND_WEB_TRUST_FORWARDED_FOR` | Mạng và TLS, xem 10.5. |
-| `WEB_CPUS`, `WEB_MEMORY`, `DB_CPUS`, `DB_MEMORY` | Giới hạn tài nguyên (mặc định web 2 CPU/2 GB, db 1 CPU/1 GB). Log container giới hạn 10 MB x 5 file. |
+| `WEB_CPUS`, `WEB_MEMORY`, `DB_CPUS`, `DB_MEMORY` | Giới hạn tài nguyên (mặc định web 2 CPU/2 GB, db 1 CPU/1 GB). Log container giới hạn 10 MB x 5 file. `WEB_MEMORY` dùng chung cho `strand web` và mọi pipeline chạy nền trong container; mỗi tiến trình tự đặt giới hạn bộ nhớ của Go bằng 70% mức này (hoặc theo `resources.memory` của pipeline), nên với nhiều pipeline có Txn cỡ MiB hãy tăng `WEB_MEMORY` (khoảng 1,2 GiB mỗi pipeline) hoặc đặt `resources.memory.soft` cho từng pipeline (USAGE 8.1). |
 
 ### 10.3 Dữ liệu nằm ở đâu (volume)
 

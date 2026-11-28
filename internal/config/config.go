@@ -11,6 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 	"strand/internal/exitcode"
+	"strand/internal/memlimit"
 )
 
 // Config mô tả đầy đủ tệp cấu hình pipeline Strand theo spec/02-specs.md §10
@@ -320,9 +321,25 @@ type ScheduleEntry struct {
 	Overrides map[string]any `yaml:",inline" json:"overrides,omitempty"`
 }
 
+// MemoryLimits: soft đặt giới hạn bộ nhớ của Go runtime (GOMEMLIMIT); hard chỉ được dùng (90%) khi
+// thiếu soft. Không có trần RSS cứng: giới hạn container (hoặc systemd MemoryMax) mới là trần thật.
 type MemoryLimits struct {
 	Soft string `yaml:"soft" json:"soft"`
 	Hard string `yaml:"hard" json:"hard"`
+}
+
+// Bytes đọc soft/hard (0 = không đặt); lỗi khi sai cú pháp hoặc soft > hard.
+func (m MemoryLimits) Bytes() (soft, hard int64, err error) {
+	if soft, err = memlimit.ParseSize(m.Soft); err != nil {
+		return 0, 0, fmt.Errorf("resources.memory.soft: %w", err)
+	}
+	if hard, err = memlimit.ParseSize(m.Hard); err != nil {
+		return 0, 0, fmt.Errorf("resources.memory.hard: %w", err)
+	}
+	if soft > 0 && hard > 0 && soft > hard {
+		return 0, 0, fmt.Errorf("resources.memory.soft (%s) is larger than resources.memory.hard (%s)", m.Soft, m.Hard)
+	}
+	return soft, hard, nil
 }
 
 type SpoolLimits struct {
@@ -506,6 +523,9 @@ func loadYAMLStrict(data []byte, secretEnv map[string]string) (*Config, error) {
 	}
 	if err := validateZeroDate(&cfg); err != nil {
 		return nil, err
+	}
+	if _, _, err := cfg.Resources.Memory.Bytes(); err != nil {
+		return nil, exitcode.New("invalid_syntax", exitcode.InvalidSyntax, err.Error(), err)
 	}
 	switch strings.ToLower(strings.TrimSpace(cfg.Target.StrictParallel)) {
 	case "", "auto", "off":

@@ -34,8 +34,9 @@ func (c *Config) UnimplementedKeys() []string {
 	}
 	// review R17: các trường dưới được parse/validate nhưng runtime chưa thi hành — phải cảnh báo, để
 	// người vận hành không tin nhầm là đã có giới hạn.
-	if c.Resources.Memory.Soft != "" || c.Resources.Memory.Hard != "" {
-		keys = append(keys, "resources.memory (no RSS limit is enforced)")
+	if c.Resources.Memory.Hard != "" {
+		// soft (hoặc 90% hard khi thiếu soft) thành giới hạn GC của Go; không có gì giết tiến trình ở hard.
+		keys = append(keys, "resources.memory.hard (no RSS cap is enforced; it only sets the Go memory limit when soft is unset)")
 	}
 	if c.Resources.Target.IOPS.Soft > 0 || c.Resources.Target.IOPS.Hard > 0 {
 		keys = append(keys, "resources.target.iops (target writes are not paced)")

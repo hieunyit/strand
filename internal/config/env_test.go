@@ -280,7 +280,7 @@ func TestNewKeys_ParseFromYAML(t *testing.T) {
 		"resources.target.bandwidth",
 		"resources.network.backup_read",
 		"resources.schedule",
-		"resources.memory (no RSS limit is enforced)",
+		"resources.memory.hard (no RSS cap is enforced; it only sets the Go memory limit when soft is unset)",
 		"resources.target.iops (target writes are not paced)",
 		"resources.spool.soft (only spool.hard is used, as a hard-signal threshold)",
 		"resources.workers.min (adaptive worker count; workers.max is used)",
@@ -305,7 +305,7 @@ func TestUnimplementedKeys_SpecExampleWarnsEveryUnenforcedLimit(t *testing.T) {
 	cfg := mustLoad(t, sampleSpecYAML)
 	got := fmt.Sprint(cfg.UnimplementedKeys())
 	want := fmt.Sprint([]string{
-		"resources.memory (no RSS limit is enforced)",
+		"resources.memory.hard (no RSS cap is enforced; it only sets the Go memory limit when soft is unset)",
 		"resources.target.iops (target writes are not paced)",
 		"resources.spool.soft (only spool.hard is used, as a hard-signal threshold)",
 		"resources.workers.min (adaptive worker count; workers.max is used)",
