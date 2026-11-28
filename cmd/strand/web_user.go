@@ -354,9 +354,15 @@ func newWebUserResetPasswordCmd() *cobra.Command {
 			if err := st.SetUserPassword(cmd.Context(), u.ID, h, mustChange); err != nil {
 				return exitcode.New("set_password_failed", exitcode.Unclassified, err.Error(), err)
 			}
-			_ = st.PurgeUserSessions(cmd.Context(), u.ID)
+			// Lỗi thu hồi phiên / ghi mật khẩu admin không được bỏ qua: lệnh in "all sessions were signed out".
+			if err := st.PurgeUserSessions(cmd.Context(), u.ID); err != nil {
+				return exitcode.New("purge_sessions_failed", exitcode.Unclassified,
+					fmt.Sprintf("the password of %q was reset, but signing out its sessions failed (run the command again): %v", username, err), err)
+			}
 			if strings.EqualFold(username, "admin") {
-				_ = web.SetStorePassword(cmd.Context(), st, h)
+				if err := web.SetStorePassword(cmd.Context(), st, h); err != nil {
+					return exitcode.New("set_password_failed", exitcode.Unclassified, err.Error(), err)
+				}
 			}
 
 			fmt.Fprintf(cmd.OutOrStdout(), "password reset for user %q (takes effect immediately; all sessions were signed out)\n", username)

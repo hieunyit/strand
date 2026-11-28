@@ -182,16 +182,24 @@ func (p *PG) Admin(ctx context.Context) (Admin, bool, error) {
 	return a, err == nil, p.wrap(err)
 }
 
+// SetPasswordHash ghi mật khẩu admin vào bảng admin và bảng users (web đăng nhập bằng users) trong MỘT
+// transaction: trước đây lỗi của lần ghi users bị bỏ qua, lệnh báo thành công mà mật khẩu cũ vẫn đăng nhập được.
 func (p *PG) SetPasswordHash(ctx context.Context, h string) error {
-	_, err := p.db.ExecContext(ctx, `INSERT INTO admin (id, password_hash) VALUES (1, $1)
-		ON CONFLICT (id) DO UPDATE SET password_hash = EXCLUDED.password_hash, updated_at = now()`, h)
+	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return p.wrap(err)
 	}
-	_, _ = p.db.ExecContext(ctx, `INSERT INTO users (username, display_name, password_hash, role, must_change_password)
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO admin (id, password_hash) VALUES (1, $1)
+		ON CONFLICT (id) DO UPDATE SET password_hash = EXCLUDED.password_hash, updated_at = now()`, h); err != nil {
+		return p.wrap(err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO users (username, display_name, password_hash, role, must_change_password)
 		VALUES ('admin', 'Administrator', $1, 'admin', false)
-		ON CONFLICT ((lower(username))) DO UPDATE SET password_hash = EXCLUDED.password_hash, updated_at = now()`, h)
-	return nil
+		ON CONFLICT ((lower(username))) DO UPDATE SET password_hash = EXCLUDED.password_hash, updated_at = now()`, h); err != nil {
+		return p.wrap(err)
+	}
+	return p.wrap(tx.Commit())
 }
 
 func (p *PG) SetAPITokenHash(ctx context.Context, h string) error {

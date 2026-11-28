@@ -83,18 +83,28 @@ func newWebPasswdCmd() *cobra.Command {
 				return exitcode.New("invalid_syntax", exitcode.InvalidSyntax, err.Error(), err)
 			}
 			defer st.Close()
-			if u, ok, err := st.GetUser(cmd.Context(), user); ok && err == nil {
+			// Mọi lỗi đều trả về: trước đây lỗi đọc user bị coi như "không có user", lỗi tạo user và lỗi thu hồi
+			// phiên bị bỏ qua, nên lệnh có thể báo thành công khi mật khẩu đăng nhập vẫn là mật khẩu cũ.
+			u, ok, err := st.GetUser(cmd.Context(), user)
+			if err != nil {
+				return fmt.Errorf("read user %q: %w", user, err)
+			}
+			if ok {
 				if err := st.SetUserPassword(cmd.Context(), u.ID, h, false); err != nil {
 					return err
 				}
-				_ = st.PurgeUserSessions(cmd.Context(), u.ID)
+				if err := st.PurgeUserSessions(cmd.Context(), u.ID); err != nil {
+					return fmt.Errorf("the password was changed, but signing out the sessions of %q failed (run the command again): %w", user, err)
+				}
 			} else if strings.EqualFold(user, "admin") {
-				_, _ = st.CreateUser(cmd.Context(), store.User{
+				if _, err := st.CreateUser(cmd.Context(), store.User{
 					Username:     "admin",
 					DisplayName:  "Administrator",
 					PasswordHash: h,
 					Role:         store.RoleAdmin,
-				})
+				}); err != nil {
+					return fmt.Errorf("create user admin: %w", err)
+				}
 			} else {
 				return exitcode.New("user_not_found", exitcode.InvalidSyntax, fmt.Sprintf("user %q not found", user), nil)
 			}
