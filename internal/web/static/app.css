@@ -435,7 +435,10 @@ pre.box { margin: 0; padding: var(--sp-3) var(--sp-4); background: var(--surface
 .toolbar label.switch { color: var(--ink); font-weight: 500; }
 .searchbox { position: relative; display: inline-flex; align-items: center; }
 .searchbox .ic { position: absolute; left: 10px; color: var(--muted); pointer-events: none; }
-.searchbox input { padding-left: 32px; min-width: 260px; }
+.searchbox input { min-width: 260px; }
+/* Room for the magnifier: more specific than the generic input[type=search] rule below, which otherwise
+   resets the padding to 10px and puts the icon over the text. */
+.searchbox input[type=search], .searchbox input[type=text] { padding-left: 34px; }
 .pager { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-4); }
 .logbar { margin-bottom: var(--sp-3); }
 
