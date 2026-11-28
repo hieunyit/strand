@@ -632,7 +632,13 @@ target during the restore is not in the archive: it is left in place and named
 in the error. Admin users the restore created are not removed.
 
 Restores into one target server run one at a time: a restore takes an exclusive
-lock on the target (engine and host list) in the metadata database, so a second
+lock on the target in the metadata database. For MySQL, MariaDB and PostgreSQL
+the lock is keyed by the identity the server reports (MySQL `server_uuid`;
+MariaDB host name, port and data directory; PostgreSQL `system_identifier` and
+port), not by the address used to reach it, so two restores through two SSH
+tunnels (two local ports) or through an IP address and a DNS name still meet the
+same lock. If the identity cannot be read, the lock falls back to the configured
+address (before any tunnel). MongoDB is keyed by its host list. A second
 restore into the same server, from any Web instance or CLI using that database,
 fails at once with "another restore into ... is running" instead of passing the
 same "target absent / deployment empty" check and having its data dropped by

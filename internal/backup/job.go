@@ -86,6 +86,9 @@ type ConnSpec struct {
 	TLSMode       string   `json:"tls_mode,omitempty"`
 	CACertPEM     string   `json:"ca_cert_pem,omitempty"`
 	TLSServerName string   `json:"-"`
+	// Origin: host:port of the server as configured, set when an SSH tunnel replaced Host/Port with
+	// the local end of the tunnel (restore lock fallback and audit; never serialized).
+	Origin string `json:"-"`
 	// URIEnv (MongoDB): environment variable holding a mongodb:// URI (with credentials).
 	URIEnv string `json:"uri_env,omitempty"`
 	// Datadir (xtrabackup/mariabackup): the MySQL data directory, readable on the Strand host.

@@ -515,6 +515,7 @@ Passwords come from the environment variable named by --target-password-env.`,
 					return fmt.Errorf("start restore ssh tunnel: %w", err)
 				}
 				defer closeTunnel()
+				target.Origin = net.JoinHostPort(target.Host, strconv.Itoa(target.Port))
 				target.TLSServerName, target.Host, target.Port = target.Host, host, port
 			}
 			baseRec := plan.Base()

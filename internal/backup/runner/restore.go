@@ -89,6 +89,9 @@ func (e *Env) Restore(ctx context.Context, plan RestorePlan, t RestoreTarget) (e
 	defer func() {
 		detail := map[string]any{"backup_id": base.ID, "source": base.Source, "logs": len(plan.Logs), "target_host": t.Conn.Host,
 			"target_database": t.Database, "target_dir": t.Dir}
+		if t.Conn.Origin != "" {
+			detail["target_host"] = t.Conn.Origin
+		}
 		if plan.Target != nil {
 			detail["target_time"] = plan.Target.UTC().Format(time.RFC3339)
 		}
@@ -128,7 +131,7 @@ func (e *Env) Restore(ctx context.Context, plan RestorePlan, t RestoreTarget) (e
 	}
 
 	if t.Dir == "" && e.TryLock != nil {
-		key, label, err := restoreTargetLock(e.Getenv, base, t)
+		key, label, err := e.restoreTargetLock(ctx, base, t)
 		if err != nil {
 			return err
 		}
@@ -148,13 +151,16 @@ func (e *Env) Restore(ctx context.Context, plan RestorePlan, t RestoreTarget) (e
 	return e.restoreInto(ctx, plan, t)
 }
 
-// restoreTargetLock: khóa độc quyền theo server đích (engine + host). Hai restore chồng nhau vào cùng
-// server có thể cùng qua preflight "đích chưa tồn tại / deployment rỗng", rồi bước dọn khi lỗi của lệnh này
-// xóa dữ liệu lệnh kia vừa ghi (review DBA). label không chứa thông tin đăng nhập.
-func restoreTargetLock(getenv Getenv, base backup.Record, t RestoreTarget) (key, label string, err error) {
-	var hosts []string
+// restoreTargetLock: khóa độc quyền theo server đích. Hai restore chồng nhau vào cùng server có thể cùng
+// qua preflight "đích chưa tồn tại / deployment rỗng", rồi bước dọn khi lỗi của lệnh này xóa dữ liệu lệnh kia
+// vừa ghi (review DBA). Khóa theo định danh của chính server (MySQL server_uuid; MariaDB hostname, port,
+// datadir; PostgreSQL system_identifier và port), không theo địa chỉ: hai SSH tunnel tới cùng DB có hai cổng
+// cục bộ khác nhau, và một server có thể được gọi bằng IP hay tên DNS (review enterprise). Không đọc được
+// định danh thì khóa theo địa chỉ đã cấu hình (Conn.Origin khi đi qua tunnel). label (cho thông báo) không
+// chứa thông tin đăng nhập.
+func (e *Env) restoreTargetLock(ctx context.Context, base backup.Record, t RestoreTarget) (key, label string, err error) {
 	if base.Method == backup.MethodMongodump {
-		uri, err := MongoURI(getenv, t.Conn)
+		uri, err := MongoURI(e.Getenv, t.Conn)
 		if err != nil {
 			return "", "", err
 		}
@@ -162,15 +168,62 @@ func restoreTargetLock(getenv Getenv, base backup.Record, t RestoreTarget) (key,
 		if err != nil || len(cs.Hosts) == 0 {
 			return "", "", errors.New("invalid MongoDB target connection")
 		}
+		var hosts []string
 		for _, h := range cs.Hosts {
 			hosts = append(hosts, strings.ToLower(h))
 		}
 		sort.Strings(hosts)
-	} else {
-		hosts = []string{strings.ToLower(net.JoinHostPort(t.Conn.Host, strconv.Itoa(t.Conn.Port)))}
+		label = strings.Join(hosts, ",")
+		return "backup-restore-target:" + base.Engine + ":" + label, label, nil
 	}
-	label = strings.Join(hosts, ",")
-	return "backup-restore-target:" + base.Engine + ":" + label, label, nil
+	label = t.Conn.Origin
+	if label == "" {
+		label = net.JoinHostPort(t.Conn.Host, strconv.Itoa(t.Conn.Port))
+	}
+	label = strings.ToLower(label)
+	id, idErr := e.serverIdentity(ctx, base, t.Conn)
+	if idErr != nil {
+		e.logf("restore: cannot read the identity of the target server (%v); locking by its address %s", idErr, label)
+		return "backup-restore-target:" + base.Engine + ":" + label, label, nil
+	}
+	return "backup-restore-target:" + base.Engine + ":id:" + id, label, nil
+}
+
+// serverIdentity đọc định danh ổn định của server đích (xem restoreTargetLock).
+func (e *Env) serverIdentity(ctx context.Context, base backup.Record, c backup.ConnSpec) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	switch base.Engine {
+	case backup.EngineMySQL:
+		db, err := openBackupMySQL(e.Getenv, c)
+		if err != nil {
+			return "", err
+		}
+		defer db.Close()
+		var uuid sql.NullString
+		if err := db.QueryRowContext(ctx, "SELECT @@server_uuid").Scan(&uuid); err == nil && uuid.String != "" {
+			return "uuid:" + strings.ToLower(uuid.String), nil
+		}
+		// MariaDB không có server_uuid.
+		var host, dataDir string
+		var port int
+		if err := db.QueryRowContext(ctx, "SELECT @@hostname, @@port, @@datadir").Scan(&host, &port, &dataDir); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("host:%s:%d:%s", strings.ToLower(host), port, dataDir), nil
+	case backup.EnginePostgres:
+		conn, err := connectBackupPGX(ctx, e.Getenv, c, "postgres")
+		if err != nil {
+			return "", err
+		}
+		defer conn.Close(context.WithoutCancel(ctx))
+		var sysID, port string
+		if err := conn.QueryRow(ctx, "SELECT system_identifier::text, current_setting('port') FROM pg_control_system()").Scan(&sysID, &port); err != nil {
+			return "", err
+		}
+		return "sysid:" + sysID + ":" + port, nil
+	}
+	return "", fmt.Errorf("no server identity for engine %q", base.Engine)
 }
 
 func (e *Env) restoreInto(ctx context.Context, plan RestorePlan, t RestoreTarget) error {
