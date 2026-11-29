@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"net/http"
 )
@@ -273,6 +274,10 @@ func NewMetrics(reg *prometheus.Registry) *Metrics {
 		m.TableLastChange,
 		m.TableApplyDelay,
 		m.TableSchemaChangesTotal,
+		// Go runtime (GC, heap, goroutine) and process (RSS, open fds, CPU) metrics, so memory and GC
+		// can be watched from Prometheus like any other Go service.
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
 
 	return m
