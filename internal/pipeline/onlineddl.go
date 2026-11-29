@@ -128,13 +128,14 @@ type onlineResult struct {
 }
 
 var (
-	reCommentBlock = regexp.MustCompile(`(?s)/\*[^!M].*?\*/|/\*\*/`)
-	reAlterTable   = regexp.MustCompile(`(?is)^\s*alter\s+table\s+` + ddlIdent)
-	reTruncate     = regexp.MustCompile(`(?is)^\s*truncate\s+(?:table\s+)?` + ddlIdent)
-	reDropTable    = regexp.MustCompile(`(?is)^\s*drop\s+(?:temporary\s+)?tables?\s+(?:if\s+exists\s+)?(.+?)\s*(?:restrict|cascade)?\s*;?\s*$`)
-	reDropTrigger  = regexp.MustCompile(`(?is)^\s*drop\s+trigger\s+(?:if\s+exists\s+)?` + ddlIdent)
-	reCreateTrig   = regexp.MustCompile(`(?is)^\s*create\s+(?:definer\s*=\s*\S+\s+)?trigger\s+(?:if\s+not\s+exists\s+)?` + ddlIdent + `\s.*?\bon\s+` + ddlIdent)
-	reIdentOnly    = regexp.MustCompile(`^\s*` + ddlIdent + `\s*$`)
+	reCommentBlock  = regexp.MustCompile(`(?s)/\*[^!M].*?\*/|/\*\*/`)
+	reAlterTable    = regexp.MustCompile(`(?is)^\s*alter\s+table\s+` + ddlIdent)
+	reTruncate      = regexp.MustCompile(`(?is)^\s*truncate\s+(?:table\s+)?` + ddlIdent)
+	reDropTable     = regexp.MustCompile(`(?is)^\s*drop\s+(?:temporary\s+)?tables?\s+(?:if\s+exists\s+)?(.+?)\s*(?:restrict|cascade)?\s*;?\s*$`)
+	reDropTemporary = regexp.MustCompile(`(?is)^\s*drop\s+temporary\s`)
+	reDropTrigger   = regexp.MustCompile(`(?is)^\s*drop\s+trigger\s+(?:if\s+exists\s+)?` + ddlIdent)
+	reCreateTrig    = regexp.MustCompile(`(?is)^\s*create\s+(?:definer\s*=\s*\S+\s+)?trigger\s+(?:if\s+not\s+exists\s+)?` + ddlIdent + `\s.*?\bon\s+` + ddlIdent)
+	reIdentOnly     = regexp.MustCompile(`^\s*` + ddlIdent + `\s*$`)
 )
 
 // stripComments bỏ comment khối không thực thi (gh-ost chèn `/* gh-ost */` giữa các từ khóa); giữ /*! ... */.

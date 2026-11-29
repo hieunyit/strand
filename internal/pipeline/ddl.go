@@ -279,6 +279,37 @@ func (p *Pipeline) handleDDL(ctx context.Context, t *model.Txn) error {
 		}
 		return fmt.Errorf("DDL at %s: pipeline did not drain", t.SourcePos.Label())
 	}
+	// DROP TABLE on a pipeline table: the rows on the target were removed on the source. Comparing schemas is
+	// not enough: the source may already have the table again (DROP then CREATE with the same columns), and
+	// the target would keep the old rows. Stop until the table is dropped on the target too.
+	if dropped := p.droppedPipelineTables(t); len(dropped) > 0 {
+		for _, id := range dropped {
+			tid := p.filter.Target(id)
+			exists, err := p.targetTableExists(ctx, tid)
+			if err != nil {
+				return err
+			}
+			if exists {
+				return exitcode.New(exitcode.ErrSchemaChangePending, exitcode.NeedsDecision,
+					fmt.Sprintf("DDL at %s drops pipeline table %s on the source; %s still exists on the target with the old rows. "+
+						"Drop %s on the target (or exclude %s in tables.exclude to keep it), then resume. DDL: %q",
+						t.SourcePos.Label(), id, tid, tid, id, t.DDL), nil)
+			}
+		}
+		// Dropped on both sides: the table leaves the pipeline. A later CREATE TABLE brings it back as a new table.
+		p.tablesMu.Lock()
+		for _, id := range dropped {
+			delete(p.tables, id)
+			delete(affected, id)
+		}
+		p.tablesMu.Unlock()
+		for _, id := range dropped {
+			if p.conv != nil {
+				p.conv.forget(id)
+			}
+			p.log.Info("pipeline table dropped on source and target leaves the pipeline", "table", id.String(), "position", t.SourcePos.Label())
+		}
+	}
 	if p.dstEngine == model.EnginePG && fkDDL {
 		return exitcode.New(exitcode.ErrSchemaChangePending, exitcode.NeedsDecision,
 			fmt.Sprintf("foreign-key DDL at %s may change cross-engine cascade behavior; checkpoint cannot pass this event. Start a new pipeline from a consistent seed after the change. DDL: %q", t.SourcePos.Label(), t.DDL), nil)
@@ -427,6 +458,65 @@ func (p *Pipeline) handleDDL(ctx context.Context, t *model.Txn) error {
 		}
 	}
 	return nil
+}
+
+// droppedPipelineTables: the pipeline tables a MySQL DROP TABLE statement names. DROP TEMPORARY TABLE is
+// ignored (a temporary table is not replicated). A list that cannot be parsed counts every pipeline table it
+// mentions: stopping for nothing is better than keeping rows the source dropped.
+func (p *Pipeline) droppedPipelineTables(t *model.Txn) []model.TableID {
+	if p.srcEngine != model.EngineMySQL {
+		return nil
+	}
+	q := stripComments(t.DDL)
+	m := reDropTable.FindStringSubmatch(q)
+	if m == nil || reDropTemporary.MatchString(q) {
+		return nil
+	}
+	var named []model.TableID
+	parsed := true
+	for _, part := range strings.Split(m[1], ",") {
+		im := reIdentOnly.FindStringSubmatch(part)
+		if im == nil {
+			parsed = false
+			break
+		}
+		named = append(named, qualify(im[1], im[2], t.DDLSchema))
+	}
+	lq := strings.ToLower(q)
+	p.tablesMu.RLock()
+	defer p.tablesMu.RUnlock()
+	var out []model.TableID
+	for id := range p.tables {
+		hit := false
+		if parsed {
+			for _, n := range named {
+				if strings.EqualFold(n.Table, id.Table) && strings.EqualFold(n.Schema, id.Schema) {
+					hit = true
+					break
+				}
+			}
+		} else {
+			hit = ddlMentionsTable(lq, strings.ToLower(id.Table))
+		}
+		if hit {
+			out = append(out, id)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	return out
+}
+
+// targetTableExists: tid exists on the target.
+func (p *Pipeline) targetTableExists(ctx context.Context, tid model.TableID) (bool, error) {
+	read := tableColumns
+	if p.dstEngine == model.EnginePG {
+		read = pgColumns
+	}
+	_, ok, err := read(ctx, p.dst, tid)
+	if err != nil {
+		return false, fmt.Errorf("read target schema of %s: %w", tid, err)
+	}
+	return ok, nil
 }
 
 // maxEvolveRounds: số lần tối đa so/áp schema tại một barrier DDL.
