@@ -39,7 +39,7 @@ func TestPipelineTabsFollowThePipelineKind(t *testing.T) {
 		return resp.StatusCode, body
 	}
 	_, body := get("/pipelines/orders")
-	if got := strings.Join(tabLinks(body), ","); got != "graph,tables,checkpoint,errors,config,logs,jobs,schema,promote,seed" {
+	if got := strings.Join(tabLinks(body), ","); got != "graph,tables,checkpoint,errors,config,logs,jobs,schema,promote" {
 		t.Errorf("mysql -> postgres tabs: %s", got)
 	}
 	nc := &http.Client{Jar: c.Jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -52,7 +52,7 @@ func TestPipelineTabsFollowThePipelineKind(t *testing.T) {
 
 	e.ordersMySQLTarget()
 	_, body = get("/pipelines/orders")
-	if got := strings.Join(tabLinks(body), ","); got != "graph,tables,checkpoint,errors,config,logs,jobs,schema,objects,repair,promote,seed" {
+	if got := strings.Join(tabLinks(body), ","); got != "graph,tables,checkpoint,errors,config,logs,jobs,schema,objects,repair,promote" {
 		t.Errorf("mysql -> mysql tabs: %s", got)
 	}
 	for _, want := range []string{"Holes and writeset", `data-chart="spool"`, "<dt>Governor</dt>", `id="throttle"`} {

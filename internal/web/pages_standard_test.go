@@ -195,65 +195,43 @@ func TestTemplateComponentVocabulary(t *testing.T) {
 	}
 }
 
-func TestSeedWizardNetworkMethodsOnly(t *testing.T) {
+// The seed wizard used to answer "plan verified", "seed applied" and "replication
+// active" without running anything (review P1). Every seed step must refuse, run no
+// command, and leave no wizard state that claims progress.
+func TestSeedWizardRefusesAndRunsNothing(t *testing.T) {
 	e := opsEnv(t, false, nil)
 	wizFake(t, e)
 	e.sampleNow()
 	c, csrf := e.loginOK()
-
-	// 1. Host-only methods (xtrabackup, pgbackrest) must be rejected
-	for _, badMethod := range []string{"xtrabackup", "pgbackrest"} {
-		code, res := e.act(c, csrf, "orders", "seed-begin", map[string]string{
-			"backup_dir":   "/tmp/test-seed",
-			"seed_type":    badMethod,
-			"confirm_name": "orders",
-		})
-		if code == 200 {
-			t.Fatalf("expected seed-begin with %s to be rejected, got 200: %v", badMethod, res)
+	before := len(e.fakeCalls())
+	steps := []struct {
+		action string
+		args   map[string]string
+	}{
+		{"seed-begin", map[string]string{"backup_dir": "/tmp/test-seed", "seed_type": "clone", "confirm_name": "orders"}},
+		{"seed-plan", nil},
+		{"seed-apply", map[string]string{"confirm_name": "orders"}},
+		{"seed-start", nil},
+	}
+	for _, st := range steps {
+		code, res := e.act(c, csrf, "orders", st.action, st.args)
+		if code != http.StatusNotImplemented {
+			t.Fatalf("%s: %d %v, want 501", st.action, code, res)
+		}
+		if msg, _ := res["error"].(string); !strings.Contains(msg, "nothing was run") || !strings.Contains(msg, "strand seed") {
+			t.Fatalf("%s: error %q does not say nothing ran and point to strand seed", st.action, msg)
 		}
 	}
-
-	// 2. Network method (clone) succeeds
-	code, res := e.act(c, csrf, "orders", "seed-begin", map[string]string{
-		"backup_dir":   "/tmp/test-seed",
-		"seed_type":    "clone",
-		"confirm_name": "orders",
-	})
-	if code != 200 {
-		t.Fatalf("seed-begin with clone failed: %d %v", code, res)
+	if got := e.fakeCalls(); len(got) != before {
+		t.Fatalf("a seed step ran a command: %v", got[before:])
 	}
-
-	// 3. Verify state at /pipelines/orders/seed
-	resp, body := e.do(c, "GET", "/pipelines/orders/seed", "", nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET seed wizard returned HTTP %d", resp.StatusCode)
+	if st, err := e.srv.wizLoad("seed", "orders"); err != nil || (st != nil && st.Step != "") {
+		t.Fatalf("seed wizard state recorded progress: %+v %v", st, err)
 	}
-	if !strings.Contains(body, "Step 1: Check backup and dry-run plan") {
-		t.Fatalf("expected Step 1 in seed wizard body: %s", body)
-	}
-
-	// 4. Run plan
-	code, res = e.act(c, csrf, "orders", "seed-plan", nil)
-	if code != 200 {
-		t.Fatalf("seed-plan failed: %d %v", code, res)
-	}
-
-	// 5. Run apply
-	code, res = e.act(c, csrf, "orders", "seed-apply", map[string]string{"confirm_name": "orders"})
-	if code != 200 {
-		t.Fatalf("seed-apply failed: %d %v", code, res)
-	}
-
-	// 6. Run start
-	code, res = e.act(c, csrf, "orders", "seed-start", nil)
-	if code != 200 {
-		t.Fatalf("seed-start failed: %d %v", code, res)
-	}
-
-	// Verify done
-	resp, body = e.do(c, "GET", "/pipelines/orders/seed", "", nil)
-	if !strings.Contains(body, "completed successfully") && !strings.Contains(body, "done") {
-		t.Fatalf("expected seed wizard completed, got: %s", body)
+	nc := &http.Client{Jar: c.Jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, _ := e.do(nc, "GET", "/pipelines/orders/seed", "", nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("seed page: %d, want a redirect to the pipeline", resp.StatusCode)
 	}
 }
 

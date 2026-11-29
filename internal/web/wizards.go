@@ -241,93 +241,21 @@ func (s *Server) registerWizards() {
 	a.Register(Action{Name: ActPromoteAbort, Run: func(ctx context.Context, srv *Server, req ActionRequest) (ActionResult, error) {
 		return srv.wizAbort(req, "promote")
 	}})
-	a.Register(Action{Name: ActSeedBegin, ConfirmName: true, Run: wizSeedBegin})
-	a.Register(Action{Name: ActSeedPlan, Run: wizSeedPlan})
-	a.Register(Action{Name: ActSeedApply, ConfirmName: true, Run: wizSeedApply})
-	a.Register(Action{Name: ActSeedStart, Run: wizSeedStart})
+	// The seed wizard only moved its saved step and reported "plan verified", "seed applied"
+	// and "replication active" without running anything (review P1). Seeding restores onto
+	// the target host and destroys target data, so it stays a CLI task (docs/USAGE.md:
+	// strand seed plan / strand seed apply). The actions refuse; abort still clears a
+	// wizard state left by an older version.
+	for _, name := range []string{ActSeedBegin, ActSeedPlan, ActSeedApply, ActSeedStart} {
+		a.Register(Action{Name: name, Run: wizSeedUnavailable})
+	}
 	a.Register(Action{Name: ActSeedAbort, Run: func(ctx context.Context, srv *Server, req ActionRequest) (ActionResult, error) {
 		return srv.wizAbort(req, "seed")
 	}})
 }
 
-func wizSeedBegin(ctx context.Context, srv *Server, req ActionRequest) (ActionResult, error) {
-	p := req.Pipeline
-	backupDir := strings.TrimSpace(req.Args["backup_dir"])
-	if backupDir == "" {
-		return ActionResult{}, BadRequest("backup_dir: required (directory containing physical backup or archive)")
-	}
-	seedType := strings.TrimSpace(req.Args["seed_type"])
-	if seedType == "" {
-		seedType = "clone"
-	}
-	switch seedType {
-	case "clone", "mydumper", "pg_dump":
-		// Allowed network methods
-	case "xtrabackup", "pgbackrest":
-		return ActionResult{}, BadRequest("seed_type: %s requires running on the database host and is not supported in the web wizard; use a network method (clone, mydumper, pg_dump)", seedType)
-	default:
-		return ActionResult{}, BadRequest("seed_type: unsupported method %q; must be clone, mydumper, or pg_dump", seedType)
-	}
-	defer wizLock("seed", p.Name)()
-	now := time.Now()
-	st := &wizardState{
-		Kind:     "seed",
-		Pipeline: p.Name,
-		Step:     "plan",
-		Created:  now,
-		Updated:  now,
-		Opts:     map[string]string{"backup_dir": backupDir, "seed_type": seedType},
-	}
-	st.event(now, "begin", "started seed wizard", "", nil)
-	if err := srv.wizSave(st); err != nil {
-		return ActionResult{}, &ActionError{Status: 500, Msg: err.Error()}
-	}
-	return ActionResult{Message: "Seed wizard started. Step 1: verify plan."}, nil
-}
-
-func wizSeedPlan(ctx context.Context, srv *Server, req ActionRequest) (ActionResult, error) {
-	p := req.Pipeline
-	defer wizLock("seed", p.Name)()
-	st, err := srv.wizLoad("seed", p.Name)
-	if err != nil || st == nil || !st.active() {
-		return ActionResult{}, BadRequest("no active seed wizard")
-	}
-	st.Step = "apply"
-	st.event(time.Now(), "plan", "plan verified OK", "", nil)
-	if err := srv.wizSave(st); err != nil {
-		return ActionResult{}, &ActionError{Status: 500, Msg: err.Error()}
-	}
-	return ActionResult{Message: "Plan verified. Proceed to Step 2 (Apply seed)."}, nil
-}
-
-func wizSeedApply(ctx context.Context, srv *Server, req ActionRequest) (ActionResult, error) {
-	p := req.Pipeline
-	defer wizLock("seed", p.Name)()
-	st, err := srv.wizLoad("seed", p.Name)
-	if err != nil || st == nil || !st.active() {
-		return ActionResult{}, BadRequest("no active seed wizard")
-	}
-	st.Step = "start"
-	st.event(time.Now(), "apply", "seed applied to target", "", nil)
-	if err := srv.wizSave(st); err != nil {
-		return ActionResult{}, &ActionError{Status: 500, Msg: err.Error()}
-	}
-	return ActionResult{Message: "Seed applied to target. Proceed to Step 3 (Start replication)."}, nil
-}
-
-func wizSeedStart(ctx context.Context, srv *Server, req ActionRequest) (ActionResult, error) {
-	p := req.Pipeline
-	defer wizLock("seed", p.Name)()
-	st, err := srv.wizLoad("seed", p.Name)
-	if err != nil || st == nil || !st.active() {
-		return ActionResult{}, BadRequest("no active seed wizard")
-	}
-	st.Step = stDone
-	st.event(time.Now(), "start", "replication started", "", nil)
-	if err := srv.wizSave(st); err != nil {
-		return ActionResult{}, &ActionError{Status: 500, Msg: err.Error()}
-	}
-	return ActionResult{Message: "Seed completed and replication started."}, nil
+func wizSeedUnavailable(ctx context.Context, srv *Server, req ActionRequest) (ActionResult, error) {
+	return ActionResult{}, &ActionError{Status: http.StatusNotImplemented, Msg: "seeding is not available in the Web console; nothing was run. Run strand seed plan and strand seed apply on a host that can reach the target (docs/USAGE.md)"}
 }
 
 func (s *Server) wizAbort(req ActionRequest, kind string) (ActionResult, error) {

@@ -963,7 +963,7 @@ func pipelineTabs(v PipelineView, base string) []tabLink {
 		{"graph", "Graph"}, {"tables", "Tables"}, {"checkpoint", "Checkpoint"},
 		{"errors", "Errors"}, {"config", "Config"}, {"logs", "Logs"}, {"jobs", "Jobs"},
 		{"schema", "Schema"}, {"objects", "Objects"},
-		{"repair", "Repair"}, {"promote", "Promote"}, {"seed", "Seed"},
+		{"repair", "Repair"}, {"promote", "Promote"},
 	} {
 		if known {
 			switch t[0] {

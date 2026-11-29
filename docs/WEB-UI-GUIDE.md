@@ -23,7 +23,6 @@ Strand Web UI is an operational dashboard for high-throughput distributed CDC re
 | ↳ `?tab=promote` | Promotion Wizard | Guided cutover and fencing wizard | Interactive step progress tracker | Plan dry-run, Run promote, Abort |
 | ↳ `?tab=schema` | Schema Evolution | Pending and approved DDL schema barriers | Pending DDL count, auto-schema status | Preview DDL, Approve & Apply |
 | ↳ `?tab=objects` | Database Objects | Non-table objects sync (views, procs, triggers, users) | Object phase selector (pre, users, post) | List objects, Apply phase |
-| ↳ `?tab=seed` | Seed Wizard | Mode B backup seeding plan and execution | SD-1..SD-4 validation status | Plan seed, Apply seed (destructive) |
 | `/jobs` | Global Jobs Directory | History and status of all background jobs | Total jobs, running count, success/fail counts | Kind filter, Search |
 | `/jobs/{id}` | Job Execution Detail | Real-time console output and exit code for a single job | Job status badge, duration, exit code | Cancel job, Download output |
 | `/backups` | Backup Dashboard | Protected sources, success rate, needs attention, 14-day activity, recent verification | Backup KPIs, standby/repository/key banners | Open jobs, restore points |

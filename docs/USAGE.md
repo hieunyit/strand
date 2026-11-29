@@ -1069,7 +1069,7 @@ sudo systemctl enable --now strand@orders-sync
 
 Hướng dẫn từng bước (cài đặt, quyền file, TLS/reverse proxy, sự cố thường gặp): [INSTALL.md](INSTALL.md).
 
-`strand web --config web.yaml` chạy một giao diện web theo kiểu Flink Dashboard: Overview (số pipeline theo trạng thái, lag lớn nhất, tổng rows/s), danh sách pipeline, và trang chi tiết có các tab **Graph** (Source → Assembler → Scheduler → Writer×N → Target kèm số liệu và biểu đồ: 1 giờ trong RAM; chế độ PostgreSQL thêm bộ chọn 6 h, 24 h, 7 d đọc từ lịch sử trong DB và giữ biểu đồ qua lần khởi động lại web), **Tables** (snapshot từng bảng), **Checkpoint**, **Errors** (WARN/ERROR gần nhất, exit code lần dừng gần nhất kèm cách xử lý), **Config** (che mật khẩu, cảnh báo khóa chưa có tác dụng, chế độ sửa YAML và .env), **Logs**, **Jobs**, và theo loại pipeline: **Schema**, **Objects**, **Repair**, **Promote**, **Seed** (bảng "Tab theo loại pipeline" ở mục Web UI bên dưới). Từ M3 có **thao tác**; M5 có **sửa cấu hình** và **tạo pipeline mới**; từ M4 có **wizard Repair và Promote** (đoạn dưới). REST: `docs/WEB-API.md`. Quyết định: `questions/DECISIONS-WEB-UI-2026-11-15.md`.
+`strand web --config web.yaml` chạy một giao diện web theo kiểu Flink Dashboard: Overview (số pipeline theo trạng thái, lag lớn nhất, tổng rows/s), danh sách pipeline, và trang chi tiết có các tab **Graph** (Source → Assembler → Scheduler → Writer×N → Target kèm số liệu và biểu đồ: 1 giờ trong RAM; chế độ PostgreSQL thêm bộ chọn 6 h, 24 h, 7 d đọc từ lịch sử trong DB và giữ biểu đồ qua lần khởi động lại web), **Tables** (snapshot từng bảng), **Checkpoint**, **Errors** (WARN/ERROR gần nhất, exit code lần dừng gần nhất kèm cách xử lý), **Config** (che mật khẩu, cảnh báo khóa chưa có tác dụng, chế độ sửa YAML và .env), **Logs**, **Jobs**, và theo loại pipeline: **Schema**, **Objects**, **Repair**, **Promote** (bảng "Tab theo loại pipeline" ở mục Web UI bên dưới). Từ M3 có **thao tác**; M5 có **sửa cấu hình** và **tạo pipeline mới**; từ M4 có **wizard Repair và Promote** (đoạn dưới). REST: `docs/WEB-API.md`. Quyết định: `questions/DECISIONS-WEB-UI-2026-11-15.md`.
 
 **Chỉnh tốc độ snapshot trên web.** Form tạo pipeline có mục "Snapshot speed & safety" (tùy chọn), và tab Config có thẻ **Tuning** cho pipeline đang có: `resources.source.iops.soft/hard`, `bootstrap.logical.chunk_rows`, `bootstrap.logical.max_parallel` ("Tables in parallel"), `bootstrap.logical.windows`, `governor.algorithm`, `governor.lag_slo`, `governor.breaker.*` (`strand_query_p99.max_ratio`, `strand_query_p99.min_latency`, `replica_lag.max`), `resources.workers.max` (mục 6.2, 8.1). Pipeline MongoDB có thẻ Tuning riêng: `max_parallel`, `split_min_docs`, `snapshot_batch`, `stream_batch`, `lease_ttl`. Chỉ gồm khóa đã có tác dụng, không gồm khóa ở 6.3. Lưu qua đường sửa cấu hình thường (validate, diff, `.bak`), có hiệu lực sau restart; đổi nóng tốc độ đọc dùng Throttle (tab Graph). `GET/POST /api/v1/pipelines/{name}/tuning` trong `docs/WEB-API.md`.
 
@@ -1538,7 +1538,7 @@ Web UI (PostgreSQL bắt buộc) làm được: tạo pipeline cho mọi cặp �
 | Schema (plan, xem trước DDL, duyệt thay đổi schema) | có | có | có | không |
 | Objects (view, routine, trigger, event, user) | có | không | không | không |
 | Repair (wizard `verify --repair fix` khi đã dừng) | có | không (khác engine) | có | không |
-| Promote, Seed | có | có | có | không |
+| Promote | có | có | có | không |
 
 - Mở URL của tab không áp dụng (bookmark cũ, gõ tay) sẽ quay về trang pipeline. Mục "Guide to pipeline operations" chỉ liệt kê các tab đang hiện; với MongoDB, tab Checkpoint là resume token của change stream theo từng database.
 - Tab **Graph** của pipeline MongoDB vẽ Source → Copy ×N (worker snapshot, docs/s, số collection đã xong) → Change stream → Target, kèm biểu đồ lag và throughput; không có Assembler/Scheduler/governor, thẻ Throttle và biểu đồ holes/spool (không áp dụng cho MongoDB; giới hạn tốc độ copy bằng `max_parallel`).
@@ -1548,7 +1548,7 @@ Web UI (PostgreSQL bắt buộc) làm được: tạo pipeline cho mọi cặp �
 
 Cố ý để lại CLI (lý do):
 
-- `seed plan/apply`: điều phối restore bản backup vật lý lên máy target (cần quyền và đường dẫn trên máy DB, thao tác phá hủy dữ liệu đích); không an toàn để bấm từ web.
+- `seed plan/apply`: điều phối restore bản backup vật lý lên máy target (cần quyền và đường dẫn trên máy DB, thao tác phá hủy dữ liệu đích); không an toàn để bấm từ web. Bản trước có tab **Seed** nhưng các bước chỉ đổi trạng thái và báo thành công mà không chạy gì; tab đã bỏ, các action `seed-*` trả 501 và không chạy lệnh nào.
 - `archive binlog`: tiến trình lưu trữ chạy liên tục, độc lập với pipeline (thường là một unit systemd riêng trên replica), không có trạng thái để web quan sát.
 - `spool-inspect`, `top`, `export`, `config schema`, `mongodb sync` (bí danh của `strand sync -c` cho pipeline MongoDB; dạng cờ cũ vẫn nhận), `mongodb repair`, `web db migrate|export|audit-archive` (công cụ quản trị chạy ngoài web: chuyển bản cài cũ, sao lưu/quay về).
 
