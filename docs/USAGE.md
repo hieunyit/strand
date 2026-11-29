@@ -28,6 +28,8 @@ Strand đồng bộ **một chiều** dữ liệu từ một CSDL nguồn (sourc
 | MySQL → MySQL | Có |
 | MySQL → PostgreSQL | Có |
 | PostgreSQL → PostgreSQL | Có |
+| MariaDB → MySQL 8.x | Có (`docs/MARIADB-MIGRATION.md`) |
+| MongoDB → MongoDB | Có (mục [Pipeline MongoDB → MongoDB](#pipeline-mongodb--mongodb), `docs/mongodb-cdc.md`) |
 | PostgreSQL → MySQL | **Không**. `sync` từ chối: `unsupported pipeline postgres → mysql` |
 
 Phiên bản có test tự động: MySQL 8.4, PostgreSQL 16, 17 và 18. Source MySQL 5.5, 5.6 và 5.7 (có hoặc không GTID) cũng có e2e: xem `docs/MYSQL-5X-MIGRATION.md`. Source MariaDB 10.6 (chỉ sang MySQL 8.x) có e2e: xem `docs/MARIADB-MIGRATION.md`. MySQL 8.0 có trong spec nhưng chưa có test tự động. Source PostgreSQL cần ít nhất PG 14, vì watermark snapshot dùng `messages` của pgoutput.
@@ -46,7 +48,7 @@ Phiên bản có test tự động: MySQL 8.4, PostgreSQL 16, 17 và 18. Source 
 | `verify --mode full` | Có | Có | Có |
 | `verify --repair fix` | Có | Không (khác engine) | Có, trừ PK tổng quát |
 | `checkpoint rewind` | Có | Không | Không |
-| Governor `onoff` / `grace-v2` | Có | Có | Không, luôn `static` |
+| Governor `onoff` / `grace-v2` | Có | Có | Có, theo tín hiệu PG (mục 10.3) |
 | `promote` | Có | Có | Có |
 
 `--start-at` với MySQL→PG nhận GTID set của source MySQL, giống MySQL→MySQL.
@@ -481,7 +483,7 @@ trước khi mở ghi ở đích.
   - Nếu row không có ở target, Strand dừng với `verify_mismatch` (exit 5). Sửa bằng `verify --mode full --table … --repair fix` rồi chạy lại.
   - Đổi PK kèm cột TOAST không đổi khi bảng đang snapshot: Strand đọc lại khóa mới từ source. Metric `strand_pending_cross_range` và `strand_pending_cross_range_oldest_seconds` theo dõi việc này.
 - **TRUNCATE:** chưa hỗ trợ. PG: tạo publication với `publish = 'insert, update, delete'`.
-- **Charset (MySQL→MySQL):** cột `latin1` và các charset khác được đổi đúng sang chuỗi trước khi ghi. `latin1` theo biến thể cp1252 của MySQL.
+- **Charset (MySQL→MySQL):** cột `utf8mb4`, `utf8mb3`, `ascii`, `binary` và `latin1` được đổi đúng sang chuỗi trước khi ghi; `latin1` theo biến thể cp1252 của MySQL. Cột charset khác (`gbk`, `sjis`, `utf16`…) chỉ qua được khi giá trị là ASCII; gặp giá trị khác, binlog reader dừng với exit 3 `type_unmappable` (kèm bảng và cột) thay vì ghi sai. Đổi cột sang `utf8mb4` rồi chép lại bảng bằng `strand snapshot add`.
 - **Múi giờ:** phiên MySQL của source luôn chạy UTC, nên `TIMESTAMP` không bị lệch theo `time_zone` của server.
 - **Không đồng bộ hai chiều:** không lọc nguồn gốc thay đổi, không giải quyết xung đột.
 - **Không đồng bộ:** user, quyền, view, routine, trigger, event, sequence độc lập (PG; promote xử lý `last_value`).
@@ -1351,6 +1353,8 @@ Các trần trên tính theo kích thước dữ liệu; RSS thực tế khoản
 | `strand_table_schema_changes_total` | pipeline, table | Thay đổi schema cộng thêm Strand đã áp lên bảng ở target |
 | `strand_zero_date_replaced_total` | pipeline, table, column, policy | Zero date MySQL đã ghi thành `NULL`/`1970-01-01` (`tables.zero_date`, mục 3.2) |
 
+Ngoài các metric `strand_*`, endpoint có metric chuẩn của Go runtime (`go_*`: GC, heap, goroutine) và của process (`process_*`: RSS, file descriptor, CPU) để theo dõi bộ nhớ và GC.
+
 Cảnh báo nên đặt:
 
 - Lag vượt `lag_slo` kéo dài.
@@ -1374,7 +1378,7 @@ Exit 1 là lỗi tạm, nên tự restart. Exit 2–5 và 10 cần người xem.
 | 3 | `binlog_config_invalid` | Biến binlog/GTID sai; PG `wal_level`, publication partition | Sửa theo thông báo (mục 4) |
 | 3 | `missing_pk` | Bảng không có PK/unique NOT NULL (hoặc PG chưa có REPLICA IDENTITY phù hợp; hoặc bảng đích thiếu unique index khớp; hoặc bảng keyless bị snapshot logic) | Chạy lệnh `ALTER TABLE` được in trong thông báo (mục 5.1.2), loại bảng, hoặc keyless + seed (mục 5.1.3) |
 | 5 | `keyless_row_missing` | UPDATE/DELETE của bảng keyless không khớp hàng nào ở target (target lệch) | Nạp lại bảng từ seed; `strand verify --mode full` để xem số hàng/checksum |
-| 3 | `type_unmappable` | Kiểu không ánh xạ được; PK không snapshot logic được | Mục 3.2, 5.2 |
+| 3 | `type_unmappable` | Kiểu không ánh xạ được; PK không snapshot logic được; binlog reader không giải mã được giá trị (charset ngoài danh sách hỗ trợ) | Mục 3.2, 5.2, 5.3 |
 | 3 | `collation_looser` | Collation khóa ở target lỏng hơn source | Dùng collation chặt hơn (PG: `"C"`) |
 | 3 | `seed_invariant_failed`, `prerelease_tool` | `seed plan`/`apply` từ chối | Sửa đúng điều kiện SD nêu ra |
 | 3 | `schema_change_pending` | `validate` với `create_schema: off` mà thiếu bảng | `schema init` |
@@ -1499,8 +1503,9 @@ strand verify -c billing.yaml --mode full --table public.orders
 - **`target.batch.max_wait`** làm khóa nóng chậm lại ở `strict` (dòng 26); `relaxed` gom chuỗi Txn phụ thuộc vào cùng batch.
 - **PG identity `ALWAYS`:** PK bị `UPDATE … SET id = DEFAULT` kèm cột TOAST không đổi làm writer lỗi 428C9 (dòng 27, hiếm).
 - **Source PG:** governor `onoff`/`grace-v2` dùng tín hiệu PG (replica lag của standby đang replay, WAL slot); thiếu quyền thì lùi về `static`.
-- **Không có:** đồng bộ hai chiều, DDL tự động từ source PG, verify full theo lịch, HA tự failover của chính Strand, fence mức mạng/máy chủ khi promote (mục 7.10), tự co giãn worker, mask cột, đọc từ PG standby.
-- **Hiệu năng:** đo trên máy test container (16 nhân, các container dùng chung máy, 2026-11-28), xả một khối tồn đọng 600.000 UPDATE một dòng trên 50.000 dòng: MySQL→MySQL strict một writer khoảng 14.400 txn/s, strict song song khoảng 22.000–24.000 txn/s, relaxed khoảng 27.600–31.600 txn/s. PG→PG strict khoảng 10.250 txn/s, bằng tốc độ walsender tự đọc cùng khối WAL (khoảng 10.200 txn/s): source PG bị chặn bởi việc giải mã WAL một luồng của PostgreSQL, không phải bởi Strand. Chưa có benchmark Gate 2.
+- **DDL từ source PG** chỉ được phát hiện khi có row đầu tiên dùng schema mới (message `Relation`, mục 3.4); DDL chưa có row nào theo sau thì chưa được xử lý.
+- **Không có:** đồng bộ hai chiều, verify full theo lịch, HA tự failover của chính Strand, fence mức mạng/máy chủ khi promote (mục 7.10), tự co giãn worker, mask cột, đọc từ PG standby.
+- **Hiệu năng:** đo trên máy test container (16 nhân, các container dùng chung máy, 2026-11-28), xả một khối tồn đọng 600.000 UPDATE một dòng trên 50.000 dòng: MySQL→MySQL strict một writer khoảng 14.400 txn/s, strict song song khoảng 22.000–24.000 txn/s, relaxed khoảng 27.600–31.600 txn/s. PG→PG strict khoảng 10.250 txn/s, bằng tốc độ walsender tự đọc cùng khối WAL (khoảng 10.200 txn/s): source PG bị chặn bởi việc giải mã WAL một luồng của PostgreSQL, không phải bởi Strand. Benchmark Gate 2 chính thức (G2-12, so 3 governor) đã chạy cho MySQL: `reports/GATE2-REPORT.md`, kết luận giữ `onoff` làm mặc định. Bản cho source PG chưa chạy.
 
 ### 10.4 Quyết định đã chốt trong code, chờ cập nhật spec
 
