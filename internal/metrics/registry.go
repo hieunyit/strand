@@ -211,7 +211,7 @@ func NewMetrics(reg *prometheus.Registry) *Metrics {
 		}, []string{"pipeline"}),
 		VerifyIncompleteTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "strand_verify_incomplete_total",
-			Help: "Post-seed verify runs that could not cover every changed key (tracking limit or key encoding failure)",
+			Help: "Verify runs (post-seed or delta) that ended incomplete: changed-key tracking limit, key encoding failure, tables that cannot be verified by key, or a post-seed verify that could not finish",
 		}, []string{"pipeline"}),
 		ZeroDateReplacedTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "strand_zero_date_replaced_total",

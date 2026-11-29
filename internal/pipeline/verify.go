@@ -591,6 +591,9 @@ func (p *Pipeline) postSeedVerify(ctx context.Context) {
 		p.fail(exitcode.New(exitcode.ErrVerifyMismatch, exitcode.DataError, "post-seed keyless checksum found a mismatch", nil))
 		return
 	}
+	if result.Status == "incomplete" {
+		p.countVerifyIncomplete()
+	}
 	p.verifying.Store(false)
 	p.log.Info("post-seed verification finished", "verification", result.Status, "tables", result.Tables)
 }
@@ -637,8 +640,16 @@ func (p *Pipeline) finishPostSeedError(ctx context.Context, err error, version u
 		p.fail(err)
 		return
 	}
+	p.countVerifyIncomplete()
 	p.verifying.Store(false)
 	p.log.Warn("post-seed verification incomplete", "err", err)
+}
+
+// countVerifyIncomplete: one more verify (post-seed or delta) ended without covering every change.
+func (p *Pipeline) countVerifyIncomplete() {
+	if p.metrics != nil {
+		p.metrics.VerifyIncompleteTotal.WithLabelValues(p.id).Inc()
+	}
 }
 
 // Run at most one full keyless checksum at a time. A continually changing
@@ -803,6 +814,7 @@ func (p *Pipeline) VerifyDelta(ctx context.Context) (string, error) {
 	}
 	msg, err := deltaVerifyResult(tt, keyedSkipped...)
 	if err != nil {
+		p.countVerifyIncomplete()
 		return "", fmt.Errorf("changed-key verification%s: %w", scope, err)
 	}
 	return msg + scope, nil

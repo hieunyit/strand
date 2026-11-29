@@ -1369,6 +1369,7 @@ Các trần trên tính theo kích thước dữ liệu; RSS thực tế khoản
 | `strand_seed_progress_ratio` | pipeline, table | Tiến độ bootstrap từng bảng (0..1) |
 | `strand_retention_headroom_seconds` | pipeline | Source MySQL, chỉ trong bootstrap: thời gian còn lại trước khi binlog cần đọc bị xóa |
 | `strand_verify_mismatch_total`, `strand_verify_unverifiable_hot_total` | pipeline, table | Row lệch / row quá nóng khi verify |
+| `strand_verify_incomplete_total` | pipeline | Lần verify (sau seed hoặc `--mode delta`) kết thúc incomplete: vượt giới hạn ghi khóa, lỗi mã hóa khóa, bảng không verify theo khóa được, hoặc verify sau seed không chạy xong |
 | `strand_fenced_total` | pipeline | Số lần bị instance khác thay thế |
 | `strand_heartbeat_total` | pipeline | Heartbeat WAL đã ghi ở source PG (mục 4.2) |
 | `strand_table_rows_applied_total` | pipeline, table, op | Row CDC đã apply theo bảng nguồn và thao tác (`insert`, `update`, `delete`); không gồm snapshot |
