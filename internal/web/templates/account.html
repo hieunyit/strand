@@ -22,8 +22,8 @@
 <form method="post" action="/account/preferences" class="settings">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
   <fieldset class="form-section">
-    <legend class="form-section-title">Display language / Ngôn ngữ hiển thị</legend>
-    <p class="form-section-desc">Choose your preferred display language for the Strand console.</p>
+    <legend class="form-section-title">Display / Hiển thị</legend>
+    <p class="form-section-desc">Language and colour theme of the Strand console, saved on your account. Auto follows your operating system.</p>
     <div class="field-grid cols-3">
       <div class="field">
         <label class="field-label" for="pref-language">Language</label>
@@ -32,6 +32,14 @@
           <option value="vi"{{if eq $.Lang "vi"}} selected{{end}}>Tiếng Việt</option>
         </select>
       </div>
+      {{if $.Theme}}<div class="field">
+        <label class="field-label" for="pref-theme">Colour theme</label>
+        <select id="pref-theme" name="theme">
+          <option value="auto"{{if eq $.Theme "auto"}} selected{{end}}>Auto (follow the system)</option>
+          <option value="light"{{if eq $.Theme "light"}} selected{{end}}>Light</option>
+          <option value="dark"{{if eq $.Theme "dark"}} selected{{end}}>Dark</option>
+        </select>
+      </div>{{end}}
     </div>
     <div class="form-actions flat"><button class="btn primary" type="submit">{{t "btn.save"}}</button></div>
   </fieldset>

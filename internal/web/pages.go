@@ -498,6 +498,7 @@ type CurrentUserInfo struct {
 
 type pageData struct {
 	Lang         string // en | vi
+	Theme        string // auto | light | dark: the account's colour theme ("" without an account: theme.js uses the browser's choice)
 	Title        string
 	DocTitle     string // <title> text; defaults to Title
 	Subtitle     string // Subtitle shown below Title in .pagehead
@@ -728,6 +729,7 @@ func (s *Server) render(w http.ResponseWriter, name string, sess *Session, d pag
 	}
 	lang := s.userLanguage(sess, nil)
 	d.Lang = lang
+	d.Theme = s.userTheme(sess)
 	if len(d.Breadcrumbs) == 0 {
 		d.Breadcrumbs = defaultBreadcrumbs(name, d.Title, d.Active)
 	}
@@ -1590,6 +1592,21 @@ func (s *Server) userLanguage(sess *Session, r *http.Request) string {
 		return def
 	}
 	return LangEN
+}
+
+// userTheme: the colour theme stored on the signed-in user's account; "" when the request has no user record
+// (legacy global token, no database) or the database cannot be read, so the page keeps the browser's choice.
+func (s *Server) userTheme(sess *Session) string {
+	if sess == nil || sess.Username == "" {
+		return ""
+	}
+	ctx, cancel := dbCtx()
+	defer cancel()
+	u, err := s.accountUser(ctx, sess)
+	if err != nil || !store.ValidTheme(u.Theme) {
+		return ""
+	}
+	return u.Theme
 }
 
 func (s *Server) loginLanguage(r *http.Request) string {

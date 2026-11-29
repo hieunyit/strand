@@ -51,6 +51,7 @@ type User struct {
 	PasswordHash       string     `json:"-"`
 	Role               Role       `json:"role"`
 	Language           string     `json:"language"`
+	Theme              string     `json:"theme"` // auto | light | dark
 	Disabled           bool       `json:"disabled"`
 	CreatedAt          time.Time  `json:"created_at"`
 	UpdatedAt          time.Time  `json:"updated_at"`
@@ -215,6 +216,8 @@ type Store interface {
 	CreateUser(ctx context.Context, u User) (User, error)
 	UpdateUser(ctx context.Context, u User) error
 	SetUserLanguage(ctx context.Context, id int64, lang string) error
+	// SetUserTheme stores the colour theme (ValidTheme).
+	SetUserTheme(ctx context.Context, id int64, theme string) error
 	SetUserPassword(ctx context.Context, id int64, passwordHash string, mustChange bool) error
 	RecordLoginSuccess(ctx context.Context, id int64, at time.Time) error
 	RecordLoginFailure(ctx context.Context, id int64, count int, lockedUntil *time.Time, at time.Time) error
@@ -362,4 +365,21 @@ func RedactError(err error, dsn string) error {
 		}
 	}
 	return errors.New(Redact(msg))
+}
+
+// Colour themes of the console.
+const (
+	ThemeAuto  = "auto" // follow the operating system
+	ThemeLight = "light"
+	ThemeDark  = "dark"
+)
+
+// ValidTheme reports whether t is a stored theme value.
+func ValidTheme(t string) bool { return t == ThemeAuto || t == ThemeLight || t == ThemeDark }
+
+func themeOrAuto(t string) string {
+	if ValidTheme(t) {
+		return t
+	}
+	return ThemeAuto
 }

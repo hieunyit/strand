@@ -1178,6 +1178,8 @@ Web UI sử dụng xác thực bằng tên đăng nhập / mật khẩu cùng h�
 
 Chính sách mật khẩu: tối thiểu 12 ký tự, tối đa 72 byte, không được trùng với tên đăng nhập; bcrypt cost ≥ 12. Khi tạo người dùng với `--generate-password` hoặc bật `must_change_password`, người dùng bắt buộc phải đổi mật khẩu ở lần đăng nhập đầu tiên. Đăng nhập thất bại quá 5 lần sẽ khóa tài khoản trong 15 phút. Khi người dùng bị vô hiệu hóa, bị xóa, hoặc đổi mật khẩu, toàn bộ các phiên đăng nhập đang hoạt động của người dùng đó sẽ bị thu hồi ngay lập tức.
 
+**Giao diện sáng/tối:** mặc định theo hệ điều hành (Auto). Nút ở thanh trên cùng đổi vòng Auto → Light → Dark; lựa chọn lưu theo tài khoản (cột `theme` của người dùng), nên đăng nhập ở trình duyệt hay máy khác vẫn giữ. Đổi ở **Account → Display** hoặc `PUT /api/v2/account/preferences` (`{"theme": "auto|light|dark"}`). Trang đăng nhập dùng lựa chọn cuối cùng của trình duyệt.
+
 **Quản lý người dùng qua CLI:**
 
 ```bash

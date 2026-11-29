@@ -1,5 +1,5 @@
 {{define "base"}}<!doctype html>
-<html lang="{{if .Lang}}{{.Lang}}{{else}}en{{end}}">
+<html lang="{{if .Lang}}{{.Lang}}{{else}}en{{end}}"{{if .Theme}} data-theme-pref="{{.Theme}}"{{if ne .Theme "auto"}} data-theme="{{.Theme}}"{{end}}{{end}}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -67,7 +67,7 @@
       <button type="button" class="iconbtn qsearch-btn" id="qsearch-open" aria-label="{{t "top.search"}} (Ctrl+K)" title="{{t "top.search_hint"}}">{{icon "search"}}<span class="tlabel">{{t "top.search"}}</span><kbd>Ctrl K</kbd></button>
       {{if .Live}}<span class="livepill" id="livepill" data-conn="connecting" role="status" aria-live="polite" title="Live data from the console's background sampler"><span class="livedot" aria-hidden="true"></span><span id="livetext">{{t "top.connecting"}}</span></span>{{end}}
       {{if .EnvName}}<span class="envchip env-{{.EnvTone}}" title="Environment (Settings &gt; General). Host: {{.Host}}">{{icon "server"}}{{.EnvName}}</span>{{else}}<span class="envchip" title="Host running this console">{{icon "server"}}{{.Host}}</span>{{end}}
-      <button type="button" class="iconbtn" id="theme-toggle" aria-label="Colour theme: follows the system. Click to change." title="Colour theme">{{icon "auto"}}<span class="tlabel">Auto</span></button>
+      <button type="button" class="iconbtn" id="theme-toggle" aria-label="Colour theme: {{if eq .Theme "light"}}light{{else if eq .Theme "dark"}}dark{{else}}auto (follows the system){{end}}. Click to change." title="Colour theme">{{if eq .Theme "light"}}{{icon "sun"}}{{else if eq .Theme "dark"}}{{icon "moon"}}{{else}}{{icon "auto"}}{{end}}<span class="tlabel">{{if eq .Theme "light"}}Light{{else if eq .Theme "dark"}}Dark{{else}}Auto{{end}}</span></button>
       <details class="usermenu" id="usermenu">
         <summary aria-label="{{t "top.user_menu"}}">{{icon "user"}}<span class="user-label">{{if .CurrentUser.Username}}{{.CurrentUser.Username}}{{else}}admin{{end}}</span></summary>
         <div class="menu">

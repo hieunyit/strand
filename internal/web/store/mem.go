@@ -125,6 +125,7 @@ func (m *Mem) SetPasswordHash(_ context.Context, h string) error {
 		DisplayName:        "Administrator",
 		PasswordHash:       h,
 		Role:               RoleAdmin,
+		Theme:              ThemeAuto,
 		MustChangePassword: false,
 		CreatedAt:          now,
 		UpdatedAt:          now,

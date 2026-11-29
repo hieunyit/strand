@@ -68,7 +68,7 @@ func TestUserLanguagePersistenceAcrossRestart(t *testing.T) {
 
 	// Verify on initial server that language is vi
 	_, b1 := e.do(c, "GET", "/account", "", nil)
-	if !strings.Contains(b1, `<html lang="vi">`) {
+	if !strings.Contains(b1, `<html lang="vi"`) {
 		t.Fatalf("expected <html lang=\"vi\"> on initial server, got html: %s", b1[:min(len(b1), 300)])
 	}
 
@@ -79,7 +79,7 @@ func TestUserLanguagePersistenceAcrossRestart(t *testing.T) {
 	if resp2.StatusCode != 200 {
 		t.Fatalf("expected 200 from /account, got %d", resp2.StatusCode)
 	}
-	if !strings.Contains(body2, `<html lang="vi">`) {
+	if !strings.Contains(body2, `<html lang="vi"`) {
 		t.Fatalf("expected <html lang=\"vi\"> after restart, got html: %s", body2[:min(len(body2), 300)])
 	}
 }

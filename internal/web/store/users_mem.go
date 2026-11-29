@@ -64,6 +64,7 @@ func (m *Mem) CreateUser(ctx context.Context, u User) (User, error) {
 	u.ID = m.userSeq
 	now := time.Now()
 	u.CreatedAt = now
+	u.Theme = themeOrAuto(u.Theme)
 	u.UpdatedAt = now
 	if u.Role == "" {
 		u.Role = RoleViewer
@@ -102,6 +103,25 @@ func (m *Mem) SetUserLanguage(ctx context.Context, id int64, lang string) error 
 		return errors.New("user not found")
 	}
 	cur.Language = lang
+	cur.UpdatedAt = time.Now()
+	m.users[id] = cur
+	return nil
+}
+
+func (m *Mem) SetUserTheme(ctx context.Context, id int64, theme string) error {
+	if !ValidTheme(theme) {
+		return fmt.Errorf("invalid theme %q (auto, light or dark)", theme)
+	}
+	if err := m.enter(); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+
+	cur, ok := m.users[id]
+	if !ok {
+		return errors.New("user not found")
+	}
+	cur.Theme = theme
 	cur.UpdatedAt = time.Now()
 	m.users[id] = cur
 	return nil

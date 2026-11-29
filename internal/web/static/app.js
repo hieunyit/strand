@@ -418,16 +418,20 @@
   });
   applyTables();
 
-  // ---- colour theme: auto (system) -> light -> dark; stored in localStorage; theme.js applies it before first paint ----
+  // ---- colour theme: auto (system) -> light -> dark. Signed in, the choice is saved on the account
+  // (PUT /api/v2/account/preferences) and the server renders it; it is also kept in localStorage for the
+  // sign-in page. theme.js applies it before first paint.
   var themeBtn = document.getElementById('theme-toggle');
+  var root = document.documentElement;
   function currentTheme() {
+    var p = root.getAttribute('data-theme-pref');
+    if (p === 'auto' || p === 'light' || p === 'dark') { return p; }
     var t = null;
     try { t = localStorage.getItem('strand-theme'); } catch (e) { t = null; }
     return t === 'light' || t === 'dark' ? t : 'auto';
   }
-  function paintTheme() {
-    var t = currentTheme();
-    if (t === 'auto') { document.documentElement.removeAttribute('data-theme'); } else { document.documentElement.setAttribute('data-theme', t); }
+  function paintTheme(t) {
+    if (t === 'auto') { root.removeAttribute('data-theme'); } else { root.setAttribute('data-theme', t); }
     if (!themeBtn) { return; }
     var label = { auto: 'Auto', light: 'Light', dark: 'Dark' }[t];
     var use = themeBtn.querySelector('use'), txt = themeBtn.querySelector('.tlabel');
@@ -435,14 +439,25 @@
     if (txt) { txt.textContent = label; }
     themeBtn.setAttribute('aria-label', 'Colour theme: ' + label.toLowerCase() + (t === 'auto' ? ' (follows the system)' : '') + '. Click to change.');
   }
+  function saveTheme(t) {
+    try { if (t === 'auto') { localStorage.removeItem('strand-theme'); } else { localStorage.setItem('strand-theme', t); } } catch (e) { /* storage blocked */ }
+    if (!root.hasAttribute('data-theme-pref')) { return; }
+    root.setAttribute('data-theme-pref', t);
+    var meta = document.querySelector('meta[name="csrf-token"]');
+    fetch('/api/v2/account/preferences', {
+      method: 'PUT', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': meta ? meta.content : '' },
+      body: JSON.stringify({ theme: t })
+    }).catch(function () { /* offline: the choice stays for this page and in this browser */ });
+  }
   if (themeBtn) {
     themeBtn.addEventListener('click', function () {
       var next = { auto: 'light', light: 'dark', dark: 'auto' }[currentTheme()];
-      try { if (next === 'auto') { localStorage.removeItem('strand-theme'); } else { localStorage.setItem('strand-theme', next); } } catch (e) { /* storage blocked */ }
-      paintTheme();
+      paintTheme(next);
+      saveTheme(next);
     });
   }
-  paintTheme();
+  paintTheme(currentTheme());
 
   // User menu: close on outside click or Escape.
   document.addEventListener('click', function (ev) {

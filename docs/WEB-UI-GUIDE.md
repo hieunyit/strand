@@ -204,6 +204,12 @@ Monospace dark container with auto-scroll preservation, line wrap toggling, and 
 
 ---
 
+### 4.12 Colour theme and contrast
+
+- Light and dark palettes are CSS custom properties (`--tt-*`) in `static/app.css`: `prefers-color-scheme` for Auto, `html[data-theme=light|dark]` for an explicit choice. The server renders the account's theme on `<html>` (`data-theme-pref`, `data-theme`) so there is no flash; `static/theme.js` falls back to localStorage when there is no account (sign-in page).
+- WCAG 2.2 AA is checked by `TestPaletteContrastWCAG`: text pairs 4.5:1, form field outlines (`--tt-border-input`) 3:1, in both palettes. Add new colour pairs to that test.
+- Inputs replace the focus outline with a border and box-shadow; `@media (forced-colors: active)` restores an outline because forced-colours mode drops box-shadow.
+
 ## 5. Standard Formatting Rules
 
 1. **Units:**

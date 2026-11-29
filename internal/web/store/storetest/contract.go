@@ -497,6 +497,26 @@ func runUsersAndRBAC(t *testing.T, s store.Store) {
 		t.Fatalf("expected at least 2 users, got %d", len(users))
 	}
 
+	// Theme: new users follow the system; the preference is stored per user and validated.
+	if bob.Theme != store.ThemeAuto {
+		t.Fatalf("new user theme = %q, want auto", bob.Theme)
+	}
+	if err := s.SetUserTheme(ctx, bob.ID, store.ThemeDark); err != nil {
+		t.Fatalf("SetUserTheme: %v", err)
+	}
+	if got, _, _ := s.GetUserByID(ctx, bob.ID); got.Theme != store.ThemeDark {
+		t.Fatalf("theme after SetUserTheme = %q, want dark", got.Theme)
+	}
+	if got, _, _ := s.GetUser(ctx, "bob"); got.Theme != store.ThemeDark {
+		t.Fatalf("GetUser theme = %q, want dark", got.Theme)
+	}
+	if err := s.SetUserTheme(ctx, bob.ID, "purple"); err == nil {
+		t.Fatal("SetUserTheme accepted an unknown theme")
+	}
+	if err := s.SetUserTheme(ctx, 1<<40, store.ThemeLight); err == nil {
+		t.Fatal("SetUserTheme on a missing user succeeded")
+	}
+
 	// 3. UpdateUser
 	alice.DisplayName = "Alice Updated"
 	alice.Role = store.RoleAdmin

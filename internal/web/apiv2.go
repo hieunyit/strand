@@ -112,6 +112,7 @@ func (s *Server) v2Routes() []v2Route {
 	var out []v2Route
 	out = append(out, s.v2MetaRoutes()...)
 	out = append(out, s.v2TokenRoutes()...)
+	out = append(out, s.v2AccountRoutes()...)
 	out = append(out, s.v2JobRoutes()...)
 	out = append(out, s.v2PipelineRoutes()...)
 	return out

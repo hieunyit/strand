@@ -15,6 +15,7 @@
   --tt-border: #e4e7ec;
   --tt-border-subtle: #eef0f3;
   --tt-border-strong: #d0d5dd;
+  --tt-border-input: #868fa0; /* form field outline: >= 3:1 on surface, bg and subtle (WCAG 1.4.11) */
   --tt-text: #101828;
   --tt-text-2: #475467;
   --tt-text-3: #667085;
@@ -57,6 +58,7 @@
   --line: var(--tt-border);
   --line-subtle: var(--tt-border-subtle);
   --line-strong: var(--tt-border-strong);
+  --line-input: var(--tt-border-input);
   --accent: var(--tt-accent);
   --accent-ink: var(--tt-on-accent);
   --accent-hover: var(--tt-accent-hover);
@@ -94,7 +96,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --tt-bg: #0b1220; --tt-surface: #111a2e; --tt-subtle: #16213a;
-    --tt-border: #24314d; --tt-border-subtle: #1c2943; --tt-border-strong: #3a4a6b;
+    --tt-border: #24314d; --tt-border-subtle: #1c2943; --tt-border-strong: #3a4a6b; --tt-border-input: #64728f;
     --tt-text: #f1f5f9; --tt-text-2: #a9b4c8; --tt-text-3: #8d99b0;
     --tt-disabled-bg: #16213a; --tt-disabled-text: #66728b; --tt-hover: rgba(255, 255, 255, .06);
     --tt-accent: #6e95ff; --tt-accent-hover: #8fadff; --tt-accent-subtle: #1b2a4a; --tt-accent-solid: #3a66f0; --tt-accent-solid-hover: #2f58d6; --tt-on-accent: #ffffff;
@@ -114,7 +116,7 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
   --tt-bg: #0b1220; --tt-surface: #111a2e; --tt-subtle: #16213a;
-  --tt-border: #24314d; --tt-border-subtle: #1c2943; --tt-border-strong: #3a4a6b;
+  --tt-border: #24314d; --tt-border-subtle: #1c2943; --tt-border-strong: #3a4a6b; --tt-border-input: #64728f;
   --tt-text: #f1f5f9; --tt-text-2: #a9b4c8; --tt-text-3: #8d99b0;
   --tt-disabled-bg: #16213a; --tt-disabled-text: #66728b; --tt-hover: rgba(255, 255, 255, .06);
   --tt-accent: #6e95ff; --tt-accent-hover: #8fadff; --tt-accent-subtle: #1b2a4a; --tt-accent-solid: #3a66f0; --tt-accent-solid-hover: #2f58d6; --tt-on-accent: #ffffff;
@@ -503,15 +505,19 @@ svg.pbar.big { width: 100%; height: 8px; border-radius: 4px; }
    fieldset.form-section > legend.form-section-title + p.form-section-desc + .field-grid > label.field
    ====================================================================== */
 input[type=text], input[type=number], input[type=password], input[type=search], input[type=email], input[type=url], input[type=date], input[type=datetime-local], input[type=time], input:not([type]), select, textarea {
-  font: inherit; font-size: var(--fs-base); color: var(--ink); background: var(--surface); height: var(--control-h); padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--r-md); max-width: 100%; }
+  font: inherit; font-size: var(--fs-base); color: var(--ink); background: var(--surface); height: var(--control-h); padding: 0 10px; border: 1px solid var(--line-input); border-radius: var(--r-md); max-width: 100%; }
 textarea { height: auto; min-height: 80px; padding: 8px 10px; line-height: 1.5; resize: vertical; }
 select { padding-right: 28px; }
 input[type=file] { font: inherit; font-size: var(--fs-sm); color: var(--ink-2); max-width: 100%; }
-input[type=file]::file-selector-button { font: inherit; font-size: var(--fs-sm); height: 30px; padding: 0 10px; margin-right: 8px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--surface); color: var(--ink); cursor: pointer; }
+input[type=file]::file-selector-button { font: inherit; font-size: var(--fs-sm); height: 30px; padding: 0 10px; margin-right: 8px; border: 1px solid var(--line-input); border-radius: var(--r-md); background: var(--surface); color: var(--ink); cursor: pointer; }
 input::placeholder, textarea::placeholder { color: var(--tt-disabled-text); opacity: 1; }
 input:hover:not(:disabled):not(:focus), select:hover:not(:disabled):not(:focus), textarea:hover:not(:disabled):not(:focus) { border-color: var(--muted); }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; }
+/* Windows high contrast / forced colours drops box-shadow: keep a visible focus outline there. */
+@media (forced-colors: active) {
+  input:focus, select:focus, textarea:focus, .login-input > input:focus-visible { outline: 2px solid CanvasText; outline-offset: 1px; }
+}
 input:disabled, select:disabled, textarea:disabled { background: var(--tt-disabled-bg); color: var(--tt-disabled-text); cursor: not-allowed; }
 input:user-invalid, select:user-invalid, textarea:user-invalid { border-color: var(--bad); }
 input[type=checkbox], input[type=radio] { accent-color: var(--tt-accent-solid); width: 16px; height: 16px; margin: 0; flex: none; }

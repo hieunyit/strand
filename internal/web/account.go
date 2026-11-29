@@ -75,8 +75,20 @@ func (s *Server) handleAccountPreferencesForm(w http.ResponseWriter, r *http.Req
 			}
 		}
 	}
+	detail := map[string]any{"language": lang}
+	if theme := strings.TrimSpace(r.PostForm.Get("theme")); theme != "" {
+		if !store.ValidTheme(theme) {
+			http.Error(w, "theme must be auto, light or dark", http.StatusBadRequest)
+			return
+		}
+		if err := s.setUserTheme(ctx, sess, theme); err != nil {
+			http.Error(w, "could not save the theme: "+err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		detail["theme"] = theme
+	}
 	s.setCookie(w, "strand_lang", lang, 365*86400)
-	_ = s.audit.Log(AuditEntry{IP: s.clientIP(r), User: sess.Username, Action: "user.preference", Result: "ok", Detail: map[string]any{"language": lang}})
+	_ = s.audit.Log(AuditEntry{IP: s.clientIP(r), User: sess.Username, Action: "user.preference", Result: "ok", Detail: detail})
 	http.Redirect(w, r, "/account", http.StatusFound)
 }
 

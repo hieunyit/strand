@@ -330,7 +330,7 @@ func TestI18nLanguageSwitching(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
-	if !strings.Contains(body, `<html lang="en">`) || !strings.Contains(body, ">Monitor</button>") || !strings.Contains(body, ">Overview</a>") {
+	if !strings.Contains(body, `<html lang="en"`) || !strings.Contains(body, ">Monitor</button>") || !strings.Contains(body, ">Overview</a>") {
 		t.Error("default overview is not in English")
 	}
 
@@ -348,7 +348,7 @@ func TestI18nLanguageSwitching(t *testing.T) {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
 	for _, want := range []string{
-		`<html lang="vi">`,
+		`<html lang="vi"`,
 		">Giám sát</button>",
 		">Tổng quan</a>",
 		">Bảo vệ dữ liệu</button>",

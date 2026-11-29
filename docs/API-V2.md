@@ -45,6 +45,7 @@ Quy tắc:
 | `GET /tokens?user=&active=` | admin | Token của mọi người dùng |
 | `POST /users/{username}/tokens` | admin | Tạo token cho người dùng khác |
 | `DELETE /tokens/{id}` | admin | Thu hồi bất kỳ token nào → `204` |
+| `GET` / `PUT /account/preferences` | mọi người | Ngôn ngữ (`en`/`vi`) và giao diện (`auto`/`light`/`dark`) của tôi; PUT chỉ đổi trường có gửi |
 
 ## 2. Quy ước
 
