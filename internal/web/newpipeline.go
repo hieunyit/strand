@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -100,14 +101,19 @@ type NewPipelineOpts struct {
 	// MongoDB -> MongoDB (from = to = mongodb). The console sends host(s)/port/user/password (the source_* /
 	// target_* fields above) plus the options below and the server builds the URI; source_uri / target_uri are
 	// still accepted from the API. Either way the URI is a secret: only in the encrypted credential record (SRC_URI / DST_URI).
-	SourceURI            string `json:"source_uri,omitempty"`
-	TargetURI            string `json:"target_uri,omitempty"`
-	SourceAuthDB         string `json:"source_auth_db,omitempty"`
-	TargetAuthDB         string `json:"target_auth_db,omitempty"`
-	SourceReplicaSet     string `json:"source_replica_set,omitempty"`
-	TargetReplicaSet     string `json:"target_replica_set,omitempty"`
-	SourceTLS            bool   `json:"source_tls,omitempty"`
-	TargetTLS            bool   `json:"target_tls,omitempty"`
+	SourceURI        string `json:"source_uri,omitempty"`
+	TargetURI        string `json:"target_uri,omitempty"`
+	SourceAuthDB     string `json:"source_auth_db,omitempty"`
+	TargetAuthDB     string `json:"target_auth_db,omitempty"`
+	SourceReplicaSet string `json:"source_replica_set,omitempty"`
+	TargetReplicaSet string `json:"target_replica_set,omitempty"`
+	SourceTLS        bool   `json:"source_tls,omitempty"`
+	TargetTLS        bool   `json:"target_tls,omitempty"`
+	// TLS of a MySQL, MariaDB or PostgreSQL endpoint: "" keeps the engine default (MySQL plain,
+	// PostgreSQL sslmode=prefer), "require" encrypts without checking the certificate, "verify-full"
+	// encrypts and checks the certificate against the system CAs and the host name.
+	SourceSQLTLS         string `json:"source_sql_tls,omitempty"`
+	TargetSQLTLS         string `json:"target_sql_tls,omitempty"`
 	MongoSourceDB        string `json:"source_database,omitempty"`
 	MongoTargetDB        string `json:"target_mongo_database,omitempty"`
 	MongoSnapshotBatch   int    `json:"snapshot_batch,omitempty"`
@@ -173,6 +179,9 @@ source:
   port: {{.SourcePort}}
   user: {{.SourceUser}}
   password_env: {{.SourcePasswordEnv}}
+{{- with .SourceMySQLTLS}}
+  tls: "{{.}}"
+{{- end}}
   server_id: {{.ServerID}}
 {{- else}}
   kind: postgres
@@ -203,6 +212,9 @@ target:
   port: {{.TargetPort}}
   user: {{.TargetUser}}
   password_env: {{.TargetPasswordEnv}}
+{{- with .TargetMySQLTLS}}
+  tls: "{{.}}"
+{{- end}}
   database: {{.TargetDatabase}}   # database chứa bảng _strand_* (checkpoint); cần CREATE DATABASE {{.TargetDatabase}}; trước khi sync
   commit_order: {{.CommitOrder}}
 {{- else}}
@@ -292,6 +304,8 @@ type tmplData struct {
 	TargetUser        string
 	SourcePasswordEnv string
 	TargetPasswordEnv string
+	SourceMySQLTLS    string // source.tls of a MySQL/MariaDB source (config.SourceConfig.TLS)
+	TargetMySQLTLS    string
 	Database          string
 	TargetDatabase    string
 	Includes          []string
@@ -353,7 +367,17 @@ func buildNewPipelineYAML(opts NewPipelineOpts, spoolDir, socketPath string) (st
 	}
 	from := strings.ToLower(strings.TrimSpace(opts.From))
 	to := strings.ToLower(strings.TrimSpace(opts.To))
+	srcTLS, err := mysqlTLSParam("source", opts.SourceSQLTLS)
+	if err != nil {
+		return "", err
+	}
+	dstTLS, err := mysqlTLSParam("target", opts.TargetSQLTLS)
+	if err != nil {
+		return "", err
+	}
 	td := tmplData{
+		SourceMySQLTLS:    srcTLS,
+		TargetMySQLTLS:    dstTLS,
 		Name:              opts.Name,
 		From:              from,
 		SourceSSHTunnel:   opts.SourceSSHTunnel,
@@ -728,7 +752,24 @@ func (s *Server) pickMetricsAddrFor(pipelineName string) (string, error) {
 	return "", errors.New("no free metrics port in 9464-10463")
 }
 
-func pipelinePGDSN(dsn, host string, port int, user, password, database string) string {
+// sqlTLSModes are the wizard's TLS choices for a MySQL, MariaDB or PostgreSQL endpoint (see
+// NewPipelineOpts.SourceSQLTLS) and the PostgreSQL sslmode each one becomes.
+var sqlTLSModes = map[string]string{"": "prefer", "require": "require", "verify-full": "verify-full"}
+
+// mysqlTLSParam turns a wizard TLS choice into the tls value of a MySQL connection ("" = no TLS).
+func mysqlTLSParam(side, mode string) (string, error) {
+	switch strings.TrimSpace(mode) {
+	case "":
+		return "", nil
+	case "require":
+		return "skip-verify", nil
+	case "verify-full":
+		return "true", nil
+	}
+	return "", fmt.Errorf("%s_sql_tls: must be empty, require or verify-full, not %q", side, mode)
+}
+
+func pipelinePGDSN(dsn, host string, port int, user, password, database, tlsMode string) string {
 	if dsn != "" {
 		return dsn
 	}
@@ -742,7 +783,7 @@ func pipelinePGDSN(dsn, host string, port int, user, password, database string) 
 		user = "strand"
 	}
 	address := net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
-	u := url.URL{Scheme: "postgres", User: url.UserPassword(user, password), Host: address, Path: "/" + database, RawQuery: "sslmode=prefer"}
+	u := url.URL{Scheme: "postgres", User: url.UserPassword(user, password), Host: address, Path: "/" + database, RawQuery: "sslmode=" + sqlTLSModes[strings.TrimSpace(tlsMode)]}
 	return u.String()
 }
 
@@ -856,14 +897,14 @@ func (s *Server) createPipeline(ctx context.Context, opts NewPipelineOpts, ip st
 		sourceDB = dbs[0]
 	}
 	if opts.From == "postgres" {
-		secrets[0] = [2]string{pipelineSourceDSN, pipelinePGDSN(opts.SourceDSN, opts.SourceHost, opts.SourcePort, opts.SourceUser, opts.SourcePassword, sourceDB)}
+		secrets[0] = [2]string{pipelineSourceDSN, pipelinePGDSN(opts.SourceDSN, opts.SourceHost, opts.SourcePort, opts.SourceUser, opts.SourcePassword, sourceDB, opts.SourceSQLTLS)}
 	}
 	if opts.To == "postgres" {
 		database := strings.TrimSpace(opts.TargetPGDatabase)
 		if database == "" {
 			database = sourceDB
 		}
-		secrets[1] = [2]string{pipelineTargetDSN, pipelinePGDSN(opts.TargetDSN, opts.TargetHost, opts.TargetPort, opts.TargetUser, opts.TargetPassword, database)}
+		secrets[1] = [2]string{pipelineTargetDSN, pipelinePGDSN(opts.TargetDSN, opts.TargetHost, opts.TargetPort, opts.TargetUser, opts.TargetPassword, database, opts.TargetSQLTLS)}
 	}
 	if isMongo(opts.From) {
 		srcURI, err := mongoURIOf(opts, "source")
@@ -1063,6 +1104,8 @@ func parseFormOpts(r *http.Request) (NewPipelineOpts, error) {
 	opts.TargetReplicaSet = strings.TrimSpace(f.Get("target_replica_set"))
 	opts.SourceTLS = f.Get("source_tls") == "true" || f.Get("source_tls") == "on"
 	opts.TargetTLS = f.Get("target_tls") == "true" || f.Get("target_tls") == "on"
+	opts.SourceSQLTLS = strings.TrimSpace(f.Get("source_sql_tls"))
+	opts.TargetSQLTLS = strings.TrimSpace(f.Get("target_sql_tls"))
 	opts.MongoSourceDB = strings.TrimSpace(f.Get("source_database"))
 	opts.MongoTargetDB = strings.TrimSpace(f.Get("target_mongo_database"))
 	opts.MongoLeaseTTL = strings.TrimSpace(f.Get("lease_ttl"))
@@ -1180,6 +1223,11 @@ type sourceDatabaseRequest struct {
 	AuthDB     string `json:"auth_db"`
 	ReplicaSet string `json:"replica_set"`
 	TLS        bool   `json:"tls"`
+	// MySQL, MariaDB, PostgreSQL: the wizard's TLS choice ("" | require | verify-full).
+	TLSMode string `json:"tls_mode,omitempty"`
+	// tlsServerName: the host the operator typed, kept for certificate checks when an SSH tunnel
+	// replaces Host with the local end of the forward.
+	tlsServerName string
 }
 
 // apiSourceDatabases lists databases reachable by the credentials currently entered in the new-pipeline form.
@@ -1191,6 +1239,11 @@ func (s *Server) apiSourceDatabases(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	if _, ok := sqlTLSModes[req.TLSMode]; !ok {
+		writeErr(w, http.StatusBadRequest, "tls_mode must be empty, require or verify-full")
+		return
+	}
+	req.tlsServerName = strings.TrimSpace(req.Host)
 	if req.SSHTunnel != nil {
 		if sess == nil || sess.Role != store.RoleAdmin {
 			writeErr(w, http.StatusForbidden, "SSH tunnel database discovery requires an administrator")
@@ -1234,6 +1287,12 @@ func (s *Server) apiSourceDatabases(w http.ResponseWriter, r *http.Request, sess
 	cfg.User, cfg.Passwd = req.User, req.Password
 	cfg.Net, cfg.Addr = "tcp", net.JoinHostPort(strings.TrimSpace(req.Host), strconv.Itoa(req.Port))
 	cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout = 5*time.Second, 5*time.Second, 5*time.Second
+	switch req.TLSMode {
+	case "require":
+		cfg.TLS = &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true} // encrypt only, as tls=skip-verify
+	case "verify-full":
+		cfg.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: req.tlsServerName}
+	}
 	db, err := sql.Open("mysql", cfg.FormatDSN())
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "could not configure source connection")
@@ -1287,6 +1346,11 @@ func (s *Server) sourceDatabasesByCheck(w http.ResponseWriter, r *http.Request, 
 	} else if t.Host == "" || t.User == "" || req.Port < 1 || req.Port > 65535 {
 		writeErr(w, http.StatusBadRequest, "source host, user, and valid port are required")
 		return
+	} else {
+		t.TLSMode = req.TLSMode
+		if req.SSHTunnel != nil {
+			t.TLSServerName = req.tlsServerName
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()

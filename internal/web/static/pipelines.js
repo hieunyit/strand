@@ -244,6 +244,8 @@
       if (eng === 'mongodb') {
         body.auth_db = val(pre + '_auth_db'); body.replica_set = val(pre + '_replica_set');
         body.tls = !!(field(pre + '_tls') && field(pre + '_tls').checked);
+      } else if (field(pre + '_sql_tls')) {
+        body.tls_mode = field(pre + '_sql_tls').value;
       }
       var revision = ++checks[role].revision;
       setCheck(role, 'Testing…');

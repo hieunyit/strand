@@ -121,3 +121,34 @@ tables: { include: ["app.*"] }
 		t.Fatalf("target %+v", d)
 	}
 }
+
+// Host/port MySQL connections had no way to ask for TLS: only a full dsn could carry tls=, so the
+// wizard and hand-written split configs always connected in plain text.
+func TestConnSplitFieldsTLS(t *testing.T) {
+	yml := `
+version: 1
+name: p
+source: { kind: mysql, host: 10.0.0.11, user: strand, password: x, tls: "true" }
+target: { kind: mysql, host: 10.0.0.21, user: strand, password: y, database: strand, tls: skip-verify }
+tables: { include: ["app.*"] }
+`
+	cfg, err := LoadYAMLStrict([]byte(yml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mustDSN(t, cfg.Source.DSN).TLSConfig; got != "true" {
+		t.Fatalf("source tls = %q, want true (dsn %q)", got, cfg.Source.DSN)
+	}
+	if got := mustDSN(t, cfg.Target.DSN).TLSConfig; got != "skip-verify" {
+		t.Fatalf("target tls = %q, want skip-verify", got)
+	}
+	base := "version: 1\nname: p\ntables: { include: [\"app.*\"] }\ntarget: { kind: mysql, dsn: \"mysql://u:p@h/strand\" }\n"
+	for name, src := range map[string]string{
+		"bad value": `source: { kind: mysql, host: h, user: u, tls: maybe }`,
+		"with dsn":  `source: { kind: mysql, dsn: "mysql://u:p@h/", tls: "true" }`,
+	} {
+		if _, err := LoadYAMLStrict([]byte(base + src + "\n")); err == nil || !strings.Contains(err.Error(), "source") {
+			t.Errorf("%s: want a source error, got %v", name, err)
+		}
+	}
+}

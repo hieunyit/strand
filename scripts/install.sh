@@ -264,6 +264,12 @@ if [ "$with_web" -eq 1 ]; then
 	else
 		"$bin" web init --config /etc/strand/web.yaml "$@"
 	fi
+	if [ "$listen_set" -eq 0 ] && [ "$tls_set" -eq 0 ]; then
+		echo
+		echo "WARNING: the Web UI listens on 0.0.0.0:8080 over plain HTTP: passwords, session cookies and the"
+		echo "         database credentials typed into it cross the network unencrypted. Use it only on a trusted"
+		echo "         network, or re-run with --tls-cert/--tls-key, or with --listen 127.0.0.1:8080 behind an HTTPS proxy."
+	fi
 else
 	echo
 	echo "Done. Web UI (needs PostgreSQL): sudo scripts/install.sh --binary $bin --with-web --with-postgres   (or --database-dsn postgres://...)"

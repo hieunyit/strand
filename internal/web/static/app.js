@@ -1119,6 +1119,7 @@
       listDBButton.disabled = true;
       if (status) status.textContent = ' Connecting to source…';
       var body = {from: value('from'), host: value('source_host'), port: Number(value('source_port')), user: value('source_user'), password: value('source_password')};
+      if (value('from') !== 'mongodb') { body.tls_mode = value('source_sql_tls'); }
       var ssh = pipelineSSH(newPipeForm, 'source');
       if (ssh) { body.ssh_tunnel = ssh; }
       api('POST', '/api/v1/source/databases', body)
@@ -1164,6 +1165,8 @@
           body.auth_db = value('source_auth_db'); body.replica_set = value('source_replica_set');
           var tls = newPipeForm.querySelector('[name="source_tls"]');
           body.tls = !!(tls && tls.checked);
+        } else {
+          body.tls_mode = value('source_sql_tls');
         }
         var ssh = pipelineSSH(newPipeForm, 'source');
         if (ssh) { body.ssh_tunnel = ssh; }

@@ -37,6 +37,8 @@ type pipelineConnRequest struct {
 	AuthDB     string `json:"auth_db"`
 	ReplicaSet string `json:"replica_set"`
 	TLS        bool   `json:"tls"`
+	// TLSMode (MySQL, MariaDB, PostgreSQL): the wizard's TLS choice, "" | require | verify-full.
+	TLSMode string `json:"tls_mode,omitempty"`
 }
 
 func (s *Server) pipelineConnRoutes(mux *http.ServeMux) {
@@ -69,6 +71,10 @@ func (s *Server) apiPipelineConnTest(w http.ResponseWriter, r *http.Request, ses
 	case backup.ConnMySQL, backup.ConnMariaDB, backup.ConnPostgres:
 		if req.Host == "" || req.User == "" {
 			writeErr(w, http.StatusBadRequest, "host and user are required")
+			return
+		}
+		if _, ok := sqlTLSModes[req.TLSMode]; !ok {
+			writeErr(w, http.StatusBadRequest, "tls_mode must be empty, require or verify-full")
 			return
 		}
 	case backup.ConnMongoDB:
@@ -107,6 +113,9 @@ func (s *Server) apiPipelineConnTest(w http.ResponseWriter, r *http.Request, ses
 		return
 	}
 	target := conncheck.Target{Engine: req.Engine, Host: req.Host, Port: req.Port, User: req.User, Password: req.Password, URI: strings.TrimSpace(req.URI)}
+	if req.Engine != backup.ConnMongoDB {
+		target.TLSMode = req.TLSMode
+	}
 	if req.SSHTunnel != nil {
 		if req.Engine == backup.ConnMongoDB {
 			dialer := s.mongoPipelineDialer(r.Context(), req.SSHTunnel)
@@ -186,6 +195,7 @@ var createFormFields = map[string]bool{
 	"source_uri": true, "target_uri": true, "source_database": true, "target_mongo_database": true, "snapshot_batch": true,
 	"stream_batch": true, "lease_ttl": true, "source_auth_db": true, "target_auth_db": true, "source_replica_set": true,
 	"target_replica_set": true, "source_ssh_host": true, "target_ssh_host": true, "keyless": true, "zero_date": true,
+	"source_sql_tls": true, "target_sql_tls": true,
 }
 
 var createErrFieldRE = regexp.MustCompile(`^([a-z_]+)(?::| ")`)

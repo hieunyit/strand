@@ -50,6 +50,10 @@ type SourceConfig struct {
 	Password    string `yaml:"password,omitempty" json:"password,omitempty"`
 	PasswordEnv string `yaml:"password_env,omitempty" json:"password_env,omitempty"`
 	Database    string `yaml:"database,omitempty" json:"database,omitempty"`
+	// TLS (kind mysql, with host/port fields): "true" encrypts and verifies the server certificate
+	// against the system CAs and the host name, "skip-verify" encrypts without verifying, "false" or
+	// empty does not use TLS. With dsn, put tls= in the dsn instead.
+	TLS string `yaml:"tls,omitempty" json:"tls,omitempty"`
 	// Databases (chỉ kind mongodb): nhiều database nguồn trong một pipeline, thay cho database.
 	Databases []string `yaml:"databases,omitempty" json:"databases,omitempty"`
 
@@ -96,6 +100,10 @@ type TargetConfig struct {
 	Password    string `yaml:"password,omitempty" json:"password,omitempty"`
 	PasswordEnv string `yaml:"password_env,omitempty" json:"password_env,omitempty"`
 	Database    string `yaml:"database,omitempty" json:"database,omitempty"`
+	// TLS (kind mysql, with host/port fields): "true" encrypts and verifies the server certificate
+	// against the system CAs and the host name, "skip-verify" encrypts without verifying, "false" or
+	// empty does not use TLS. With dsn, put tls= in the dsn instead.
+	TLS string `yaml:"tls,omitempty" json:"tls,omitempty"`
 	// Databases (chỉ kind mongodb, cùng source.databases): database đích theo từng database nguồn
 	// (nguồn -> đích); database không có trong map giữ nguyên tên.
 	Databases   map[string]string `yaml:"databases,omitempty" json:"databases,omitempty"`

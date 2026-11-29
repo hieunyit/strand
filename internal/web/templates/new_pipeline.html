@@ -53,6 +53,17 @@
         <input type="password" name="source_password" class="mono" autocomplete="new-password">
       </label>
     </div>
+    <div class="field-grid cols-4" data-when="src:mysql,mariadb,postgres">
+      <label class="field">
+        <span class="field-label">TLS</span>
+        <select name="source_sql_tls">
+          <option value="" selected>Default (MySQL: off, PostgreSQL: if the server offers it)</option>
+          <option value="require">Encrypt, don't check the certificate</option>
+          <option value="verify-full">Encrypt and check the certificate</option>
+        </select>
+        <small class="field-hint">Check = the server certificate must be signed by a CA trusted by this host and match the host name.</small>
+      </label>
+    </div>
     <div class="field-grid cols-4" data-when="src:mongodb">
       <label class="field">
         <span class="field-label">Replica set <span class="opt">optional</span></span>
@@ -140,6 +151,17 @@
       <label class="field">
         <span class="field-label">Password <span class="opt">optional</span></span>
         <input type="password" name="target_password" class="mono" autocomplete="new-password">
+      </label>
+    </div>
+    <div class="field-grid cols-4" data-when="dst:mysql,postgres">
+      <label class="field">
+        <span class="field-label">TLS</span>
+        <select name="target_sql_tls">
+          <option value="" selected>Default (MySQL: off, PostgreSQL: if the server offers it)</option>
+          <option value="require">Encrypt, don't check the certificate</option>
+          <option value="verify-full">Encrypt and check the certificate</option>
+        </select>
+        <small class="field-hint">Check = the server certificate must be signed by a CA trusted by this host and match the host name.</small>
       </label>
     </div>
     <div class="field-grid cols-4" data-when="dst:mongodb">

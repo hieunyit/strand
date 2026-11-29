@@ -15,8 +15,8 @@ import (
 
 // connFields là phần kết nối chung của source/target.
 type connFields struct {
-	kind, dsn, host, user, password, passwordEnv, database *string
-	port                                                   *int
+	kind, dsn, host, user, password, passwordEnv, database, tls *string
+	port                                                        *int
 }
 
 // resolveConnections chuẩn hóa kết nối của source và target thành DSN của go-sql-driver/mysql
@@ -63,9 +63,9 @@ func resolveConnectionsWithEnv(cfg *Config, env map[string]string) error {
 		f    connFields
 	}{
 		{"source", connFields{&cfg.Source.Kind, &cfg.Source.DSN, &cfg.Source.Host, &cfg.Source.User, &cfg.Source.Password,
-			&cfg.Source.PasswordEnv, &cfg.Source.Database, &cfg.Source.Port}},
+			&cfg.Source.PasswordEnv, &cfg.Source.Database, &cfg.Source.TLS, &cfg.Source.Port}},
 		{"target", connFields{&cfg.Target.Kind, &cfg.Target.DSN, &cfg.Target.Host, &cfg.Target.User, &cfg.Target.Password,
-			&cfg.Target.PasswordEnv, &cfg.Target.Database, &cfg.Target.Port}},
+			&cfg.Target.PasswordEnv, &cfg.Target.Database, &cfg.Target.TLS, &cfg.Target.Port}},
 	} {
 		if err := resolveConnWithEnv(c.name, c.f, env); err != nil {
 			return exitcode.New("invalid_connection", exitcode.InvalidSyntax, err.Error(), err)
@@ -82,7 +82,11 @@ func resolveConnWithEnv(name string, f connFields, env map[string]string) error 
 	if IsMongoKind(*f.kind) {
 		return nil // resolveMongoConn (resolveConnectionsWithEnv)
 	}
-	split := *f.host != "" || *f.user != "" || *f.password != "" || *f.passwordEnv != "" || *f.port != 0 || *f.database != ""
+	tlsMode := ""
+	if f.tls != nil {
+		tlsMode = strings.TrimSpace(*f.tls)
+	}
+	split := *f.host != "" || *f.user != "" || *f.password != "" || *f.passwordEnv != "" || *f.port != 0 || *f.database != "" || tlsMode != ""
 	if !strings.EqualFold(*f.kind, "mysql") {
 		if split {
 			return fmt.Errorf("%s: host/port/user/password fields are supported for kind mysql only; use dsn", name)
@@ -90,7 +94,7 @@ func resolveConnWithEnv(name string, f connFields, env map[string]string) error 
 		return nil
 	}
 	if split && *f.dsn != "" {
-		return fmt.Errorf("%s: set either dsn or host/port/user/password/database, not both", name)
+		return fmt.Errorf("%s: set either dsn or host/port/user/password/database/tls, not both (with dsn, put tls= in the dsn)", name)
 	}
 	if split {
 		if *f.host == "" || *f.user == "" {
@@ -114,7 +118,15 @@ func resolveConnWithEnv(name string, f connFields, env map[string]string) error 
 		if port == 0 {
 			port = 3306
 		}
-		dsn, err := buildMySQLDSN(*f.user, pass, net.JoinHostPort(*f.host, strconv.Itoa(port)), *f.database, nil)
+		var q url.Values
+		switch strings.ToLower(tlsMode) {
+		case "", "false":
+		case "true", "skip-verify":
+			q = url.Values{"tls": {strings.ToLower(tlsMode)}}
+		default:
+			return fmt.Errorf("%s: tls must be true, skip-verify or false, not %q", name, tlsMode)
+		}
+		dsn, err := buildMySQLDSN(*f.user, pass, net.JoinHostPort(*f.host, strconv.Itoa(port)), *f.database, q)
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}

@@ -500,7 +500,7 @@ Mỗi phía chọn **một** trong ba cách:
 
 | Cách | Ví dụ | Ghi chú |
 | --- | --- | --- |
-| Tách trường (chỉ MySQL) | `host: db1`, `port: 3306`, `user: strand`, `password_env: SRC_PW`, `database: strand` | `port` mặc định 3306. Dùng `password` **hoặc** `password_env` (tên biến môi trường), không dùng cả hai |
+| Tách trường (chỉ MySQL) | `host: db1`, `port: 3306`, `user: strand`, `password_env: SRC_PW`, `database: strand`, `tls: "true"` | `port` mặc định 3306. Dùng `password` **hoặc** `password_env` (tên biến môi trường), không dùng cả hai. `tls`: `"true"` = mã hóa và kiểm chứng chỉ (CA hệ thống, tên host), `skip-verify` = mã hóa không kiểm, bỏ trống hoặc `"false"` = không TLS (mặc định). Binlog cũng đi qua TLS này |
 | URL | `dsn: "mysql://strand:p%40ss@db1:3306/strand?tls=true"` / `dsn: "postgres://strand:pw@pg1:5432/app?sslmode=require"` | Ký tự đặc biệt trong mật khẩu phải URL-encode (`@` → `%40`) |
 | DSN driver Go (MySQL) | `dsn: "strand:pass@tcp(db1:3306)/strand?tls=true"` | |
 
@@ -1072,6 +1072,8 @@ sudo systemctl enable --now strand@orders-sync
 Hướng dẫn từng bước (cài đặt, quyền file, TLS/reverse proxy, sự cố thường gặp): [INSTALL.md](INSTALL.md).
 
 `strand web --config web.yaml` chạy một giao diện web theo kiểu Flink Dashboard: Overview (số pipeline theo trạng thái, lag lớn nhất, tổng rows/s), danh sách pipeline, và trang chi tiết có các tab **Graph** (Source → Assembler → Scheduler → Writer×N → Target kèm số liệu và biểu đồ: 1 giờ trong RAM; chế độ PostgreSQL thêm bộ chọn 6 h, 24 h, 7 d đọc từ lịch sử trong DB và giữ biểu đồ qua lần khởi động lại web), **Tables** (snapshot từng bảng), **Checkpoint**, **Errors** (WARN/ERROR gần nhất, exit code lần dừng gần nhất kèm cách xử lý), **Config** (che mật khẩu, cảnh báo khóa chưa có tác dụng, chế độ sửa YAML và .env), **Logs**, **Jobs**, và theo loại pipeline: **Schema**, **Objects**, **Repair**, **Promote** (bảng "Tab theo loại pipeline" ở mục Web UI bên dưới). Từ M3 có **thao tác**; M5 có **sửa cấu hình** và **tạo pipeline mới**; từ M4 có **wizard Repair và Promote** (đoạn dưới). REST: `docs/WEB-API.md`. Quyết định: `questions/DECISIONS-WEB-UI-2026-11-15.md`.
+
+**TLS khi tạo pipeline trên web.** Với nguồn/đích MySQL, MariaDB, PostgreSQL, ô **TLS** có ba lựa chọn: **Default** (giữ như trước: MySQL không TLS, PostgreSQL `sslmode=prefer`, tức mã hóa nếu server có nhưng không kiểm chứng chỉ), **Encrypt, don't check the certificate** (MySQL `tls: skip-verify`, PostgreSQL `sslmode=require`), **Encrypt and check the certificate** (MySQL `tls: "true"`, PostgreSQL `sslmode=verify-full`). Nút **Test connection** dùng cùng lựa chọn. Qua mạng không tin cậy nên chọn kiểm chứng chỉ.
 
 **Chỉnh tốc độ snapshot trên web.** Form tạo pipeline có mục "Snapshot speed & safety" (tùy chọn), và tab Config có thẻ **Tuning** cho pipeline đang có: `resources.source.iops.soft/hard`, `bootstrap.logical.chunk_rows`, `bootstrap.logical.max_parallel` ("Tables in parallel"), `bootstrap.logical.windows`, `governor.algorithm`, `governor.lag_slo`, `governor.breaker.*` (`strand_query_p99.max_ratio`, `strand_query_p99.min_latency`, `replica_lag.max`), `resources.workers.max` (mục 6.2, 8.1). Pipeline MongoDB có thẻ Tuning riêng: `max_parallel`, `split_min_docs`, `snapshot_batch`, `stream_batch`, `lease_ttl`. Chỉ gồm khóa đã có tác dụng, không gồm khóa ở 6.3. Lưu qua đường sửa cấu hình thường (validate, diff, `.bak`), có hiệu lực sau restart; đổi nóng tốc độ đọc dùng Throttle (tab Graph). `GET/POST /api/v1/pipelines/{name}/tuning` trong `docs/WEB-API.md`.
 
