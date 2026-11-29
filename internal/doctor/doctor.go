@@ -95,6 +95,9 @@ func Run(ctx context.Context, cfg *config.Config, c *findings.Collector) {
 		d.sampleWaitFree(ctx, "target", d.dst)
 		d.mysqlTarget(ctx)
 	}
+	if d.dst != nil && d.dstKind == "postgres" {
+		d.pgTarget(ctx)
+	}
 	if d.src != nil && d.dst != nil {
 		d.cross(ctx)
 	}
