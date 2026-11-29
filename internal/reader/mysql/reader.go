@@ -488,6 +488,16 @@ func (r *MySQLReader) handleEventDepth(st *streamState, ev *replication.BinlogEv
 		if partial && r.cfg.RequireFullRowImage {
 			return fail(exitcode.New(exitcode.ErrBinlogConfigInvalid, exitcode.Rejected, "source prefetch requires FULL row images; refusing omitted columns", nil))
 		}
+		// A row image that omits columns (a session ran with binlog_row_image=MINIMAL or NOBLOB)
+		// cannot be applied: the omitted columns would reach the writers as real NULLs and
+		// overwrite the target's values, and a MINIMAL UPDATE has no key in its after image.
+		// Before images may omit columns (DELETE and UPDATE match by key; keyless tables are
+		// rejected by the assembler); every row an INSERT or UPDATE writes must be complete.
+		if afterImageOmitsColumns(op, rowsEv.SkippedColumns) {
+			return fail(exitcode.New(exitcode.ErrBinlogConfigInvalid, exitcode.Rejected, fmt.Sprintf(
+				"row event on %s.%s has a partial row image (a source session wrote it with binlog_row_image other than FULL): its omitted columns would overwrite the target with NULL; set binlog_row_image=FULL for every writing session, then re-snapshot %s.%s (strand snapshot add) to repair the rows changed meanwhile",
+				schema, table, schema, table), nil))
+		}
 		segs := []rowSeg{{op: op, rows: rowsEv.Rows}}
 		if info != nil && info.SysVersioned {
 			var err error
@@ -805,4 +815,24 @@ func (r *MySQLReader) Close() error {
 
 	r.wg.Wait()
 	return nil
+}
+
+// afterImageOmitsColumns reports whether a row this event writes (an INSERT row, or the
+// after image of an UPDATE pair) lacks columns. go-mysql keeps SkippedColumns in the
+// order of Rows: UPDATE events alternate before and after images.
+func afterImageOmitsColumns(op model.Op, skipped [][]int) bool {
+	for i, cols := range skipped {
+		if len(cols) == 0 {
+			continue
+		}
+		switch op {
+		case model.OpInsert:
+			return true
+		case model.OpUpdate:
+			if i%2 == 1 {
+				return true
+			}
+		}
+	}
+	return false
 }
