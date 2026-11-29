@@ -1,6 +1,6 @@
 # Strand
 
-Strand đồng bộ dữ liệu **một chiều** từ CSDL nguồn sang CSDL đích bằng CDC (đọc binlog MySQL hoặc logical replication PostgreSQL), rồi cho phép cutover (promote) ứng dụng sang đích.
+Strand đồng bộ dữ liệu **một chiều** từ CSDL nguồn sang CSDL đích bằng CDC (đọc binlog MySQL/MariaDB, logical replication PostgreSQL hoặc change stream MongoDB), rồi cho phép cutover (promote) ứng dụng sang đích.
 
 | Nguồn → Đích | |
 | --- | --- |
@@ -8,6 +8,8 @@ Strand đồng bộ dữ liệu **một chiều** từ CSDL nguồn sang CSDL đ
 | MySQL 5.5 / 5.6 / 5.7 / 8.x → PostgreSQL 16–18 | Có |
 | MariaDB 10.6 → MySQL 8.x | Có |
 | PostgreSQL → PostgreSQL | Có |
+| MongoDB 4.4–8.0 → MongoDB (replica set) | Có ([docs/mongodb-cdc.md](docs/mongodb-cdc.md)) |
+| PostgreSQL → MySQL | Không |
 
 ## Build
 

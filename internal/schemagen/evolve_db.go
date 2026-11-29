@@ -11,8 +11,9 @@ import (
 	"strand/internal/typemap"
 )
 
-// P3-01 — đọc catalog source/target thành TableDef rồi gọi Diff. Source: MySQL (đích MySQL hoặc PG).
-// TODO(P3-01): source PG cần phát hiện qua message Relation của pgoutput — chưa làm, pipeline giữ hành vi dừng.
+// P3-01 — đọc catalog source/target thành TableDef rồi gọi Diff. Source MySQL (đích MySQL hoặc PG) hoặc
+// PostgreSQL (đích PG). Với source PG, pipeline phát hiện thay đổi qua message Relation của pgoutput và gọi
+// PlanEvolution tại barrier (P3-01b, internal/pipeline/evolve.go).
 
 // PlanEvolution so bảng t ở source (schema hiện tại) với bảng đích tương ứng (đã áp r.Rename) và trả các
 // thay đổi đã phân loại kèm DDL cho target. Cả hai bảng phải tồn tại.

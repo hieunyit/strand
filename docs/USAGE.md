@@ -1,8 +1,8 @@
 # Strand CDC — Hướng dẫn sử dụng
 
-Cập nhật: 2026-11-05. Tài liệu ứng với code sau khi gộp các nhánh `agent/schema-init-fixes`, `agent/review-deep` và `agent/generic-pk-v2` vào `review/gate1-fixes`. Mọi câu dưới đây đã được đối chiếu với code và `strand <lệnh> --help`. Khóa được nhận mà chưa có tác dụng được ghi rõ ở mục 6.3.
+Cập nhật: 2026-11-29, ứng với nhánh `main`. Tài liệu được sửa cùng commit với code; khi thấy câu nào khác hành vi thực tế, tin code và `strand <lệnh> --help`, rồi báo lại để sửa tài liệu. Khóa được nhận mà chưa có tác dụng được ghi rõ ở mục 6.3.
 
-Strand đồng bộ **một chiều** dữ liệu từ một CSDL nguồn (source) sang một CSDL đích (target), bằng CDC: đọc binlog (MySQL) hoặc logical replication (PostgreSQL). Mỗi pipeline là một process `strand sync`. Trạng thái (checkpoint) nằm trong target, nên dừng hoặc kill -9 rồi chạy lại không mất và không lặp dữ liệu.
+Strand đồng bộ **một chiều** dữ liệu từ một CSDL nguồn (source) sang một CSDL đích (target), bằng CDC: đọc binlog (MySQL, MariaDB), logical replication (PostgreSQL) hoặc change stream (MongoDB → MongoDB, mục cuối). Mỗi pipeline là một process `strand sync`. Trạng thái (checkpoint) nằm trong target, nên dừng hoặc kill -9 rồi chạy lại không mất và không lặp dữ liệu.
 
 ## Mục lục
 
