@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strand/internal/txntrace"
 	"strings"
 	"sync"
@@ -433,7 +434,9 @@ func (a *Assembler) Push(ev reader.Event) (*model.Txn, error) {
 			if a.currentTxn.DDL == "" {
 				a.currentTxn.DDL = ddl
 				a.currentTxn.DDLSchema = ev.Schema
-			} else if !strings.Contains(a.currentTxn.DDL, ev.Table) {
+			} else if !slices.Contains(strings.Split(a.currentTxn.DDL, "; "), ddl) {
+				// Compare whole statements: a substring test skipped "order" once "orders" was in
+				// the barrier, so the second table's schema change was never evolved.
 				a.currentTxn.DDL += "; " + ddl
 			}
 		}
