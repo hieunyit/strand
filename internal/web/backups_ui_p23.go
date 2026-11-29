@@ -538,7 +538,8 @@ func (s *Server) apiBackupJobConvertConnection(w http.ResponseWriter, r *http.Re
 	reused := false
 	for _, c := range existing {
 		if c.SecretMode == backup.SecretEnv && c.Engine == engine && c.Host == j.Conn.Host && c.Port == port && c.User == j.Conn.User &&
-			c.PasswordEnv == j.Conn.PasswordEnv && c.URIEnv == j.Conn.URIEnv {
+			c.PasswordEnv == j.Conn.PasswordEnv && c.URIEnv == j.Conn.URIEnv &&
+			c.TLSMode == j.Conn.TLSMode && c.CACertPEM == j.Conn.CACertPEM {
 			conn, reused = c, true
 			break
 		}
@@ -565,7 +566,10 @@ func (s *Server) apiBackupJobConvertConnection(w http.ResponseWriter, r *http.Re
 			name = fmt.Sprintf("%s-%d", base, n)
 		}
 		conn = backup.Connection{ID: id, Name: name, Engine: engine, Host: j.Conn.Host, Port: port, User: j.Conn.User,
-			SecretMode: backup.SecretEnv, PasswordEnv: j.Conn.PasswordEnv, URIEnv: j.Conn.URIEnv, CreatedBy: sess.Username}
+			SecretMode: backup.SecretEnv, PasswordEnv: j.Conn.PasswordEnv, URIEnv: j.Conn.URIEnv, CreatedBy: sess.Username,
+			// The job's TLS policy moves with it: ApplyConnection replaces the job's connection settings
+			// with the saved connection's, so leaving these out turned TLS off for the job.
+			TLSMode: j.Conn.TLSMode, CACertPEM: j.Conn.CACertPEM}
 		if err := conn.Validate(); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
