@@ -60,5 +60,5 @@ chạy governor đã chọn. Source PG không còn bị ép về `static`.
 - Token "quyết toán theo số thực đo" (design §5.1 hàng 2: RLS của Δ`Innodb_data_reads`,
   `pg_stat_statements.shared_blks_read`) chưa có; chi phí chunk vẫn là byte / 16 KiB.
 - Foreground demand / floor, background weights, verify qua governor: xem bảng trên.
-- Chưa có e2e chạy GRACE trên source PG (`tests/e2e/g2_grace_test.go` chỉ chạy MySQL→MySQL); benchmark G2-12 trên PG cần chạy lại sau thay đổi này.
+- Chưa có e2e chạy GRACE trên source PG (`tests/e2e/g2_grace_test.go` chỉ chạy MySQL→MySQL); benchmark G2-12 chính thức trên PG đã chạy 2026-11-30 (9/9 ok, GRACE không kẹt, verdict `onoff-default`; `reports/GATE2-REPORT.md` §3).
 - Copy auto-seed MySQL chưa đi qua governor (xem bảng trên).

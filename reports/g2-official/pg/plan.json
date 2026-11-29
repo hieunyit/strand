@@ -1,0 +1,112 @@
+{
+  "label": "",
+  "official": false,
+  "engine": "postgres",
+  "seed": 20261113,
+  "order": [
+    "grace-v2#2",
+    "grace-v2#3",
+    "onoff#1",
+    "onoff#2",
+    "grace-v2#1",
+    "static#1",
+    "static#2",
+    "onoff#3",
+    "static#3"
+  ],
+  "git_commit": "f1a374c0d5e89b24cb555ea1299685379ec434c4",
+  "git_clean": true,
+  "client_version": "pgbench (PostgreSQL) 18.6 (Debian 18.6-1.pgdg13+2) sha256=ffc2c2e3fbc810c4491362954c40791132d99ae4f9804b907b95a5abae93014b",
+  "fixture": {
+    "created": "2026-11-29T14:22:15.950562173Z",
+    "engine": "postgres",
+    "params": "{\"Big\":40000000,\"App\":100000,\"Tables\":1,\"Scale\":1,\"Seed\":20261113}",
+    "manifest": {
+      "engine": "postgres",
+      "tables": [
+        {
+          "name": "bench.big",
+          "rows": 40000000,
+          "checksum": "85900774406487248"
+        },
+        {
+          "name": "bench.pgbench_accounts",
+          "rows": 100000,
+          "checksum": "215415938974892"
+        },
+        {
+          "name": "bench.pgbench_branches",
+          "rows": 1,
+          "checksum": "1508163463"
+        },
+        {
+          "name": "bench.pgbench_tellers",
+          "rows": 10,
+          "checksum": "15386705983"
+        },
+        {
+          "name": "bench.pgbench_history",
+          "rows": 0,
+          "checksum": "0"
+        }
+      ]
+    },
+    "manifest_sha256": "0f980e9d1aa1497890632b6658f8efac229e507dea23362b86bdaf0707937d6d",
+    "source_tar_sha256": "184d99f04dfc80421319a23b1f9e617e2e078fbc4cdbfb46c3bd5bc555ffeae5",
+    "source_tree_sha256": "4fe635acc87ef5fdf8e6d5e966867a022d688fc409cac525dd75a42725863be7",
+    "target_tar_sha256": "c25aa45dd00634cb663ed8e10ce0a44f9e040db30c48d70b13bb1e1558b25564",
+    "target_tree_sha256": "1f917249d6ef01fe932bae86b0f0015a7984fda3e65b6abe4e8f2c27d9513e94"
+  },
+  "options": {
+    "Engine": "postgres",
+    "Strand": "<scratch>/g2pg/bin/strand",
+    "SourceDSN": "postgres://strand:%2A%2A%2A@127.0.0.1:33811/strand?sslmode=disable",
+    "TargetDSN": "postgres://strand:%2A%2A%2A@127.0.0.1:33812/strand?sslmode=disable",
+    "SourceContainer": "claude-probe-g2-pg-src",
+    "TargetContainer": "claude-probe-g2-pg-dst",
+    "HelperImage": "strand-sysbench-toolchain:20261108",
+    "FixtureDir": "<scratch>/g2pg/fixture",
+    "Out": "<scratch>/g2pg/out/pg",
+    "Governors": "static,onoff,grace-v2",
+    "Repeats": 3,
+    "Seed": 20261113,
+    "BigRows": 2000000,
+    "AppRows": 100000,
+    "AppTables": 1,
+    "PGScale": 1,
+    "Clients": 16,
+    "Jobs": 8,
+    "Wave": {
+      "Low": 55,
+      "High": 221,
+      "Period": 600000000000,
+      "SpikeEvery": 180000000000,
+      "SpikeDur": 10000000000,
+      "SpikeMult": 2
+    },
+    "Warmup": 120000000000,
+    "StreamAfter": 120000000000,
+    "CatchupTimeout": 600000000000,
+    "SnapshotTimeout": 10800000000000,
+    "MaxChunk": 30000000000,
+    "SoftIOPS": 400,
+    "HardIOPS": 600,
+    "LagSLO": "5s",
+    "MetricsAddr": "127.0.0.1:19190",
+    "ClientContainer": "claude-probe-g2-pg-client",
+    "ClientBinary": "/usr/lib/postgresql/18/bin/pgbench",
+    "ClientSHA": "ffc2c2e3fbc810c4491362954c40791132d99ae4f9804b907b95a5abae93014b",
+    "Official": true,
+    "Attest": true,
+    "RerunFailed": true,
+    "Only": "",
+    "RelaxBreaker": false
+  },
+  "started": "2026-11-29T15:20:24.218823345Z",
+  "finished": "0001-01-01T00:00:00Z",
+  "runs": null,
+  "verdict": {
+    "status": "",
+    "reasons": null
+  }
+}

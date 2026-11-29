@@ -1,6 +1,6 @@
-# Báo cáo Gate 2 — 2026-11-13 (cập nhật 2026-11-15)
+# Báo cáo Gate 2 — 2026-11-13 (cập nhật 2026-11-30)
 
-**Kết luận: test chức năng ĐẠT; benchmark G2-12 MySQL chính thức xong → verdict `onoff-default`** (GRACE không thành mặc định). 10/10 test chức năng bắt buộc PASS trên PG 16/17/18, MySQL→PG, strict và relaxed. Còn mở: G2-12 trên PG, G2-7 (mục 5).
+**Kết luận: test chức năng ĐẠT; benchmark G2-12 chính thức xong trên MySQL và PG → cả hai verdict `onoff-default`** (GRACE không thành mặc định). 10/10 test chức năng bắt buộc PASS trên PG 16/17/18, MySQL→PG, strict và relaxed. G2-7: owner xác nhận xong 2026-11-29 (mục 5).
 
 Mã: `main` @ `fa94613` (lượt chạy 2026-11-13 12:01–14:57: strict 105/105, PG 16 29/29, PG 17 29/29, LongTxn 30 phút 2/2; relaxed PG 18 trên mdb-all 83/84 + chạy lại pass). Sau đó gộp `fix/g2-flakes` (sửa sched, dừng lúc khởi động, test hot-row) và `feat/g2-bench` (công cụ benchmark); các test liên quan chạy lại PASS trên bản gộp.
 Tiêu chí: spec/01-plan.md (Gate 2 — test bắt buộc; nhánh GRACE → bật/tắt), spec/04-testing.md §5.
@@ -46,7 +46,15 @@ Tiêu chí: spec/01-plan.md (Gate 2 — test bắt buộc; nhánh GRACE → bậ
   | grace-v2 | 4450 s (4415 / 4450 / 4793) | 1474 ms | 3,29 / 3,46 / 4,61 | 159–477 s (3,6–10 % thời gian snapshot) | 5,3 s |
 
   **Verdict công cụ: `onoff-default`.** Lý do: (1) p2p log R của grace-v2 vượt 0,3 ở cả 3 lần chạy, tối đa 4,605; (2) snapshot grace-v2 chậm hơn onoff 5,2% (yêu cầu nhanh hơn ≥ 30%). Quan sát: cả ba governor đều chạm trần soft 400 IOPS phần lớn thời gian, nên với fixture này snapshot bị giới hạn bởi IOPS, không phải bởi governor. GRACE cho p99 ứng dụng thấp nhất (−9% so với onoff), nhưng breaker mở định kỳ (tỉ lệ p99 truy vấn strand ~3,4×) và kéo R xuống 0–13 token/s, gây dao động mà giao thức cấm. Theo spec/01-plan.md, mặc định là `onoff`; GRACE vẫn là tùy chọn (`governor.algorithm: grace-v2`). Code đã đúng: `governor.algorithm` rỗng → `onoff` (`internal/pipeline/governor.go` `selectGovernorAlgo`), không cần sửa.
-- **G2-12 trên PG: chưa chạy chính thức** (xem phát hiện PG bên dưới).
+- **Kết quả chính thức PostgreSQL 18.6 (2026-11-29 22:20 – 2026-11-30 04:00, commit `f1a374c`, tree sạch, `--attest-dedicated`):** cùng máy dev 16 core / 31 GB (không phải staging chuyên dụng; công khai). Fixture `bench.big` 40M row + pgbench scale 1 (Amendment 2026-11-16), manifest `0f980e9d…`; low/high 55/221 txn/s (calibration.json, bão hòa 443 txn/s); soft/hard 400/600 IOPS; seed 20261113; client pgbench 18.6 upstream (không vá). 9/9 lần chạy `ok` ở lần thử đầu, nguồn/đích khớp (5 bảng), strand exit 0, 0 mẫu vượt hard limit, 0 lỗi client. Số liệu: `reports/g2-official/pg/` (params.md, calibration.json, results.json, plan.json, chart + timeseries từng lần chạy; log thô pgbench và strand.log giữ trên máy đo).
+
+  | governor | snapshot (median, 3 lần) | p99 app trong snapshot (median) | p2p log R max | breaker mở | lag max |
+  |---|---|---|---|---|---|
+  | static | 1789 s (1755 / 1789 / 1810) | 778 ms (522–838) | 0 | 0 | 0,4 s |
+  | onoff | 1669 s (1651 / 1669 / 1719) | 761 ms (572–762) | 0 | 76 s ở 1 lần (04-onoff-2) | 1,9 s |
+  | grace-v2 | 1651 s (1637 / 1651 / 1683) | 823 ms (811–950) | 0,01 | 0 | 1,4 s |
+
+  **Verdict công cụ: `onoff-default`.** Lý do: (1) snapshot grace-v2 chỉ nhanh hơn onoff 1,1% (yêu cầu ≥ 30%); (2) p99 ứng dụng của grace-v2 (823 ms) cao hơn onoff (761 ms). GRACE ổn định trên PG (p2p 0,01 ≪ 0,3; breaker không mở; R luôn ≥ 396 token/s). Quan sát: suốt snapshot cả ba governor gần như luôn ở zone 0 và R ở trần soft 400, nên tải pgbench này không tạo đủ áp lực để governor tạo khác biệt; static chậm hơn ~7% vì tốc độ cố định. p99 dao động lớn giữa các lần chạy của cùng governor (522–950 ms), lớn hơn chênh lệch giữa các governor. Mặc định giữ `onoff`, không cần sửa code.
 - **Lượt thử rút gọn 1 giờ trên máy dev, MySQL 8.4 (2026-11-14, KHÔNG chính thức):** 16 core / 31 GB. Fixture `bench.big` 1M row + sysbench 1 bảng 100k row. Mức bão hòa đo tay 722 txn/s (lệnh `calibrate` thất bại 4/4 lần vì sysbench gặp 1–2 deadlock ở mức bão hòa, xem mục 5). Chọn low/high = 90/361 txn/s (12,5% / 50%). Sóng tải đúng giao thức (chu kỳ 10 phút, spike 2× mỗi 3 phút). soft/hard = 400/600 IOPS. Mỗi governor chạy 1 lần.
 
   | governor | snapshot | p99 app trong snapshot | txn trong snapshot | lag max | vượt hard | khớp nguồn/đích |
@@ -56,7 +64,7 @@ Tiêu chí: spec/01-plan.md (Gate 2 — test bắt buộc; nhánh GRACE → bậ
   | static | 93,6 s | 1615 ms | 13.438 | 0,78 s | 0 | có |
 
   Verdict của công cụ là `incomplete`. Snapshot chỉ kéo dài khoảng 90 s, ngắn hơn một nửa chu kỳ tải (5 phút), nên không có cửa sổ tải ổn định nào để đo p2p. Fixture 1M row là quá nhỏ: lượt chính thức cần ≥ 67M row, như runbook đã ghi. Về chiều hướng, grace-v2 cho p99 ứng dụng thấp nhất, static cao nhất. Cả 3 lần chạy đều không vượt hard limit, dữ liệu khớp, strand thoát 0. Đây chỉ là tín hiệu, không phải bằng chứng Gate 2 (chỉ 1 lần mỗi governor, working tree chưa commit).
-- **Phát hiện trên PG (chưa điều tra):** `grace-v2` kẹt ở R = 1 token/s, snapshot không xong trong 10 phút; breaker mở làm snapshot dừng khi chạy smoke (phải nới bằng tùy chọn chỉ dùng cho dev). Phải sửa hoặc giải thích trước khi đo chính thức trên PG; nếu không, quy tắc spec cho ra `onoff` mặc định.
+- ~~**Phát hiện trên PG:** `grace-v2` kẹt ở R = 1 token/s khi chạy smoke~~ → không tái hiện ở lượt chính thức (fixture dựng lại 2026-11-29, mốc breaker học từ dữ liệu b27a8eb/4d65843 đã vào main): cả 3 lần grace-v2 giữ R ≥ 396, breaker không mở.
 
 ## 4. Sửa trong đợt Gate 2
 
@@ -65,7 +73,7 @@ Tiêu chí: spec/01-plan.md (Gate 2 — test bắt buộc; nhánh GRACE → bậ
 
 ## 5. Vấn đề mở
 
-- G2-12 MySQL chính thức: xong, `onoff-default` (mục 3). Còn G2-12 trên PG và GRACE/breaker trên PG. Mốc độ trễ học từ dữ liệu cho breaker (b27a8eb, 4d65843) đã vào main; cần đo lại trên PG.
+- G2-12 chính thức: xong trên MySQL và PG, cả hai `onoff-default` (mục 3). GRACE/breaker trên PG: không còn kẹt R = 1 ở lượt chính thức.
 - ~~`g2bench calibrate` không chạy được vì sysbench gặp deadlock ở mức bão hòa~~ → đã sửa (Amendment 2026-11-14 trong GATE2-BENCH-PROTOCOL): calibrate chấp nhận `ignored errors` ≤ 1% số event và ghi lại; lượt đo vẫn đòi 0. Chạy lại không còn vướng log thô cũ.
 - G2-7 (race TOAST PK trên PG): tạm hoãn. Bản sửa 2abd8a9 làm snapshot `app.items` đứng nên đã revert khỏi main.
 - Strict PG→PG ~280–300 Txn/s, chưa rõ nút thắt (không thuộc tiêu chí Gate 2 nhưng ảnh hưởng benchmark PG strict).

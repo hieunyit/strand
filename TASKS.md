@@ -211,7 +211,7 @@ Trạng thái 2026-11-29: soak 12 giờ trước Gate 1 ở `reports/GATE1-soak1
 
 **DỪNG — Gate 2. Chờ người dùng.**
 
-Trạng thái 2026-11-29: `reports/GATE2-REPORT.md` — 10/10 test chức năng đạt; G2-12 MySQL xong; còn G2-12 trên PG (G2-7 owner xác nhận xong 2026-11-29).
+Trạng thái 2026-11-30: `reports/GATE2-REPORT.md` — 10/10 test chức năng đạt; G2-12 chính thức xong trên MySQL (2026-11-15) và PG (2026-11-30, 9/9 lần chạy ok), cả hai verdict `onoff-default`; G2-7 owner xác nhận xong 2026-11-29.
 
 ---
 
