@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -310,8 +311,8 @@ func ValidateJob(j Job) error {
 			return bad("log_flush_seconds must be between 10 and 86400")
 		}
 		if j.TestRestore {
-			if j.Method != MethodMySQLDump && j.Method != MethodMariaDBDump && j.Method != MethodPGDump {
-				return bad("test restores support mysqldump, mariadb-dump and pg_dump")
+			if err := TestRestoreSupported(j); err != nil {
+				return bad(err.Error())
 			}
 			if err := validateConn("scratch connection", j.Scratch, engine, false); err != nil {
 				return err
@@ -427,6 +428,22 @@ func (j Job) NextRunAfterFinish(status RunStatus, finished time.Time) *time.Time
 // ValidatePITR checks that continuous log archiving (log_archive) is possible for the job's method. It is
 // separate from ValidateJob so that jobs stored before these rules existed can still be read, listed,
 // stopped and run as plain base backups; only saving and starting the log archiver enforce it.
+// TestRestoreSupported reports why a test restore cannot run for j (nil when it can). A mysqldump or
+// mariadb-dump of several databases (or of all of them) cannot be restored under one scratch database
+// name, so every scheduled test restore of it failed and marked a good backup as failed.
+func TestRestoreSupported(j Job) error {
+	switch j.Method {
+	case MethodMySQLDump, MethodMariaDBDump:
+		if len(j.Conn.Databases) != 1 {
+			return errors.New("test restores of mysqldump and mariadb-dump need a job with exactly one database")
+		}
+	case MethodPGDump:
+	default:
+		return errors.New("test restores support mysqldump, mariadb-dump and pg_dump")
+	}
+	return nil
+}
+
 func ValidatePITR(j Job) error {
 	bad := func(s string) error { return fmt.Errorf("%w: %s", ErrInvalid, s) }
 	if !j.LogArchive || j.IsCustom() {

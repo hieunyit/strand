@@ -268,10 +268,9 @@ func ApplyPolicy(j Job, p Policy) (Job, []string) {
 		j.LogArchive = false
 	}
 	if !skip["test_restore"] && j.TestRestore {
-		supported := j.Method == MethodMySQLDump || j.Method == MethodMariaDBDump || j.Method == MethodPGDump
-		if !supported || j.Scratch.Host == "" {
+		if TestRestoreSupported(j) != nil || j.Scratch.Host == "" {
 			j.TestRestore = false
-			warn = append(warn, fmt.Sprintf("policy %q requests test-restore but it is off for this job (needs mysqldump, mariadb-dump or pg_dump and a scratch connection)", p.Name))
+			warn = append(warn, fmt.Sprintf("policy %q requests test-restore but it is off for this job (needs mysqldump or mariadb-dump of one database, or pg_dump, and a scratch connection)", p.Name))
 		}
 	}
 	j.PolicyID = p.ID

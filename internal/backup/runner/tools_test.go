@@ -202,7 +202,8 @@ func TestTestRestoreMissingToolRecordsNoCheck(t *testing.T) {
 	if _, _, err := e.Catalog.Finalize(ctx, rec.ID, backup.StatusVerifying, 10, strings.Repeat("a", 64), rec.ManifestURI, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	job := backup.Job{ID: "bjob-t", Name: "t", JobOptions: backup.JobOptions{Method: backup.MethodMySQLDump, Source: "src", TestRestore: true}}
+	job := backup.Job{ID: "bjob-t", Name: "t", JobOptions: backup.JobOptions{Method: backup.MethodMySQLDump, Source: "src", TestRestore: true,
+		Conn: backup.ConnSpec{Databases: []string{"app"}}}}
 	_, err = e.TestRestore(ctx, job)
 	var tm *ToolMissingError
 	if !errors.As(err, &tm) {

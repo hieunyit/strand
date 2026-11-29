@@ -23,6 +23,11 @@ func (e *Env) TestRestore(ctx context.Context, job backup.Job) (backup.CheckResu
 	if err := checkRuntimeTLS(job.Engine(), job.Scratch); err != nil {
 		return backup.CheckResult{}, err
 	}
+	// A job whose backups cannot be test-restored (saved before this was validated) is a setup problem, not
+	// a failed backup: refuse before recording a failed check.
+	if err := backup.TestRestoreSupported(job); err != nil {
+		return backup.CheckResult{}, err
+	}
 	// A missing restore tool is a setup problem, not a failed backup: refuse before recording a failed check.
 	if err := CheckTools(e.Getenv, TestRestoreToolNeeds(job.Method)); err != nil {
 		return backup.CheckResult{}, err
