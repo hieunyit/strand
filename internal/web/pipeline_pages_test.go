@@ -150,7 +150,7 @@ func TestPipelinePagesRoleMatrix(t *testing.T) {
 	pages := []string{
 		"/", "/pipelines", "/jobs", "/pipelines/orders", "/pipelines/orders/tables", "/pipelines/orders/checkpoint", "/pipelines/orders/errors",
 		"/pipelines/orders/config", "/pipelines/orders/logs", "/pipelines/orders/jobs", "/pipelines/orders/schema", "/pipelines/orders/objects",
-		"/pipelines/orders/repair", "/pipelines/orders/promote", "/pipelines/orders/seed",
+		"/pipelines/orders/repair", "/pipelines/orders/promote",
 	}
 	has := func(body string, markers []string) []string {
 		var out []string

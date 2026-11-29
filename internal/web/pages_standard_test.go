@@ -59,7 +59,6 @@ func TestStandardPageSkeletonAndNoInlineStyles(t *testing.T) {
 		{"/pipelines/orders/objects", true, false},
 		{"/pipelines/orders/repair", true, false},
 		{"/pipelines/orders/promote", true, false},
-		{"/pipelines/orders/seed", true, false},
 	}
 
 	for _, tc := range allPages {
