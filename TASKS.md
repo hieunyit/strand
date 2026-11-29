@@ -226,7 +226,7 @@ Trạng thái 2026-11-29: `reports/GATE2-REPORT.md` — 10/10 test chức năng 
 ### P3-04 Sink Kafka có transaction — AC: không trùng, không mất khi kill.
 **Trạng thái 2026-11-29:** Chưa làm — không có sink Kafka trong code.
 ### P3-05 Gói .deb/.rpm — AC: cài và chạy unit systemd được.
-**Trạng thái 2026-11-29:** Chưa xác nhận AC — có `packaging/nfpm.yaml`, `scripts/package.sh` (4cae3b1, sửa ở 330356c, cd326b8); không tìm thấy bằng chứng tự động cho bước cài gói rồi chạy unit systemd.
+**Trạng thái 2026-11-29:** Xong (owner xác nhận ngày 2026-11-29) — `packaging/nfpm.yaml`, `scripts/package.sh` (4cae3b1, sửa ở 330356c, cd326b8). Repo không có test tự động cho bước cài gói rồi chạy unit systemd.
 
 **DỪNG — Gate 3. Chờ người dùng.**
 
