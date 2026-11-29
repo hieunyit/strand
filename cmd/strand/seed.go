@@ -179,6 +179,11 @@ func newSeedCmd() *cobra.Command {
 			if printOnly || dryRun {
 				return nil
 			}
+			// Checked before the restore, which can run for hours: a missing --target used to be reported
+			// only after it.
+			if applyTarget == "" {
+				return exitcode.New("missing_target", exitcode.InvalidSyntax, "missing --target", nil)
+			}
 			if m.Engine == "pg" || m.Engine == "postgres" || isPGKind(m.Kind) {
 				// PG: slot logical giữ WAL từ P trên source nên không cần prefetch.
 				if err := applyPGSeed(cmd.Context(), &m, applyTarget, restoreCmd); err != nil {
@@ -193,6 +198,10 @@ func newSeedCmd() *cobra.Command {
 				return nil
 			}
 			// Prefetch (mặc định bật): đọc log từ P vào spool trong lúc restore (02 §9).
+			if pfOn && pfSpool == "" {
+				// Used to be skipped silently: the binlog after P was then unprotected during the restore.
+				fmt.Fprintln(cmd.ErrOrStderr(), "warning: prefetch is on but --spool is not set, so the binlog after P is not being saved during the restore; pass --spool <resources.spool.path>/prefetch, or --prefetch=false to silence this")
+			}
 			if pfOn && pfSpool != "" && m.StartPosition.GTIDSet == "" {
 				// Seed không GTID (chế độ vị trí binlog): spool prefetch theo GTID không áp dụng; pipeline đọc thẳng
 				// từ file binlog của source tại vị trí manifest (file bị purge → log_gap khi khởi động).
