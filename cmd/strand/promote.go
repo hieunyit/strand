@@ -84,6 +84,14 @@ func newPromoteCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				// The pipeline id is the config's name (checkpoint and catch-up rows are keyed by it). With -c
+				// and no --pipeline the id stayed "default", so the catch-up check read another pipeline's rows.
+				if !cmd.Flags().Changed("pipeline") {
+					promotePipelineID = c.Name
+				} else if promotePipelineID != c.Name {
+					return exitcode.New(exitcode.ErrBinlogConfigInvalid, exitcode.InvalidSyntax,
+						fmt.Sprintf("--pipeline %q does not match the name %q in %s", promotePipelineID, c.Name, cfgPath), nil)
+				}
 				promoteRename = c.Tables.Rename
 				cutoverTarget := &config.Config{Target: c.Target}
 				cutoverTarget.Target.DSN = targetEndpoint

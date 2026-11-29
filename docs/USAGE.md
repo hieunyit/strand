@@ -971,7 +971,7 @@ strand promote --pipeline billing --engine pg \
 | 4. Sequence | Không cần (AUTO_INCREMENT tự nâng) | `setval` theo `last_value` của source cộng biên `2·cache·inc + 2·r_peak·Δt_sync·inc` (`--peak-rate`, `--sync-interval`, `--override-sequences`) |
 | 5. Mở ghi | `read_only=OFF` | Cấp lại quyền ghi cho role ứng dụng |
 
-- `--pipeline` phải trùng `name` (mặc định `default`).
+- `--pipeline` phải trùng `name` của pipeline. Có `-c` thì mặc định lấy `name` trong file (khác thì báo lỗi); không có `-c` thì mặc định `default`.
 - `--engine auto` nhận diện engine từ DSN.
 - Không có `--source-app-roles` thì fence PG chỉ mang tính hợp tác: role ứng dụng có thể tự đặt lại `default_transaction_read_only`.
 
