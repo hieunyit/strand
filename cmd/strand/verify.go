@@ -63,7 +63,11 @@ func newVerifyCmd() *cobra.Command {
 			case "delta":
 				ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Minute)
 				defer cancel()
-				msg, err := admin.NewClient(getAdminSocketPath()).VerifyDelta(ctx)
+				sock, serr := resolveAdminSocket()
+				if serr != nil {
+					return serr
+				}
+				msg, err := admin.NewClient(sock).VerifyDelta(ctx)
 				if err != nil {
 					if strings.Contains(err.Error(), exitcode.ErrVerifyMismatch) {
 						return exitcode.New(exitcode.ErrVerifyMismatch, exitcode.DataError, err.Error(), err)
@@ -157,7 +161,11 @@ func newVerifyCmd() *cobra.Command {
 			// Pipeline đang giữ khóa nhưng bị pause: không apply, chờ chỉ hết hạn (2 phút) rồi lỗi
 			// "target did not apply" — báo ngay.
 			if running {
-				if err := failIfPaused(cmd.Context(), adminTop(getAdminSocketPath()), cfg.Name); err != nil {
+				sock, serr := resolveAdminSocket()
+				if serr != nil {
+					return serr
+				}
+				if err := failIfPaused(cmd.Context(), adminTop(sock), cfg.Name); err != nil {
 					return err
 				}
 			}

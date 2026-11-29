@@ -249,7 +249,11 @@ func newSnapshotCmd() *cobra.Command {
 				fmt.Printf("snapshot add %s (dry-run)\n", table)
 				return nil
 			}
-			if err := admin.NewClient(getAdminSocketPath()).SnapshotAdd(cmd.Context(), table); err != nil {
+			sock, serr := resolveAdminSocket()
+			if serr != nil {
+				return serr
+			}
+			if err := admin.NewClient(sock).SnapshotAdd(cmd.Context(), table); err != nil {
 				return fmt.Errorf("strand snapshot add failed: %w", err)
 			}
 			fmt.Printf("Đã bắt đầu snapshot bảng %s\n", table)

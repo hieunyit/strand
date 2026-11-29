@@ -24,7 +24,11 @@ func newThrottleCmd() *cobra.Command {
 		Use:   "set",
 		Short: "Đổi limit nóng qua admin socket (spec/02 §10)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cli := admin.NewClient(getAdminSocketPath())
+			sock, serr := resolveAdminSocket()
+			if serr != nil {
+				return serr
+			}
+			cli := admin.NewClient(sock)
 			res, err := cli.ThrottleSet(cmd.Context(), throttleSourceIOPS, throttleTargetIOPS, throttleSoft)
 			if err != nil {
 				return fmt.Errorf("strand throttle set failed: %w", err)

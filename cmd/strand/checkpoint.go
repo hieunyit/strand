@@ -20,7 +20,11 @@ func newCheckpointCmd() *cobra.Command {
 		Use:   "show",
 		Short: "Xem vị trí checkpoint hiện tại (spec/02 §10)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cli := admin.NewClient(getAdminSocketPath())
+			sock, serr := resolveAdminSocket()
+			if serr != nil {
+				return serr
+			}
+			cli := admin.NewClient(sock)
 			res, err := cli.CheckpointShow(cmd.Context())
 			if err != nil {
 				return fmt.Errorf("strand checkpoint show failed: %w", err)
@@ -40,7 +44,11 @@ func newCheckpointCmd() *cobra.Command {
 			if checkpointRewindTo == "" {
 				return fmt.Errorf("missing required flag --to <gtid|lsn>")
 			}
-			cli := admin.NewClient(getAdminSocketPath())
+			sock, serr := resolveAdminSocket()
+			if serr != nil {
+				return serr
+			}
+			cli := admin.NewClient(sock)
 			res, err := cli.CheckpointRewind(cmd.Context(), checkpointRewindTo)
 			if err != nil {
 				return fmt.Errorf("strand checkpoint rewind failed: %w", err)

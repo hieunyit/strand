@@ -338,7 +338,11 @@ func mongoVerify(ctx context.Context, out io.Writer, cfg *config.Config, table, 
 		return nil
 	}
 	if repair == "fix" {
-		cli := admin.NewClient(getAdminSocketPath())
+		sock, serr := resolveAdminSocket()
+		if serr != nil {
+			return serr
+		}
+		cli := admin.NewClient(sock)
 		for _, c := range bad {
 			if err := cli.SnapshotAdd(ctx, c); err != nil {
 				return fmt.Errorf("request re-copy of %s: %w", c, err)

@@ -18,7 +18,11 @@ func newPauseCmd() *cobra.Command {
 		Use:   "pause",
 		Short: "Tạm dừng pipeline đồng bộ qua admin socket (spec/02 §10)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cli := admin.NewClient(getAdminSocketPath())
+			sock, serr := resolveAdminSocket()
+			if serr != nil {
+				return serr
+			}
+			cli := admin.NewClient(sock)
 			if pauseSnapshot {
 				res, err := cli.PauseSnapshot(cmd.Context())
 				if err != nil {
@@ -45,7 +49,11 @@ func newResumeCmd() *cobra.Command {
 		Use:   "resume",
 		Short: "Chạy tiếp pipeline đồng bộ qua admin socket (spec/02 §10)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cli := admin.NewClient(getAdminSocketPath())
+			sock, serr := resolveAdminSocket()
+			if serr != nil {
+				return serr
+			}
+			cli := admin.NewClient(sock)
 			res, err := cli.Resume(cmd.Context(), snapshotOnly)
 			if err != nil {
 				return fmt.Errorf("strand resume failed: %w", err)

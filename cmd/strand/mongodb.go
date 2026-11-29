@@ -104,7 +104,11 @@ environment variables to avoid exposing credentials in shell history or process 
 			if collection == "" {
 				return errors.New("--collection is required")
 			}
-			if err := admin.NewClient(getAdminSocketPath()).SnapshotAdd(cmd.Context(), collection); err != nil {
+			sock, serr := resolveAdminSocket()
+			if serr != nil {
+				return serr
+			}
+			if err := admin.NewClient(sock).SnapshotAdd(cmd.Context(), collection); err != nil {
 				return fmt.Errorf("re-copy %s: %w", collection, err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "re-copy of %s started; follow it with strand top -c %s\n", collection, cfgPath)

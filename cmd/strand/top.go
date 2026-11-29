@@ -17,7 +17,11 @@ func newTopCmd() *cobra.Command {
 		Use:   "top",
 		Short: "TUI hiển thị lag, throughput, zone, tiến độ, ETA (spec/02 §10)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cli := admin.NewClient(getAdminSocketPath())
+			sock, serr := resolveAdminSocket()
+			if serr != nil {
+				return serr
+			}
+			cli := admin.NewClient(sock)
 			top, err := cli.Top(cmd.Context())
 			if err != nil {
 				return fmt.Errorf("strand top failed: %w", err)
@@ -31,17 +35,25 @@ func newTopCmd() *cobra.Command {
 	return cmd
 }
 
-func getAdminSocketPath() string {
+// resolveAdminSocket: --socket, else the admin socket of the -c pipeline, else the default socket.
+// A -c file that cannot be read is an error: falling back to the default socket would send the command
+// (pause, throttle, checkpoint rewind...) to whatever pipeline listens there.
+func resolveAdminSocket() (string, error) {
 	if adminSocketPath != "" {
-		return adminSocketPath
+		return adminSocketPath, nil
 	}
 	if cfgPath != "" {
 		// Chỉ cần đường dẫn socket: không đòi biến môi trường mật khẩu (trước đây phải thêm --socket).
-		if cfg, err := config.LoadFileForPaths(cfgPath); err == nil && cfg.Observability.AdminSocket != "" {
-			return cfg.Observability.AdminSocket
+		cfg, err := config.LoadFileForPaths(cfgPath)
+		if err != nil {
+			return "", fmt.Errorf("read the admin socket path from %s: %w (or pass --socket)", cfgPath, err)
 		}
+		if cfg.Observability.AdminSocket == "" {
+			return "", fmt.Errorf("%s sets no observability.admin_socket; pass --socket", cfgPath)
+		}
+		return cfg.Observability.AdminSocket, nil
 	}
-	return "/run/strand/default.sock"
+	return "/run/strand/default.sock", nil
 }
 
 func printTop(top *admin.TopInfo) {
