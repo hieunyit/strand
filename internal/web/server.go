@@ -895,14 +895,15 @@ func (s *Server) checkLogin(r *http.Request, username, password string) (int, st
 		return http.StatusUnauthorized, "invalid username or password", nil, 0
 	}
 
-	// Check if account lockout has expired: reset failure count for new window
-	if u.LockedUntil != nil {
-		if u.LockedUntil.After(now) {
-			retrySec := int(u.LockedUntil.Sub(now).Seconds()) + 1
-			_ = bcrypt.CompareHashAndPassword(getDummyHash(), []byte(password))
-			_ = s.audit.Log(AuditEntry{IP: ip, User: u.Username, Action: "login", Result: "denied", Detail: map[string]any{"reason": "account_locked", "retry_after_s": retrySec}})
-			return http.StatusTooManyRequests, fmt.Sprintf("account is temporarily locked; try again in %d s", retrySec), nil, retrySec
-		}
+	if u.LockedUntil != nil && u.LockedUntil.After(now) {
+		retrySec := int(u.LockedUntil.Sub(now).Seconds()) + 1
+		_ = bcrypt.CompareHashAndPassword(getDummyHash(), []byte(password))
+		_ = s.audit.Log(AuditEntry{IP: ip, User: u.Username, Action: "login", Result: "denied", Detail: map[string]any{"reason": "account_locked", "retry_after_s": retrySec}})
+		return http.StatusTooManyRequests, fmt.Sprintf("account is temporarily locked; try again in %d s", retrySec), nil, retrySec
+	}
+	// The failure count survives an expired lock, so each further run of MaxFailedLogins bad passwords
+	// locks twice as long. It starts again after a successful login or a quiet day.
+	if u.LastFailedAt != nil && now.Sub(*u.LastFailedAt) > failedLoginMemory {
 		u.FailedLoginCount = 0
 	}
 
@@ -918,8 +919,8 @@ func (s *Server) checkLogin(r *http.Request, username, password string) (int, st
 		s.limiter.Fail(ip)
 		newCount := u.FailedLoginCount + 1
 		var lockedUntil *time.Time
-		if newCount >= MaxFailedLogins {
-			strikes := (newCount - MaxFailedLogins) / MaxFailedLogins
+		if newCount >= MaxFailedLogins && newCount%MaxFailedLogins == 0 {
+			strikes := newCount/MaxFailedLogins - 1
 			if strikes > 4 {
 				strikes = 4
 			}

@@ -20,6 +20,8 @@ const (
 	loginWindow        = time.Minute
 	loginMaxFailures   = 5
 	maxLockout         = 15 * time.Minute
+	// failedLoginMemory: bad passwords older than this no longer count towards the next account lock.
+	failedLoginMemory = 24 * time.Hour
 )
 
 // randToken trả n byte ngẫu nhiên mã hóa base64 URL (256 bit khi n = 32).
