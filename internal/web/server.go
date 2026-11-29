@@ -415,6 +415,7 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("POST /settings/db/export", s.auth(false, s.pageDBExport))
 
 	mux.Handle("GET /help/schema", s.auth(false, s.pageSchemaHelp))
+	mux.Handle("GET /api/v1/config/schema", s.auth(false, s.apiConfigSchema))
 
 	// RBAC: admin-only read
 	mux.Handle("GET /tools/spool-inspect", s.auth(false, s.pageSpoolInspect))

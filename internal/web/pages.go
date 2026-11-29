@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"io"
 	"math"
 	"net/http"
 	"os"
@@ -1161,6 +1162,13 @@ type dbAdminView struct {
 	MigrateOutput string
 	ExportOutput  string
 	Error         string
+}
+
+// apiConfigSchema serves the JSON Schema of pipeline files (the "Download Schema" link of /help/schema).
+func (s *Server) apiConfigSchema(w http.ResponseWriter, _ *http.Request, _ *Session) {
+	w.Header().Set("Content-Type", "application/schema+json")
+	w.Header().Set("Content-Disposition", `attachment; filename="strand-schema.json"`)
+	_, _ = io.WriteString(w, config.JSONSchema)
 }
 
 func (s *Server) pageSchemaHelp(w http.ResponseWriter, r *http.Request, sess *Session) {
