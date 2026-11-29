@@ -578,6 +578,11 @@ func (p *Pipeline) schemaDiffInfo(ctx context.Context, id model.TableID) (msg st
 	if err != nil {
 		return "", false, fmt.Errorf("read target schema of %s: %w", tid, err)
 	}
+	if srcOK && dstOK && p.srcEngine == model.EngineMySQL && p.dstEngine == model.EngineMySQL {
+		if dstCols, err = withoutTargetGIPKColumn(ctx, p.src, p.dst, id, tid, srcCols, dstCols); err != nil {
+			return "", false, err
+		}
+	}
 	switch {
 	case !srcOK && !dstOK:
 		return "", false, nil
@@ -595,6 +600,44 @@ func (p *Pipeline) schemaDiffInfo(ctx context.Context, id model.TableID) (msg st
 		return fmt.Sprintf("%s columns differ: source (%s) vs target (%s)", id, strings.Join(srcCols, ", "), strings.Join(dstCols, ", ")), true, nil
 	}
 	return "", true, nil
+}
+
+// withoutTargetGIPKColumn drops the target's generated invisible primary key column (`my_row_id` from
+// sql_generate_invisible_primary_key=ON) from dstCols when the source table has no primary key and no column
+// of that name: the key belongs to the target only, so it is not a column difference.
+func withoutTargetGIPKColumn(ctx context.Context, src, dst *sql.DB, id, tid model.TableID, srcCols, dstCols []string) ([]string, error) {
+	const gipk = "my_row_id"
+	for _, c := range srcCols {
+		if n, _, _ := strings.Cut(c, " "); strings.EqualFold(n, gipk) {
+			return dstCols, nil
+		}
+	}
+	var generated, pkCols int
+	if err := dst.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = 'my_row_id'
+		   AND LOWER(COLUMN_TYPE) = 'bigint unsigned' AND IS_NULLABLE = 'NO' AND LOWER(EXTRA) = 'auto_increment invisible'),
+		(SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY')`,
+		tid.Schema, tid.Table, tid.Schema, tid.Table).Scan(&generated, &pkCols); err != nil {
+		return nil, fmt.Errorf("inspect invisible primary key on %s: %w", tid, err)
+	}
+	if generated != 1 || pkCols != 1 {
+		return dstCols, nil
+	}
+	var srcPK int
+	if err := src.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.STATISTICS
+		WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY'`, id.Schema, id.Table).Scan(&srcPK); err != nil {
+		return nil, fmt.Errorf("inspect source primary key of %s: %w", id, err)
+	}
+	if srcPK != 0 {
+		return dstCols, nil
+	}
+	out := make([]string, 0, len(dstCols))
+	for _, c := range dstCols {
+		if n, _, _ := strings.Cut(c, " "); n != gipk {
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }
 
 func tableColumns(ctx context.Context, db *sql.DB, id model.TableID) ([]string, bool, error) {

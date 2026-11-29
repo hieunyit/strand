@@ -66,6 +66,7 @@ func PlanEvolution(ctx context.Context, r Request, t model.TableID) (Evolution, 
 		if dst, err = mysqlTableDef(ctx, r.Target, dstID, dstID, true, ver); err != nil {
 			return Evolution{}, err
 		}
+		dst = withoutTargetGIPK(src, dst)
 	}
 	return Diff(src, dst, opts), nil
 }
@@ -207,6 +208,9 @@ func mysqlTableDef(ctx context.Context, db *sql.DB, t, dst model.TableID, isTarg
 	}
 	var td TableDef
 	for _, c := range cols {
+		if isTarget && c.name == gipkColumn && c.typ == "bigint unsigned" && !c.nullable && c.extra == "auto_increment invisible" {
+			td.GIPK = true
+		}
 		cd := ColumnDef{Name: c.name, Type: c.typ, Nullable: c.nullable, HasDefault: c.def.Valid, Charset: c.charset, Collation: c.collation}
 		switch {
 		case strings.Contains(c.extra, "generated") && !strings.Contains(c.extra, "default_generated"):
@@ -222,6 +226,7 @@ func mysqlTableDef(ctx context.Context, db *sql.DB, t, dst model.TableID, isTarg
 	if td.Indexes, td.PK, err = readMySQLIndexDefs(ctx, db, t, dst, false); err != nil {
 		return TableDef{}, err
 	}
+	td.GIPK = td.GIPK && td.PK == gipkColumn
 	return td, nil
 }
 

@@ -47,6 +47,35 @@ type TableDef struct {
 	Columns []ColumnDef
 	PK      string // chữ ký PK ("" = không có)
 	Indexes []IndexDef
+	// GIPK: MySQL target only. The table has the primary key MySQL generates with
+	// sql_generate_invisible_primary_key=ON: `my_row_id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT INVISIBLE.
+	GIPK bool
+}
+
+// gipkColumn is the column MySQL generates with sql_generate_invisible_primary_key=ON.
+const gipkColumn = "my_row_id"
+
+// withoutTargetGIPK drops the target's generated invisible primary key from dst when the source has no
+// primary key and no column of that name: the key belongs to the target only (keyless source tables written
+// with plain INSERT / DELETE ... LIMIT 1), so it is neither a column to drop nor a primary key change.
+func withoutTargetGIPK(src, dst TableDef) TableDef {
+	if !dst.GIPK || src.PK != "" || dst.PK != gipkColumn {
+		return dst
+	}
+	for _, c := range src.Columns {
+		if strings.EqualFold(c.Name, gipkColumn) {
+			return dst
+		}
+	}
+	out := dst
+	out.Columns = nil
+	for _, c := range dst.Columns {
+		if c.Name != gipkColumn {
+			out.Columns = append(out.Columns, c)
+		}
+	}
+	out.PK, out.GIPK = "", false
+	return out
 }
 
 // ChangeKind: loại thay đổi.
