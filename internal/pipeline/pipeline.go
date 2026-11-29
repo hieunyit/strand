@@ -1149,6 +1149,11 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 	if err := os.MkdirAll(spillDir, 0o750); err != nil {
 		return err
 	}
+	// Spill files of a run that was killed: the transactions are read again from the source log (the
+	// checkpoint did not pass them), so the files are useless; nothing else removed them and every kill
+	// during a large transaction leaked its size on disk. The pipeline lock is held and the spool path
+	// belongs to this pipeline, so no live run uses them.
+	removeStaleSpills(spillDir, p.log)
 	var rd reader.Reader
 	if p.srcEngine == model.EnginePG {
 		slot, pub := p.pgSlotNames()
@@ -2000,6 +2005,19 @@ func (p *Pipeline) drainPrefetch(ctx context.Context, out chan<- *model.Txn) err
 		}
 	}()
 	return nil
+}
+
+// removeStaleSpills deletes the assembler and router spill files (strand-txn-*, strand-routed-*) left in
+// dir by an earlier run.
+func removeStaleSpills(dir string, log *slog.Logger) {
+	for _, pattern := range []string{"strand-txn-*.spill", "strand-routed-*.spill"} {
+		old, _ := filepath.Glob(filepath.Join(dir, pattern))
+		for _, f := range old {
+			if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+				log.Warn("could not remove a spill file of an earlier run", "file", f, "error", err)
+			}
+		}
+	}
 }
 
 // discardPrefetch removes an applied prefetch spool: its objects in the overflow bucket, then the local
