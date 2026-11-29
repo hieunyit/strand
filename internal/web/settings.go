@@ -62,7 +62,7 @@ var settingDefs = []settingDef{
 		Help: "Pipeline config files discovered automatically, one absolute glob per line (for example /etc/strand/*.yaml). Applies at the next refresh (5 s).",
 		file: func(c *Config) any { return append([]string{}, c.Scan...) }, def: []string{}},
 	{Key: "config_dir", Section: "general", Label: "Directory for new pipelines", Kind: "string",
-		Help: "Where the New pipeline form writes <name>.yaml and <name>.env. Empty: /etc/strand if writable, else <state_dir>/pipelines.",
+		Help: "Where the New pipeline form writes <name>.yaml (passwords are stored encrypted in the metadata database, not in a file). Empty: /etc/strand if writable, else <state_dir>/pipelines.",
 		file: func(c *Config) any { return c.ConfigDir }, def: ""},
 	{Key: "secure_cookies", Section: "security", Label: "Secure cookies", Kind: "bool", Env: "STRAND_WEB_SECURE_COOKIES",
 		Help: "Mark cookies Secure (behind a TLS reverse proxy). Always on when the web serves TLS itself. Applies to new cookies.",

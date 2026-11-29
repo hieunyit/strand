@@ -14,7 +14,7 @@
   <div class="wiz-step" data-step="1" role="group" aria-labelledby="np-h1">
   <fieldset class="form-section">
     <legend class="form-section-title" id="np-h1" tabindex="-1"><span class="step-no" aria-hidden="true">1</span>Pipeline and source</legend>
-    <p class="form-section-desc">Name the pipeline, pick where Strand reads from, and test the login. Passwords go to the pipeline's encrypted <code>.env</code>, never into the config file.</p>
+    <p class="form-section-desc">Name the pipeline, pick where Strand reads from, and test the login. Passwords are stored encrypted in the Strand database, never in the config file.</p>
     <div class="field-grid">
       <label class="field">
         <span class="field-label">Name <span class="req" aria-hidden="true">*</span></span>
@@ -382,11 +382,11 @@
   <div class="wiz-step" data-step="4" role="group" aria-labelledby="np-h4" hidden>
   <fieldset class="form-section">
     <legend class="form-section-title" id="np-h4" tabindex="-1"><span class="step-no" aria-hidden="true">4</span>Review</legend>
-    <p class="form-section-desc">Check the summary, then create. Strand writes the pipeline config and a <code>.env</code> file with the passwords (mode 0600), runs <code>validate</code> and <code>plan</code>, and shows the result. Nothing is copied until you press Start.</p>
+    <p class="form-section-desc">Check the summary, then create. Strand writes the pipeline config, stores the passwords encrypted in its database (no <code>.env</code> file), runs <code>validate</code> and <code>plan</code>, and shows the result. Nothing is copied until you press Start.</p>
     <dl class="props review-list" id="np-review" aria-label="Pipeline summary"></dl>
     <label class="check">
       <input type="checkbox" name="overwrite" id="np-overwrite" value="true">
-      <span>Overwrite if the pipeline already exists<small class="field-hint">Re-creates the config and .env of an existing pipeline with the same name.</small></span>
+      <span>Overwrite if the pipeline already exists<small class="field-hint">Re-creates the config and stored credentials of an existing pipeline with the same name.</small></span>
     </label>
   </fieldset>
   </div>
