@@ -11,38 +11,12 @@
 <body class="loginpage">
 <main>
 <div class="login-shell">
-  <aside class="login-brand" aria-label="About Strand">
-    <div class="logobig"><svg class="ic logo" aria-hidden="true" focusable="false"><use href="/static/icons.svg#i-logo"/></svg><span>Strand</span></div>
-    <div class="login-pitch">
-      <p class="login-eyebrow">{{t "login.eyebrow"}}</p>
-      <h2>{{t "login.pitch_title"}}</h2>
-      <p>{{t "login.pitch_sub"}}</p>
-      <div class="login-flow" aria-hidden="true">
-        <div class="lf-node"><svg class="ic"><use href="/static/icons.svg#i-db"/></svg><span><b>{{t "login.flow_source"}}</b><small>MySQL · MariaDB · PostgreSQL · MongoDB</small></span></div>
-        <div class="lf-link"><i></i><i></i><i></i></div>
-        <div class="lf-node lf-core"><svg class="ic"><use href="/static/icons.svg#i-logo"/></svg><span><b>Strand</b><small>{{t "login.flow_core"}}</small></span></div>
-        <div class="lf-link"><i></i><i></i><i></i></div>
-        <div class="lf-node"><svg class="ic"><use href="/static/icons.svg#i-server"/></svg><span><b>{{t "login.flow_target"}}</b><small>{{t "login.flow_target_sub"}}</small></span></div>
-        <div class="lf-stats">
-          <span><small>{{t "login.flow_lag"}}</small><b>0.4 s</b></span>
-          <span><small>{{t "login.flow_rows"}}</small><b>12,480</b></span>
-          <span><small>{{t "login.flow_ckpt"}}</small><b>2 s</b></span>
-        </div>
-      </div>
-      <ul class="login-points">
-        <li><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-bolt"/></svg>{{t "login.bullet1"}}</li>
-        <li><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-check"/></svg>{{t "login.bullet2"}}</li>
-        <li><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-shield"/></svg>{{t "login.bullet3"}}</li>
-      </ul>
-    </div>
-    <div class="login-foot"><span>{{t "login.self_hosted"}}</span><span>strand {{.Version}}</span></div>
-  </aside>
   <div class="login-panel">
     <form class="login" method="post" action="/login?lang={{.Lang}}" data-login-form novalidate>
       <div class="logobig compact"><svg class="ic logo" aria-hidden="true" focusable="false"><use href="/static/icons.svg#i-logo"/></svg><span>Strand</span></div>
       <div class="login-head">
         <h1>{{if .MustChange}}{{t "login.set_password_title"}}{{else}}{{t "login.title"}}{{end}}</h1>
-        <p class="tag">{{if .MustChange}}{{t "login.first_login_prompt"}}{{else}}{{t "login.tagline"}}{{end}}</p>
+        {{if .MustChange}}<p class="tag">{{t "login.first_login_prompt"}}</p>{{end}}
       </div>
       {{if .Error}}<div class="login-alert" role="alert"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-alert"/></svg><span>{{t .Error}}</span></div>{{end}}
       <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -84,12 +58,7 @@
         <p class="login-caps" hidden role="status"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-alert"/></svg>{{t "login.caps_lock"}}</p>
         <button class="btn primary login-submit" type="submit" data-busy-label="{{t "login.signing_in"}}"><span>{{t "login.sign_in"}}</span></button>
       {{end}}
-      <p class="login-help">{{t "login.forgot_hint"}}</p>
       {{if not .Secure}}<p class="login-insecure"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-alert"/></svg><span>{{t "login.plain_http"}}</span></p>{{end}}
-      <div class="login-meta">
-        <nav class="login-lang" aria-label="Language"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-globe"/></svg><a href="/login?lang=en{{if .Next}}&amp;next={{.Next}}{{end}}"{{if eq .Lang "en"}} aria-current="true"{{end}} hreflang="en">English</a><a href="/login?lang=vi{{if .Next}}&amp;next={{.Next}}{{end}}"{{if eq .Lang "vi"}} aria-current="true"{{end}} hreflang="vi">Tiếng Việt</a></nav>
-        <span class="login-version">strand {{.Version}}</span>
-      </div>
     </form>
   </div>
 </div>

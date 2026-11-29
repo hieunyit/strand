@@ -160,7 +160,8 @@ func TestSSHAccountSharedByHosts(t *testing.T) {
 	}
 }
 
-// Login page: language switch, show-password control, its script, and the plain-HTTP warning.
+// Login page: only the sign-in form (show-password control, its script, Caps Lock hint) and the plain-HTTP
+// warning; no product pitch, sample figures, language switch or version.
 func TestLoginPageControls(t *testing.T) {
 	e := newEnv(t, nil)
 	c := e.client()
@@ -168,9 +169,14 @@ func TestLoginPageControls(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("login: %d", resp.StatusCode)
 	}
-	for _, want := range []string{`src="/static/login.js"`, `data-reveal="login-password"`, `action="/login?lang=vi"`, `href="/login?lang=en"`, "Kết nối này không được mã hóa", `class="login-caps" hidden`} {
+	for _, want := range []string{`src="/static/login.js"`, `data-reveal="login-password"`, `action="/login?lang=vi"`, "Kết nối này không được mã hóa", `class="login-caps" hidden`} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("login page lacks %q", want)
+		}
+	}
+	for _, gone := range []string{"login-brand", "login-flow", "12,480", `href="/login?lang=en"`, "login-version", "login-help"} {
+		if strings.Contains(page, gone) {
+			t.Fatalf("login page still has %q", gone)
 		}
 	}
 	if resp, js := e.do(c, "GET", "/static/login.js", "", nil); resp.StatusCode != 200 || !strings.Contains(js, "data-reveal") {
