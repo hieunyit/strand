@@ -359,6 +359,7 @@ Bật `bootstrap.auto_seed` (tự nạp bảng không khóa và nhóm FK cascade
 - **Schema các bảng:**
   - Cách A và C: để `bootstrap.create_schema: auto` (mặc định). Strand tạo bảng từ `SHOW CREATE TABLE` của nguồn lúc khởi động. Nếu muốn tự kiểm DDL, chạy `strand schema init -c p.yaml --dry-run`.
   - Cách B: bản dump đã chứa DDL.
+  - Tự tạo bảng đích (ví dụ đổi `latin1` của 5.7 sang `utf8mb4`): cột thuộc khóa UNIQUE phải giữ collation của nguồn, hoặc dùng collation nhị phân (`utf8mb4_0900_bin`; `utf8mb4_bin` cũng được khi collation nguồn là loại PAD SPACE như `latin1_swedish_ci`). Collation không phân biệt dấu hoặc hoa thường kiểu khác nguồn (`utf8mb4_0900_ai_ci`) có thể coi hai giá trị khác nhau ở nguồn là trùng, nên `sync` từ chối khi khởi động (exit 3, thông báo nêu cột và cách sửa).
 - **Khác biệt 5.x → 8.x Strand tự xử lý:**
   - Độ rộng hiển thị số nguyên (`int(11)` của nguồn với `int` của 8.0.19+) không bị coi là lệch schema.
   - Ngày `0000-00-00`: session ghi của Strand nới `sql_mode` để giá trị này đi qua được.

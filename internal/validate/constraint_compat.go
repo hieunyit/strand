@@ -293,6 +293,9 @@ func constraintImplies(srcTC *TableConstraints, srcC UniqueConstraint, dstTC *Ta
 
 		if srcDesc.Collation != "" && dstDesc.Collation != "" {
 			if !strings.EqualFold(srcDesc.Collation, dstDesc.Collation) {
+				if dstTC.Engine == model.EngineMySQL && mysqlCollationKeepsDistinct(srcTC.Engine, srcDesc.Collation, dstDesc.Collation) {
+					continue
+				}
 				if isCollationLooser(srcDesc.Collation, dstDesc.Collation) {
 					return false, fmt.Sprintf("target column %q collation %q is looser than source collation %q",
 						mappedCol, dstDesc.Collation, srcDesc.Collation), false
@@ -311,9 +314,20 @@ func formatConstraintIncompatibilityError(srcTC, dstTC *TableConstraints, dstC U
 	var effectMsg string
 	var remediationMsg string
 
+	collation := false
+	for _, r := range reasons {
+		if strings.Contains(r, "collation") {
+			collation = true
+		}
+	}
 	if dstEngine == model.EngineMySQL {
 		effectMsg = "MySQL ON DUPLICATE KEY UPDATE will match this constraint and silently overwrite distinct source rows (silent row merge / data corruption)"
 		remediationMsg = fmt.Sprintf("drop unique constraint %q on target table %s or align target unique constraints with source row identity", dstC.Name, dstTC.Table)
+		if collation {
+			remediationMsg = fmt.Sprintf("give the target column(s) of %q the source collation, or a binary collation that keeps every distinct source value distinct "+
+				"(utf8mb4_0900_bin; or utf8mb4_bin when the source collation pads trailing spaces), or let Strand create table %s (bootstrap.create_schema: auto); "+
+				"dropping the constraint also works but removes it for the application after cutover", dstC.Name, dstTC.Table)
+		}
 	} else {
 		effectMsg = "PostgreSQL ON CONFLICT does not arbitrate on this constraint and will abort replication with duplicate key violation error"
 		remediationMsg = fmt.Sprintf("drop unique constraint %q on target table %s or create an equivalent unique constraint on source table %s", dstC.Name, dstTC.Table, srcTC.Table)
@@ -335,6 +349,28 @@ func formatConstraintIncompatibilityError(srcTC, dstTC *TableConstraints, dstC U
 		dstTC.Table, dstC.Name, strings.Join(dstC.Columns, ", "), srcTC.Table, detail, effectMsg, remediationMsg)
 
 	return exitcode.New(code, exitcode.Rejected, msg, nil)
+}
+
+// mysqlCollationKeepsDistinct: a MySQL target column collation that never treats two values as equal when
+// the source treats them as distinct, whatever the source collation. Binary collations compare the bytes of
+// the (losslessly converted) value, so distinct source values stay distinct, with one exception: the legacy
+// *_bin collations are PAD SPACE ('a' = 'a '), which only matches a source that is PAD SPACE too.
+// binary and the 0900 / nopad binary collations are NO PAD.
+func mysqlCollationKeepsDistinct(srcEngine model.Engine, srcColl, dstColl string) bool {
+	dst := strings.ToLower(strings.TrimSpace(dstColl))
+	if dst != "binary" && !strings.HasSuffix(dst, "_bin") {
+		return false
+	}
+	if dst == "binary" || strings.Contains(dst, "0900") || strings.Contains(dst, "nopad") {
+		return true
+	}
+	return srcEngine == model.EngineMySQL && !mysqlCollationNoPad(srcColl)
+}
+
+// mysqlCollationNoPad: MySQL/MariaDB collation that compares trailing spaces (NO PAD).
+func mysqlCollationNoPad(coll string) bool {
+	c := strings.ToLower(strings.TrimSpace(coll))
+	return c == "binary" || strings.Contains(c, "0900") || strings.Contains(c, "nopad")
 }
 
 func isCollationLooser(srcColl, dstColl string) bool {

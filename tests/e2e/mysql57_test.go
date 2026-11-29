@@ -440,7 +440,10 @@ func TestM57_E2E_CDCAndSnapshotToMySQL8(t *testing.T) {
 	seed := seedFromEnv(t)
 	src := startM57Source(t, "src", 1, nil)
 	dst := startMySQL(t, m57TargetImage(), "dst", 2, nil)
-	createSchema(t, src, dst) // app: có sẵn ở cả hai phía; m57: để Strand tự tạo ở đích (create_schema auto)
+	// app: có sẵn ở cả hai phía; m57: để Strand tự tạo ở đích (create_schema auto). Đích giữ collation của nguồn
+	// 5.7 (latin1_swedish_ci): unique key uk_code khác collation thì sync từ chối (có thể gộp hàng).
+	createSchema(t, src)
+	createM57TargetSchema(t, dst, "latin1 COLLATE latin1_swedish_ci")
 	src.exec(t, m57SchemaSQL...)
 
 	wl := newWorkload(src.DB, seed)
@@ -485,6 +488,13 @@ func TestM57_E2E_CDCAndSnapshotToMySQL8(t *testing.T) {
 	t.Logf("verify --mode full: %s", strings.TrimSpace(lastLine(out)))
 }
 
+// createM57TargetSchema dựng schema test ở đích MySQL 8 với charset/collation mặc định của database app.
+func createM57TargetSchema(t *testing.T, dst *mysqlNode, charset string) {
+	t.Helper()
+	dst.exec(t, "CREATE DATABASE IF NOT EXISTS app CHARACTER SET "+charset)
+	createSchema(t, dst)
+}
+
 // DDL trên nguồn 5.7 trong lúc stream: hợp đồng (internal/pipeline/ddl.go, 02 §12) là dừng
 // schema_change_pending (exit 10) khi schema đích chưa khớp; sau khi DBA áp DDL ở đích và chạy lại
 // thì đi tiếp đúng từ DDL đó, không mất row. Giai đoạn DROP COLUMN có row cũ + row mới nằm
@@ -493,7 +503,10 @@ func TestM57_E2E_AlterTableWhileStreaming(t *testing.T) {
 	seed := seedFromEnv(t)
 	src := startM57Source(t, "src", 1, nil)
 	dst := startMySQL(t, m57TargetImage(), "dst", 2, nil)
-	createSchema(t, src, dst)
+	// Đích utf8mb4 với collation nhị phân: không gộp hai giá trị khác nhau của nguồn latin1_swedish_ci nên
+	// unique key uk_code được chấp nhận (utf8mb4_0900_ai_ci thì bị từ chối).
+	createSchema(t, src)
+	createM57TargetSchema(t, dst, "utf8mb4 COLLATE utf8mb4_0900_bin")
 	const altDDL = "CREATE TABLE app.alt (id BIGINT PRIMARY KEY, v VARCHAR(20) NOT NULL, u BIGINT UNSIGNED NOT NULL)"
 	src.exec(t, altDDL)
 	dst.exec(t, altDDL)
