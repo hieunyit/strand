@@ -891,6 +891,49 @@ func (s *PebbleSpool) Truncate(ctx context.Context, applied checkpoint.AppliedSe
 	return nil
 }
 
+// DeleteBucketObjects deletes every bucket object this spool references (segments and single-transaction
+// objects), for a spool about to be removed as a whole: removing only the local directory left them in the
+// bucket for good. Only referenced keys are deleted; the bucket prefix may be shared.
+func (s *PebbleSpool) DeleteBucketObjects(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return fmt.Errorf("spool is closed")
+	}
+	if s.bucket == nil {
+		return nil
+	}
+	if err := s.flushSegmentLocked(ctx); err != nil {
+		return err
+	}
+	iter, err := s.db.NewIter(&pebble.IterOptions{LowerBound: []byte("txn/"), UpperBound: []byte("txn/\xff")})
+	if err != nil {
+		return err
+	}
+	keys := map[string]bool{}
+	for iter.First(); iter.Valid(); iter.Next() {
+		val := iter.Value()
+		switch {
+		case bytes.HasPrefix(val, bucketSegRefPrefix):
+			if k, _, err := parseBucketSegRef(val); err == nil {
+				keys[k] = true
+			}
+		case bytes.HasPrefix(val, bucketRefPrefix):
+			keys[string(val[len(bucketRefPrefix):])] = true
+		}
+	}
+	if err := iter.Close(); err != nil {
+		return err
+	}
+	var errs []error
+	for k := range keys {
+		if err := s.bucket.Delete(ctx, k); err != nil {
+			errs = append(errs, fmt.Errorf("delete %s: %w", k, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Usage trả dung lượng từng tầng, đối chiếu các sidecar còn giữ với filesystem.
 func (s *PebbleSpool) Usage() SpoolUsage {
 	s.mu.Lock()

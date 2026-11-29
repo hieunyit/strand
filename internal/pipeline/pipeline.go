@@ -1993,12 +1993,24 @@ func (p *Pipeline) drainPrefetch(ctx context.Context, out chan<- *model.Txn) err
 		if !p.waitPrefetchApplied(ctx, base+uint64(n), p.sched.Lwd, 100*time.Millisecond) {
 			return
 		}
-		_ = p.prefetch.Close()
-		if err := os.RemoveAll(p.prefetchDir); err == nil {
+		if err := discardPrefetch(ctx, p.prefetch, p.prefetchDir); err != nil {
+			p.log.Warn("prefetch spool applied but not fully removed", "error", err)
+		} else {
 			p.log.Info("prefetch spool applied and removed")
 		}
 	}()
 	return nil
+}
+
+// discardPrefetch removes an applied prefetch spool: its objects in the overflow bucket, then the local
+// directory. Removing only the directory left the bucket objects behind for good.
+func discardPrefetch(ctx context.Context, sp *spool.PebbleSpool, dir string) error {
+	berr := sp.DeleteBucketObjects(ctx)
+	if berr != nil {
+		berr = fmt.Errorf("delete the prefetch objects in the overflow bucket: %w", berr)
+	}
+	_ = sp.Close()
+	return errors.Join(berr, os.RemoveAll(dir))
 }
 
 // waitPrefetchApplied chờ đến khi xóa được spool prefetch (review R03): trước hết mọi Txn prefetch
