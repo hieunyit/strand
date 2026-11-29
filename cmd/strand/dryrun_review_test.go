@@ -41,6 +41,7 @@ func TestDryRunSendsNothingToAdminSocket(t *testing.T) {
 		{"resume", newResumeCmd(), nil},
 		{"throttle set", newThrottleCmd(), []string{"set", "--source-iops", "100"}},
 		{"checkpoint rewind", newCheckpointCmd(), []string{"rewind", "--to", "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5"}},
+		{"mongodb repair", newMongoDBCmd(), []string{"repair", "--collection", "app.c"}},
 	} {
 		name, cmd := tc.name, tc.cmd
 		cmd.SetArgs(append(tc.args, "--socket", sock))

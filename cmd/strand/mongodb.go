@@ -104,6 +104,9 @@ environment variables to avoid exposing credentials in shell history or process 
 			if collection == "" {
 				return errors.New("--collection is required")
 			}
+			if dryRunNotice("would re-copy %s from the source in the running pipeline", collection) {
+				return nil
+			}
 			sock, serr := resolveAdminSocket()
 			if serr != nil {
 				return serr
