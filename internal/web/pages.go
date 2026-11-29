@@ -70,6 +70,18 @@ func templateFuncsForLang(lang string) template.FuncMap {
 		"tblChangesTitle":      tblChangesTitle,
 		"num":                  fmtNum,
 		"int64":                func(v int64) string { return fmtInt(v) },
+		// tokenState: revoked | expired | active | noexpiry (active, created before token expiries).
+		"tokenState": func(t store.UserToken) string {
+			switch {
+			case t.RevokedAt != nil:
+				return "revoked"
+			case t.Expired(time.Now()):
+				return "expired"
+			case t.ExpiresAt == nil:
+				return "noexpiry"
+			}
+			return "active"
+		},
 		"clock": func(t time.Time) string {
 			return formatWebTime(t, "15:04:05 MST")
 		},

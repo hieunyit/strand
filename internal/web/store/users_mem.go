@@ -256,7 +256,9 @@ func (m *Mem) CreateUserToken(ctx context.Context, tok UserToken) (UserToken, er
 	}
 	m.tokenSeq++
 	tok.ID = m.tokenSeq
-	tok.CreatedAt = time.Now()
+	if tok.CreatedAt.IsZero() {
+		tok.CreatedAt = time.Now()
+	}
 	m.tokens[tok.ID] = tok
 	return tok, nil
 }
@@ -270,7 +272,7 @@ func (m *Mem) ListUserTokens(ctx context.Context, userID int64) ([]UserToken, er
 	var out []UserToken
 	for _, tok := range m.tokens {
 		if tok.UserID == userID {
-			out = append(out, tok)
+			out = append(out, m.withUsername(tok))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -294,7 +296,54 @@ func (m *Mem) RevokeUserToken(ctx context.Context, id int64, userID int64) error
 	return nil
 }
 
-func (m *Mem) AuthenticateToken(ctx context.Context, tokenHash string) (User, UserToken, bool, error) {
+func (m *Mem) withUsername(t UserToken) UserToken {
+	if u, ok := m.users[t.UserID]; ok {
+		t.Username = u.Username
+	}
+	return t
+}
+
+func (m *Mem) GetUserToken(ctx context.Context, id int64) (UserToken, bool, error) {
+	if err := m.enter(); err != nil {
+		return UserToken{}, false, err
+	}
+	defer m.mu.Unlock()
+	t, ok := m.tokens[id]
+	if !ok {
+		return UserToken{}, false, nil
+	}
+	return m.withUsername(t), true, nil
+}
+
+func (m *Mem) ListAllTokens(ctx context.Context) ([]UserToken, error) {
+	if err := m.enter(); err != nil {
+		return nil, err
+	}
+	defer m.mu.Unlock()
+	out := make([]UserToken, 0, len(m.tokens))
+	for _, t := range m.tokens {
+		out = append(out, m.withUsername(t))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out, nil
+}
+
+func (m *Mem) RevokeUserTokens(ctx context.Context, userID int64) error {
+	if err := m.enter(); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	now := time.Now()
+	for id, t := range m.tokens {
+		if t.UserID == userID && t.RevokedAt == nil {
+			t.RevokedAt = &now
+			m.tokens[id] = t
+		}
+	}
+	return nil
+}
+
+func (m *Mem) AuthenticateToken(ctx context.Context, tokenHash, ip string) (User, UserToken, bool, error) {
 	if err := m.enter(); err != nil {
 		return User{}, UserToken{}, false, err
 	}
@@ -308,6 +357,7 @@ func (m *Mem) AuthenticateToken(ctx context.Context, tokenHash string) (User, Us
 			}
 			now := time.Now()
 			tok.LastUsedAt = &now
+			tok.LastUsedIP = ip
 			m.tokens[tok.ID] = tok
 			return u, tok, true, nil
 		}

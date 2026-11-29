@@ -122,9 +122,9 @@ func newWebPasswdCmd() *cobra.Command {
 }
 
 func newWebTokenCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "token",
-		Short: "Sinh token API tĩnh cho script (in ra một lần, lưu sha256 trong kho metadata)",
+		Short: "API token: create, list, revoke (per user). Without a subcommand: legacy global token (deprecated)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cfgPath == "" && os.Getenv(web.EnvDatabaseDSN) == "" {
 				return exitcode.New("missing_config_path", exitcode.InvalidSyntax, "missing web config path (use --config web.yaml, or set "+web.EnvDatabaseDSN+")", nil)
@@ -140,9 +140,12 @@ func newWebTokenCmd() *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\n", tok)
 			fmt.Fprintln(cmd.ErrOrStderr(), "token printed once; only its sha256 is stored in the metadata database. Use: Authorization: Bearer <token>")
+			fmt.Fprintln(cmd.ErrOrStderr(), "deprecated: the global token has no user, role cap or expiry; use `strand web token create --user <name>` instead")
 			return nil
 		},
 	}
+	cmd.AddCommand(newWebTokenCreateCmd(), newWebTokenListCmd(), newWebTokenRevokeCmd())
+	return cmd
 }
 
 // readNewPassword: terminal thì hỏi hai lần (không echo); stdin không phải terminal (script) thì đọc một dòng.

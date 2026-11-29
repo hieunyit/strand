@@ -62,12 +62,40 @@
 
 <section class="card">
   <div class="cardhead"><h2>My API tokens</h2></div>
-  <p class="card-desc">API tokens are scoped to your <b>{{.User.Role}}</b> role. Use header <code>Authorization: Bearer &lt;token&gt;</code>.</p>
-  <form method="post" action="/account/tokens/create" class="toolbar">
+  <p class="card-desc">A token acts with at most your <b>{{.User.Role}}</b> role (or the lower role you pick) and expires. Send it as <code>Authorization: Bearer &lt;token&gt;</code>; the API is documented at <a href="/api/docs">/api/docs</a>.</p>
+  <form method="post" action="/account/tokens/create" class="settings">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
-    <label for="token-name">Token name</label>
-    <input id="token-name" type="text" name="name" placeholder="e.g. CI pipeline" required>
-    <button class="btn primary" type="submit">Generate new token</button>
+    <div class="form-grid">
+      <div class="field">
+        <label class="field-label" for="token-name">Token name</label>
+        <input id="token-name" type="text" name="name" placeholder="e.g. CI pipeline" maxlength="100" required>
+      </div>
+      <div class="field">
+        <label class="field-label" for="token-role">Role</label>
+        <select id="token-role" name="role" aria-describedby="token-role-hint">
+          <option value="">Same as my role ({{.User.Role}})</option>
+          <option value="viewer">viewer (read only)</option>
+          <option value="operator">operator</option>
+          <option value="admin">admin</option>
+        </select>
+        <small class="field-hint" id="token-role-hint">Cannot exceed your own role.</small>
+      </div>
+      <div class="field">
+        <label class="field-label" for="token-expiry">Expires after</label>
+        <select id="token-expiry" name="expires_in_days">
+          <option value="7">7 days</option>
+          <option value="30">30 days</option>
+          <option value="90" selected>90 days</option>
+          <option value="180">180 days</option>
+          <option value="365">365 days</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="field-label" for="token-desc">Description (optional)</label>
+        <input id="token-desc" type="text" name="description" maxlength="500" placeholder="What uses this token">
+      </div>
+    </div>
+    <div class="form-actions"><button class="btn primary" type="submit">Generate new token</button></div>
   </form>
   <div class="tablewrap">
     <table class="data-table grid">
@@ -76,7 +104,9 @@
         <tr>
           <th scope="col">Prefix</th>
           <th scope="col">Name</th>
+          <th scope="col">Role</th>
           <th scope="col">Created</th>
+          <th scope="col">Expires</th>
           <th scope="col">Last used</th>
           <th scope="col">Status</th>
           <th scope="col" class="r">Action</th>
@@ -84,24 +114,27 @@
       </thead>
       <tbody>
         {{range .Tokens}}
+        {{$st := tokenState .}}
         <tr>
           <td><code class="mono">{{.TokenPrefix}}...</code></td>
-          <td>{{.Name}}</td>
+          <td>{{.Name}}{{if .Description}}<br><small class="muted">{{.Description}}</small>{{end}}</td>
+          <td>{{if .Role}}{{.Role}}{{else}}<span class="muted">my role</span>{{end}}</td>
           <td><time datetime="{{.CreatedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{clock .CreatedAt}}</time></td>
-          <td>{{if .LastUsedAt}}<time datetime="{{.LastUsedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{clock .LastUsedAt}}</time>{{else}}<span class="muted">Never</span>{{end}}</td>
-          <td>{{if .RevokedAt}}<span class="badge st-failed">Revoked</span>{{else}}<span class="badge st-synced">Active</span>{{end}}</td>
+          <td>{{if .ExpiresAt}}<time datetime="{{.ExpiresAt.Format "2006-01-02T15:04:05Z07:00"}}">{{clock .ExpiresAt}}</time>{{else}}<span class="muted">never</span>{{end}}</td>
+          <td>{{if .LastUsedAt}}<time datetime="{{.LastUsedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{clock .LastUsedAt}}</time>{{if .LastUsedIP}} <small class="muted">from {{.LastUsedIP}}</small>{{end}}{{else}}<span class="muted">Never</span>{{end}}</td>
+          <td>{{if eq $st "revoked"}}<span class="badge st-failed">Revoked</span>{{else if eq $st "expired"}}<span class="badge st-failed">Expired</span>{{else if eq $st "noexpiry"}}<span class="badge st-warn" title="Created before tokens had an expiry: rotate it">Active, no expiry</span>{{else}}<span class="badge st-synced">Active</span>{{end}}</td>
           <td class="r nowrap">
             {{if not .RevokedAt}}
             <form method="post" action="/account/tokens/revoke" class="inline">
               <input type="hidden" name="csrf" value="{{$.CSRF}}">
               <input type="hidden" name="token_id" value="{{.ID}}">
-              <button class="btn danger small" type="submit">Revoke</button>
+              <button class="btn danger small" type="submit" aria-label="Revoke token {{.Name}}">Revoke</button>
             </form>
             {{end}}
           </td>
         </tr>
         {{else}}
-        <tr class="empty"><td colspan="6"><div class="empty-state"><b>No API tokens yet</b><span>No API tokens created yet.</span></div></td></tr>
+        <tr class="empty"><td colspan="8"><div class="empty-state"><b>No API tokens yet</b><span>No API tokens created yet.</span></div></td></tr>
         {{end}}
       </tbody>
     </table>

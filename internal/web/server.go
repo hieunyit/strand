@@ -386,6 +386,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
+	s.registerV2(mux)
 	sub, _ := fs.Sub(staticFS, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(sub)))
 
@@ -616,19 +617,25 @@ func (s *Server) auth(api bool, next authedHandler) http.Handler {
 		if tok := bearer(r); tok != "" {
 			// First, check scoped user API tokens
 			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-			u, _, ok, err := s.db.st.AuthenticateToken(ctx, hashKey(tok))
+			u, ut, ok, err := s.db.st.AuthenticateToken(ctx, hashKey(tok), s.clientIP(r))
 			cancel()
 			if err == nil && ok {
 				if u.Disabled {
 					s.deny(w, r, api)
 					return
 				}
+				if ut.Expired(s.now()) {
+					s.auditDenied(r, u.Username, "token_expired")
+					s.denyCode(w, r, api, "token_expired", fmt.Sprintf("API token %q expired at %s; create a new one", ut.Name, ut.ExpiresAt.UTC().Format(time.RFC3339)))
+					return
+				}
 				sess := &Session{
 					UserID:   u.ID,
 					Username: u.Username,
-					Role:     u.Role,
+					Role:     ut.EffectiveRole(u.Role),
 					CSRF:     "",
 					IP:       s.clientIP(r),
+					TokenID:  ut.ID,
 				}
 				required := RequiredPermissionForRequest(r)
 				if !RoleAllows(sess.Role, required) {
@@ -688,6 +695,10 @@ func (s *Server) auth(api bool, next authedHandler) http.Handler {
 			}
 			if got == "" || !constEq(got, sess.CSRF) {
 				s.auditDenied(r, sess.Username, "csrf_rejected")
+				if isV2Request(r) {
+					v2Err(w, http.StatusForbidden, "csrf_rejected", "missing or invalid CSRF token (send X-CSRF-Token with a session cookie, or use a Bearer token)")
+					return
+				}
 				writeErr(w, http.StatusForbidden, "missing or invalid CSRF token")
 				return
 			}
@@ -707,6 +718,10 @@ func (s *Server) auth(api bool, next authedHandler) http.Handler {
 }
 
 func (s *Server) denyForbidden(w http.ResponseWriter, r *http.Request, api bool, perm Permission) {
+	if isV2Request(r) {
+		v2ErrDetails(w, http.StatusForbidden, "forbidden", "this request requires the "+string(perm)+" role", map[string]any{"required_role": string(perm)})
+		return
+	}
 	if api {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusForbidden)
@@ -724,7 +739,26 @@ func bearer(r *http.Request) string {
 	return ""
 }
 
+// denyCode: 401 with a specific code (v2) or the v1 message.
+func (s *Server) denyCode(w http.ResponseWriter, r *http.Request, api bool, code, msg string) {
+	w.Header().Set("WWW-Authenticate", `Bearer realm="strand"`)
+	if isV2Request(r) {
+		v2Err(w, http.StatusUnauthorized, code, msg)
+		return
+	}
+	if api {
+		writeErr(w, http.StatusUnauthorized, msg)
+		return
+	}
+	s.deny(w, r, api)
+}
+
 func (s *Server) deny(w http.ResponseWriter, r *http.Request, api bool) {
+	if isV2Request(r) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="strand"`)
+		v2Err(w, http.StatusUnauthorized, "unauthenticated", "authentication required: a session cookie or Authorization: Bearer <API token> (invalid, revoked or unknown tokens are refused)")
+		return
+	}
 	if api {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="strand"`)
 		writeErr(w, http.StatusUnauthorized, "authentication required")

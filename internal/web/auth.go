@@ -66,6 +66,8 @@ type Session struct {
 	UserID   int64
 	Username string
 	Role     store.Role
+	// TokenID: the API token that authenticated the request (0: session cookie or legacy global token).
+	TokenID int64
 }
 
 // SessionStore giữ session trong PostgreSQL (khóa là sha256 của token trong cookie).

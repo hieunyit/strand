@@ -133,6 +133,7 @@ func (s *Server) handleUserDisableForm(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 	_ = s.db.st.PurgeUserSessions(ctx, u.ID)
+	_ = s.db.st.RevokeUserTokens(ctx, u.ID) // a disabled user's API tokens stop working for good
 	_ = s.audit.Log(AuditEntry{IP: s.clientIP(r), User: sess.Username, Action: "user.disable", Result: "ok", Detail: map[string]any{"target_user": username}})
 	s.renderUsersMsg(w, sess, fmt.Sprintf("User %q has been disabled and all their sessions were terminated.", username), "")
 }
@@ -444,6 +445,7 @@ func (s *Server) apiUserDisable(w http.ResponseWriter, r *http.Request, sess *Se
 		return
 	}
 	_ = s.db.st.PurgeUserSessions(ctx, u.ID)
+	_ = s.db.st.RevokeUserTokens(ctx, u.ID) // a disabled user's API tokens stop working for good
 	_ = s.audit.Log(AuditEntry{IP: s.clientIP(r), User: sess.Username, Action: "user.disable", Result: "ok", Detail: map[string]any{"target_user": username}})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

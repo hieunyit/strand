@@ -75,15 +75,49 @@ type BackupRunFilter struct {
 
 // UserToken is a scoped API bearer token belonging to a user.
 type UserToken struct {
-	ID          int64      `json:"id"`
-	UserID      int64      `json:"user_id"`
-	Name        string     `json:"name"`
+	ID          int64  `json:"id"`
+	UserID      int64  `json:"user_id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// Role caps the token: it acts with the lower of the user's role and Role ("" = the user's role).
+	Role        Role       `json:"role,omitempty"`
 	TokenHash   string     `json:"-"`
 	TokenPrefix string     `json:"token_prefix"`
 	CreatedAt   time.Time  `json:"created_at"`
+	CreatedBy   string     `json:"created_by,omitempty"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"` // nil: no expiry (tokens created before expiries)
 	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
+	LastUsedIP  string     `json:"last_used_ip,omitempty"`
 	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
+	// Username is filled by ListAllTokens (admin view).
+	Username string `json:"username,omitempty"`
 }
+
+// Expired reports whether the token has an expiry that is not after now.
+func (t UserToken) Expired(now time.Time) bool { return t.ExpiresAt != nil && !t.ExpiresAt.After(now) }
+
+// EffectiveRole is the role a token acts with: the lower of the user's role and the token's cap.
+func (t UserToken) EffectiveRole(user Role) Role {
+	if t.Role == "" || roleRank(t.Role) >= roleRank(user) {
+		return user
+	}
+	return t.Role
+}
+
+func roleRank(r Role) int {
+	switch r {
+	case RoleAdmin:
+		return 3
+	case RoleOperator:
+		return 2
+	case RoleViewer:
+		return 1
+	}
+	return 0
+}
+
+// RoleAtMost reports whether r is the same as or lower than max.
+func RoleAtMost(r, max Role) bool { return roleRank(r) <= roleRank(max) }
 
 // Pipeline is a registry row of a pipeline created from the web.
 type Pipeline struct {
@@ -193,10 +227,19 @@ type Store interface {
 	ListUserSessions(ctx context.Context, userID int64) ([]Session, error)
 
 	// User tokens
+	// CreateUserToken stores a token; a zero CreatedAt means now (the store clock).
 	CreateUserToken(ctx context.Context, tok UserToken) (UserToken, error)
 	ListUserTokens(ctx context.Context, userID int64) ([]UserToken, error)
 	RevokeUserToken(ctx context.Context, id int64, userID int64) error
-	AuthenticateToken(ctx context.Context, tokenHash string) (User, UserToken, bool, error)
+	// AuthenticateToken finds the active (not revoked, user enabled) token with this hash. Expiry is checked by
+	// the caller so that an expired token can be reported as such. ip is recorded as the last use.
+	AuthenticateToken(ctx context.Context, tokenHash, ip string) (User, UserToken, bool, error)
+	// GetUserToken returns one token (any state).
+	GetUserToken(ctx context.Context, id int64) (UserToken, bool, error)
+	// ListAllTokens lists the tokens of every user (admin view), newest first, with Username filled.
+	ListAllTokens(ctx context.Context) ([]UserToken, error)
+	// RevokeUserTokens revokes every active token of a user (user disabled or deleted).
+	RevokeUserTokens(ctx context.Context, userID int64) error
 
 	PutSession(ctx context.Context, s Session) error
 	GetSession(ctx context.Context, idHash string) (Session, bool, error)

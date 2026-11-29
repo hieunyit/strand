@@ -51,6 +51,11 @@ func TestLastEnabledAdminCannotBeRemoved(t *testing.T) {
 	if code := call(opsTok, "POST", "/api/v1/users/admin/enable", ""); code != 200 {
 		t.Fatalf("enable admin: %d", code)
 	}
+	// Disabling admin revoked its tokens: the old one stays refused, a new one works.
+	if code := call(adminTok, "GET", "/api/v2/me", ""); code != 401 {
+		t.Fatalf("token of a disabled-then-enabled user: %d, want 401", code)
+	}
+	adminTok = token(mustUser(t, e, "admin"))
 	if code := call(adminTok, "POST", "/api/v1/users/ops/role", `{"role":"viewer"}`); code != 200 {
 		t.Fatalf("demote ops while admin is enabled: %d, want 200", code)
 	}

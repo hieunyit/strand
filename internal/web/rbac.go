@@ -177,6 +177,16 @@ func isWrite(method string) bool {
 // RequiredPermissionForRequest returns the minimum permission for a request. Fail closed: any write route not
 // listed in writeRules (and not a pipeline action listed in ActionPermissions) requires admin.
 func RequiredPermissionForRequest(r *http.Request) Permission {
+	// /api/v2: the permission is declared on the route itself (apiv2.go); an unknown v2 route is admin.
+	if isV2Request(r) {
+		if perm, ok := v2Permission(r); ok {
+			return perm
+		}
+		if isWrite(r.Method) {
+			return PermAdmin
+		}
+		return PermRead
+	}
 	path, method := r.URL.Path, r.Method
 	if method == http.MethodHead {
 		method = http.MethodGet

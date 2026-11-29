@@ -295,6 +295,10 @@ func (s *Server) standbyGuard(w http.ResponseWriter, r *http.Request) bool {
 	}
 	w.Header().Set("Retry-After", strconv.Itoa(int(s.lease.ttl.Seconds())))
 	w.Header().Set("X-Strand-Role", RoleStandby)
+	if isV2Request(r) {
+		v2Err(w, http.StatusServiceUnavailable, "standby", s.standbyMessage())
+		return true
+	}
 	writeErr(w, http.StatusServiceUnavailable, s.standbyMessage())
 	return true
 }

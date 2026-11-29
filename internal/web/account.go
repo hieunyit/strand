@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -143,31 +144,31 @@ func (s *Server) handleAccountTokenCreateForm(w http.ResponseWriter, r *http.Req
 	if name == "" {
 		name = "Personal API token"
 	}
-
-	tok := NewAPIToken()
-	tokHash := HashAPIToken(tok)
-	prefix := tok[:min(len(tok), 12)]
+	days, _ := strconv.Atoi(strings.TrimSpace(r.PostForm.Get("expires_in_days")))
+	req := TokenRequest{Name: name, Description: r.PostForm.Get("description"), Role: store.Role(strings.TrimSpace(r.PostForm.Get("role"))), ExpiresInDays: days}
 
 	ctx, cancel := dbCtx()
 	defer cancel()
 
-	_, err := s.db.st.CreateUserToken(ctx, store.UserToken{
-		UserID:      sess.UserID,
-		Name:        name,
-		TokenHash:   tokHash,
-		TokenPrefix: prefix,
-	})
+	owner, ok, err := s.db.st.GetUser(ctx, sess.Username)
+	if err != nil || !ok {
+		s.renderAccountMsg(w, r, sess, "", "Failed to create token: user not found")
+		return
+	}
+	owner.Role = sess.Role
+	created, tok, err := IssueToken(ctx, s.db.st, owner, sess.Username, req, s.now())
 	if err != nil {
 		s.renderAccountMsg(w, r, sess, "", "Failed to create token: "+err.Error())
 		return
 	}
+	prefix := created.TokenPrefix
 
 	_ = s.audit.Log(AuditEntry{
 		IP:     s.clientIP(r),
 		User:   sess.Username,
 		Action: "account.token_create",
 		Result: "ok",
-		Detail: map[string]any{"token_name": name, "prefix": prefix},
+		Detail: map[string]any{"token_name": name, "prefix": prefix, "role": string(created.Role), "expires_at": created.ExpiresAt},
 	})
 
 	u, _, _ := s.db.st.GetUserByID(ctx, sess.UserID)
@@ -352,41 +353,36 @@ func (s *Server) apiAccountTokensList(w http.ResponseWriter, r *http.Request, se
 }
 
 func (s *Server) apiAccountTokenCreate(w http.ResponseWriter, r *http.Request, sess *Session) {
-	var body struct {
-		Name string `json:"name"`
-	}
+	var body TokenRequest
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	name := strings.TrimSpace(body.Name)
-	if name == "" {
-		name = "Personal API token"
+	if strings.TrimSpace(body.Name) == "" {
+		body.Name = "Personal API token"
 	}
-
-	tok := NewAPIToken()
-	tokHash := HashAPIToken(tok)
-	prefix := tok[:min(len(tok), 12)]
-
 	ctx, cancel := dbCtx()
 	defer cancel()
-
-	created, err := s.db.st.CreateUserToken(ctx, store.UserToken{
-		UserID:      sess.UserID,
-		Name:        name,
-		TokenHash:   tokHash,
-		TokenPrefix: prefix,
-	})
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	owner, ok, err := s.db.st.GetUser(ctx, sess.Username)
+	if err != nil || !ok {
+		writeErr(w, http.StatusUnauthorized, "user not found")
 		return
 	}
-
+	owner.Role = sess.Role
+	created, tok, err := IssueToken(ctx, s.db.st, owner, sess.Username, body, s.now())
+	if err != nil {
+		status := http.StatusInternalServerError
+		var ae *ActionError
+		if errors.As(err, &ae) {
+			status = ae.Status
+		}
+		writeErr(w, status, err.Error())
+		return
+	}
 	_ = s.audit.Log(AuditEntry{
 		IP:     s.clientIP(r),
 		User:   sess.Username,
 		Action: "account.token_create",
 		Result: "ok",
-		Detail: map[string]any{"token_name": name, "prefix": prefix},
+		Detail: map[string]any{"token_name": created.Name, "prefix": created.TokenPrefix, "role": string(created.Role), "expires_at": created.ExpiresAt},
 	})
-
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"token":        created,
 		"secret_token": tok,

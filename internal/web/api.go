@@ -60,32 +60,8 @@ func (s *Server) apiPipelineDelete(w http.ResponseWriter, r *http.Request, sess 
 	if p == nil {
 		return
 	}
-	a, ok := s.actions.Get(ActDelete)
-	if !ok {
-		writeErr(w, http.StatusNotFound, "delete action not supported")
-		return
-	}
-	ip, u := s.clientIP(r), ""
-	if sess != nil {
-		u = sess.Username
-	}
-	argv := []string{"confirm_name=" + p.Name}
 	// Audited like POST .../actions/delete: written before the delete, which does not run without it.
-	if err := s.audit.Log(AuditEntry{IP: ip, User: u, Action: ActDelete, Pipeline: p.Name, Args: argv, Result: "started"}); err != nil {
-		writeErr(w, http.StatusInternalServerError, "audit log unavailable; refusing to run")
-		return
-	}
-	res, err := a.Run(r.Context(), s, ActionRequest{
-		Pipeline: p,
-		Args:     map[string]string{"confirm_name": p.Name},
-		IP:       ip,
-	})
-	entry := AuditEntry{IP: ip, User: u, Action: ActDelete, Pipeline: p.Name, Args: argv, Result: "ok", ExitCode: res.ExitCode}
-	if err != nil {
-		entry.Result = "error"
-		entry.Detail = map[string]any{"error": err.Error()}
-	}
-	_ = s.audit.Log(entry)
+	res, err := s.runActionAudited(r, sess, p, ActDelete, map[string]string{"confirm_name": p.Name})
 	if err != nil {
 		status := http.StatusInternalServerError
 		var ae *ActionError

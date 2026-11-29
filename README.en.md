@@ -78,7 +78,8 @@ Most guides are in Vietnamese; the MongoDB, backup and Web UI guides are in Engl
 | [docs/MARIADB-MIGRATION.md](docs/MARIADB-MIGRATION.md) | MariaDB 10.3–11.4 to MySQL 8.x, step by step (Vietnamese) |
 | [docs/mongodb-cdc.md](docs/mongodb-cdc.md) | MongoDB → MongoDB pipelines |
 | [docs/CENTRAL-BACKUPS.md](docs/CENTRAL-BACKUPS.md) | Central backups, S3, PITR, test restores |
-| [docs/WEB-API.md](docs/WEB-API.md) | Web UI REST API |
+| [docs/API-V2.md](docs/API-V2.md) | REST API v2 (standard), API tokens, Swagger UI at `/api/docs` (Vietnamese) |
+| [docs/WEB-API.md](docs/WEB-API.md) | Legacy REST API v1 |
 | [docs/WEB-UI-GUIDE.md](docs/WEB-UI-GUIDE.md) | Web UI architecture and screens |
 
 Also: `strand --help`, `strand <command> --help`.

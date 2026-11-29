@@ -224,6 +224,7 @@ func newWebUserDisableCmd() *cobra.Command {
 				return exitcode.New("disable_failed", exitcode.Unclassified, err.Error(), err)
 			}
 			_ = st.PurgeUserSessions(cmd.Context(), u.ID)
+			_ = st.RevokeUserTokens(cmd.Context(), u.ID)
 			fmt.Fprintf(cmd.OutOrStdout(), "user %q disabled; all active sessions were terminated\n", username)
 			return nil
 		},

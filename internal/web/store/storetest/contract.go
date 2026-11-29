@@ -598,11 +598,16 @@ func runUsersAndRBAC(t *testing.T, s store.Store) {
 
 	// 7. User Tokens
 	tokenHash := "1111111111222222222233333333334444444444555555555566666666667777"
+	expires := time.Now().Add(90 * 24 * time.Hour).UTC().Truncate(time.Second)
 	tok, err := s.CreateUserToken(ctx, store.UserToken{
 		UserID:      bob.ID,
 		Name:        "cli-token",
+		Description: "nightly export",
+		Role:        store.RoleViewer,
 		TokenHash:   tokenHash,
 		TokenPrefix: "strand_1111",
+		CreatedBy:   "admin",
+		ExpiresAt:   &expires,
 	})
 	if err != nil {
 		t.Fatalf("CreateUserToken: %v", err)
@@ -616,16 +621,46 @@ func runUsersAndRBAC(t *testing.T, s store.Store) {
 		t.Fatalf("ListUserTokens: len=%d err=%v", len(toks), err)
 	}
 
-	authU, authTok, ok, err := s.AuthenticateToken(ctx, tokenHash)
+	authU, authTok, ok, err := s.AuthenticateToken(ctx, tokenHash, "192.0.2.7")
 	if err != nil || !ok || authU.ID != bob.ID || authTok.ID != tok.ID {
 		t.Fatalf("AuthenticateToken: ok=%v err=%v user=%+v tok=%+v", ok, err, authU, authTok)
+	}
+	if authTok.Role != store.RoleViewer || authTok.Description != "nightly export" || authTok.CreatedBy != "admin" ||
+		authTok.ExpiresAt == nil || !authTok.ExpiresAt.Equal(expires) {
+		t.Fatalf("AuthenticateToken lost token fields: %+v", authTok)
+	}
+	got, ok, err := s.GetUserToken(ctx, tok.ID)
+	if err != nil || !ok || got.LastUsedIP != "192.0.2.7" || got.LastUsedAt == nil || got.Username != "bob" {
+		t.Fatalf("GetUserToken after use: ok=%v err=%v tok=%+v", ok, err, got)
+	}
+	all, err := s.ListAllTokens(ctx)
+	if err != nil || len(all) == 0 || all[0].Username == "" {
+		t.Fatalf("ListAllTokens: %v %+v", err, all)
+	}
+	second, err := s.CreateUserToken(ctx, store.UserToken{UserID: bob.ID, Name: "second", TokenHash: strings.Repeat("ab", 32), TokenPrefix: "strand_abab"})
+	if err != nil {
+		t.Fatalf("CreateUserToken second: %v", err)
+	}
+	if err := s.RevokeUserTokens(ctx, bob.ID); err != nil {
+		t.Fatalf("RevokeUserTokens: %v", err)
+	}
+	if g, _, _ := s.GetUserToken(ctx, second.ID); g.RevokedAt == nil {
+		t.Fatalf("RevokeUserTokens left token %d active", second.ID)
+	}
+	if _, _, ok, _ := s.AuthenticateToken(ctx, tokenHash, ""); ok {
+		t.Fatal("token still authenticates after RevokeUserTokens")
+	}
+	// Recreate an active token for the revoke-one checks below.
+	tokenHash = strings.Repeat("cd", 32)
+	if tok, err = s.CreateUserToken(ctx, store.UserToken{UserID: bob.ID, Name: "third", TokenHash: tokenHash, TokenPrefix: "strand_cdcd"}); err != nil {
+		t.Fatalf("CreateUserToken third: %v", err)
 	}
 
 	// RevokeUserToken
 	if err := s.RevokeUserToken(ctx, tok.ID, bob.ID); err != nil {
 		t.Fatalf("RevokeUserToken: %v", err)
 	}
-	_, _, ok, err = s.AuthenticateToken(ctx, tokenHash)
+	_, _, ok, err = s.AuthenticateToken(ctx, tokenHash, "")
 	if ok || err != nil {
 		t.Fatalf("AuthenticateToken after revoke: ok=%v err=%v", ok, err)
 	}

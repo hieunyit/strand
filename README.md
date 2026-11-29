@@ -76,7 +76,8 @@ MongoDB dùng nhóm lệnh `strand mongodb`, xem [docs/mongodb-cdc.md](docs/mong
 | [docs/MARIADB-MIGRATION.md](docs/MARIADB-MIGRATION.md) | Chuyển MariaDB 10.3–11.4 lên MySQL 8.x, từng bước |
 | [docs/mongodb-cdc.md](docs/mongodb-cdc.md) | Pipeline MongoDB → MongoDB (tiếng Anh) |
 | [docs/CENTRAL-BACKUPS.md](docs/CENTRAL-BACKUPS.md) | Backup tập trung, S3, PITR, test restore (tiếng Anh) |
-| [docs/WEB-API.md](docs/WEB-API.md) | REST API của Web UI |
+| [docs/API-V2.md](docs/API-V2.md) | REST API v2 (chuẩn), API token, Swagger UI ở `/api/docs` |
+| [docs/WEB-API.md](docs/WEB-API.md) | REST API v1 (cũ) của Web UI |
 | [docs/WEB-UI-GUIDE.md](docs/WEB-UI-GUIDE.md) | Kiến trúc và màn hình Web UI (tiếng Anh) |
 
 Ngoài ra: `strand --help`, `strand <lệnh> --help`.

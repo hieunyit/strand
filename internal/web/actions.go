@@ -158,11 +158,6 @@ func (s *Server) apiAction(w http.ResponseWriter, r *http.Request, sess *Session
 		writeErr(w, http.StatusNotFound, "unknown pipeline")
 		return
 	}
-	a, ok := s.actions.Get(act)
-	if !ok {
-		writeErr(w, http.StatusNotFound, "unknown action")
-		return
-	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	args := map[string]string{}
 	if r.ContentLength != 0 {
@@ -171,9 +166,33 @@ func (s *Server) apiAction(w http.ResponseWriter, r *http.Request, sess *Session
 			return
 		}
 	}
-	if a.ConfirmName && args["confirm_name"] != name {
-		writeErr(w, http.StatusBadRequest, "confirm_name must repeat the pipeline name")
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(actionTimeout + 10*time.Second))
+	res, err := s.runActionAudited(r, sess, p, act, args)
+	if err != nil {
+		status := http.StatusBadGateway
+		var ae *ActionError
+		if errors.As(err, &ae) {
+			status = ae.Status
+		}
+		writeErr(w, status, err.Error())
 		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// runActionAudited runs a registered action on p as the console and the API do: confirm_name check, an audit
+// line "started" before (the action does not run when it cannot be written), the result line after, a
+// context detached from the client with the action deadline, and a fresh sample of the pipeline.
+func (s *Server) runActionAudited(r *http.Request, sess *Session, p *Pipeline, act string, args map[string]string) (ActionResult, error) {
+	a, ok := s.actions.Get(act)
+	if !ok {
+		return ActionResult{}, &ActionError{Status: http.StatusNotFound, Msg: "unknown action"}
+	}
+	if args == nil {
+		args = map[string]string{}
+	}
+	if a.ConfirmName && args["confirm_name"] != p.Name {
+		return ActionResult{}, BadRequest("confirm_name must repeat the pipeline name")
 	}
 	argv := make([]string, 0, len(args))
 	for _, k := range sortedKeys(args) {
@@ -194,17 +213,15 @@ func (s *Server) apiAction(w http.ResponseWriter, r *http.Request, sess *Session
 		u = sess.Username
 	}
 	// Ghi audit TRƯỚC khi chạy: nếu không ghi được thì không chạy thao tác.
-	if err := s.audit.Log(AuditEntry{IP: ip, User: u, Action: act, Pipeline: name, Args: argv, Result: "started"}); err != nil {
-		writeErr(w, http.StatusInternalServerError, "audit log unavailable; refusing to run")
-		return
+	if err := s.audit.Log(AuditEntry{IP: ip, User: u, Action: act, Pipeline: p.Name, Args: argv, Result: "started"}); err != nil {
+		return ActionResult{}, &ActionError{Status: http.StatusInternalServerError, Msg: "audit log unavailable; refusing to run"}
 	}
 	// Thao tác chạy tách khỏi ctx của request: client ngắt kết nối giữa chừng không được làm hỏng
 	// systemctl stop / strand stop đang dở; vẫn có hạn chót, và máy chủ nới deadline ghi cho request này.
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(actionTimeout + 10*time.Second))
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), actionTimeout)
 	defer cancel()
 	res, err := a.Run(rctx, s, ActionRequest{Pipeline: p, Args: args, IP: ip})
-	entry := AuditEntry{IP: ip, User: u, Action: act, Pipeline: name, Args: argv, Result: "ok", ExitCode: res.ExitCode}
+	entry := AuditEntry{IP: ip, User: u, Action: act, Pipeline: p.Name, Args: argv, Result: "ok", ExitCode: res.ExitCode}
 	if err != nil {
 		entry.Result = "error"
 		entry.Detail = map[string]any{"error": err.Error()}
@@ -212,16 +229,7 @@ func (s *Server) apiAction(w http.ResponseWriter, r *http.Request, sess *Session
 	_ = s.audit.Log(entry)
 	if err == nil && act != ActDelete {
 		// Lấy mẫu lại ngay: trạng thái do chính thao tác này gây ra hiện lên không chờ chu kỳ sau.
-		s.samp.Kick(context.WithoutCancel(r.Context()), name)
+		s.samp.Kick(context.WithoutCancel(r.Context()), p.Name)
 	}
-	if err != nil {
-		status := http.StatusBadGateway
-		var ae *ActionError
-		if errors.As(err, &ae) {
-			status = ae.Status
-		}
-		writeErr(w, status, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
+	return res, err
 }

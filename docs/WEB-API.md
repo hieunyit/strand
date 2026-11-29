@@ -1,5 +1,7 @@
 # Strand Web API `/api/v1`
 
+> **API v1 (cũ).** Tích hợp mới nên dùng API v2: [API-V2.md](API-V2.md) (lỗi và phân trang thống nhất, API token có quyền và hạn dùng, Swagger UI ở `/api/docs`). v1 vẫn chạy nhưng không thêm tính năng.
+
 Cập nhật: 2026-11-29, ứng với nhánh `main` (commit d681703).
 
 Đặc tả REST của `strand web` (kế hoạch: `docs/PLAN-WEB-UI.md`, quyết định: `questions/DECISIONS-WEB-UI-2026-11-15.md`). Giao diện web và script dùng chung các route này. Gồm các route đọc, đăng nhập/đăng xuất, **thao tác** (§4), **job** (§4.3), **sửa cấu hình**, **tạo pipeline mới**, backup tập trung, người dùng/tài khoản. Kho metadata PostgreSQL là bắt buộc (`database.dsn` hoặc `STRAND_WEB_DATABASE_DSN`); không còn chế độ file: cấu hình pipeline, thông tin đăng nhập (mã hóa), session, job, wizard, audit đều nằm trong DB.

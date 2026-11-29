@@ -168,28 +168,41 @@ func (p *PG) ListUserSessions(ctx context.Context, userID int64) ([]Session, err
 	return out, p.wrap(rows.Err())
 }
 
+// tokenCols / scanToken: the user_tokens columns read back everywhere (t = table alias).
+const tokenCols = `t.id, t.user_id, t.name, t.description, t.role, t.token_hash, t.token_prefix, t.created_at, t.created_by,
+	t.expires_at, t.last_used_at, t.last_used_ip, t.revoked_at`
+
+func scanToken(sc interface{ Scan(...any) error }, t *UserToken, extra ...any) error {
+	var role string
+	dst := append([]any{&t.ID, &t.UserID, &t.Name, &t.Description, &role, &t.TokenHash, &t.TokenPrefix, &t.CreatedAt, &t.CreatedBy,
+		&t.ExpiresAt, &t.LastUsedAt, &t.LastUsedIP, &t.RevokedAt}, extra...)
+	if err := sc.Scan(dst...); err != nil {
+		return err
+	}
+	t.Role = Role(role)
+	return nil
+}
+
 func (p *PG) CreateUserToken(ctx context.Context, tok UserToken) (UserToken, error) {
 	var created UserToken
-	err := p.db.QueryRowContext(ctx, `INSERT INTO user_tokens (user_id, name, token_hash, token_prefix)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id, user_id, name, token_hash, token_prefix, created_at, last_used_at, revoked_at`,
-		tok.UserID, tok.Name, tok.TokenHash, tok.TokenPrefix).
-		Scan(&created.ID, &created.UserID, &created.Name, &created.TokenHash, &created.TokenPrefix, &created.CreatedAt, &created.LastUsedAt, &created.RevokedAt)
+	row := p.db.QueryRowContext(ctx, `INSERT INTO user_tokens AS t (user_id, name, description, role, token_hash, token_prefix, created_by, expires_at, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, now()))
+		RETURNING `+tokenCols,
+		tok.UserID, tok.Name, tok.Description, string(tok.Role), tok.TokenHash, tok.TokenPrefix, tok.CreatedBy, tok.ExpiresAt, nullTime(tok.CreatedAt))
+	err := scanToken(row, &created)
 	return created, p.wrap(err)
 }
 
-func (p *PG) ListUserTokens(ctx context.Context, userID int64) ([]UserToken, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT id, user_id, name, token_hash, token_prefix, created_at, last_used_at, revoked_at
-		FROM user_tokens WHERE user_id = $1 ORDER BY id DESC`, userID)
+func (p *PG) listTokens(ctx context.Context, where string, args ...any) ([]UserToken, error) {
+	rows, err := p.db.QueryContext(ctx, `SELECT `+tokenCols+`, u.username FROM user_tokens t JOIN users u ON u.id = t.user_id `+where+` ORDER BY t.id DESC`, args...)
 	if err != nil {
 		return nil, p.wrap(err)
 	}
 	defer rows.Close()
-
 	var out []UserToken
 	for rows.Next() {
 		var t UserToken
-		if err := rows.Scan(&t.ID, &t.UserID, &t.Name, &t.TokenHash, &t.TokenPrefix, &t.CreatedAt, &t.LastUsedAt, &t.RevokedAt); err != nil {
+		if err := scanToken(rows, &t, &t.Username); err != nil {
 			return nil, p.wrap(err)
 		}
 		out = append(out, t)
@@ -197,26 +210,43 @@ func (p *PG) ListUserTokens(ctx context.Context, userID int64) ([]UserToken, err
 	return out, p.wrap(rows.Err())
 }
 
+func (p *PG) ListUserTokens(ctx context.Context, userID int64) ([]UserToken, error) {
+	return p.listTokens(ctx, "WHERE t.user_id = $1", userID)
+}
+
+func (p *PG) ListAllTokens(ctx context.Context) ([]UserToken, error) {
+	return p.listTokens(ctx, "")
+}
+
+func (p *PG) GetUserToken(ctx context.Context, id int64) (UserToken, bool, error) {
+	out, err := p.listTokens(ctx, "WHERE t.id = $1", id)
+	if err != nil || len(out) == 0 {
+		return UserToken{}, false, err
+	}
+	return out[0], true, nil
+}
+
 func (p *PG) RevokeUserToken(ctx context.Context, id int64, userID int64) error {
 	_, err := p.db.ExecContext(ctx, `UPDATE user_tokens SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL`, id, userID)
 	return p.wrap(err)
 }
 
-func (p *PG) AuthenticateToken(ctx context.Context, tokenHash string) (User, UserToken, bool, error) {
+func (p *PG) RevokeUserTokens(ctx context.Context, userID int64) error {
+	_, err := p.db.ExecContext(ctx, `UPDATE user_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, userID)
+	return p.wrap(err)
+}
+
+func (p *PG) AuthenticateToken(ctx context.Context, tokenHash, ip string) (User, UserToken, bool, error) {
 	var u User
 	var roleStr string
 	var tok UserToken
-	err := p.db.QueryRowContext(ctx, `SELECT u.id, u.username, u.display_name, u.password_hash, u.role, u.disabled, u.created_at, u.updated_at,
-		       u.last_login_at, u.must_change_password, u.failed_login_count, u.locked_until, u.last_failed_at,
-		       t.id, t.user_id, t.name, t.token_hash, t.token_prefix, t.created_at, t.last_used_at, t.revoked_at
+	row := p.db.QueryRowContext(ctx, `SELECT `+tokenCols+`, u.id, u.username, u.display_name, u.password_hash, u.role, u.disabled, u.created_at, u.updated_at,
+		       u.last_login_at, u.must_change_password, u.failed_login_count, u.locked_until, u.last_failed_at
 		FROM user_tokens t
 		JOIN users u ON u.id = t.user_id
-		WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND u.disabled = false`, tokenHash).
-		Scan(
-			&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &roleStr, &u.Disabled, &u.CreatedAt, &u.UpdatedAt,
-			&u.LastLoginAt, &u.MustChangePassword, &u.FailedLoginCount, &u.LockedUntil, &u.LastFailedAt,
-			&tok.ID, &tok.UserID, &tok.Name, &tok.TokenHash, &tok.TokenPrefix, &tok.CreatedAt, &tok.LastUsedAt, &tok.RevokedAt,
-		)
+		WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND u.disabled = false`, tokenHash)
+	err := scanToken(row, &tok, &u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &roleStr, &u.Disabled, &u.CreatedAt, &u.UpdatedAt,
+		&u.LastLoginAt, &u.MustChangePassword, &u.FailedLoginCount, &u.LockedUntil, &u.LastFailedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, UserToken{}, false, nil
 	}
@@ -225,7 +255,15 @@ func (p *PG) AuthenticateToken(ctx context.Context, tokenHash string) (User, Use
 	}
 	u.Role = Role(roleStr)
 	now := time.Now()
-	_, _ = p.db.ExecContext(ctx, `UPDATE user_tokens SET last_used_at = $2 WHERE id = $1`, tok.ID, now)
+	_, _ = p.db.ExecContext(ctx, `UPDATE user_tokens SET last_used_at = $2, last_used_ip = $3 WHERE id = $1`, tok.ID, now, ip)
 	tok.LastUsedAt = &now
 	return u, tok, true, nil
+}
+
+// nullTime: nil for the zero time, so the column default applies.
+func nullTime(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t
 }

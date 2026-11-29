@@ -1,0 +1,138 @@
+# Strand Web API v2
+
+Cập nhật: 2026-11-30.
+
+API v2 (`/api/v2`) là API chuẩn của Strand Web: mọi thao tác trên UI và các lệnh quản trị của CLI đều làm được qua API (giai đoạn 1 gồm token, pipeline, vòng đời, trạng thái, job; các nhóm còn lại xem mục 7). `/api/v1` vẫn chạy cho script cũ ([WEB-API.md](WEB-API.md)) nhưng không thêm tính năng mới.
+
+- **Tài liệu tương tác (Swagger UI):** `https://<strand-web>/api/docs` (cần đăng nhập). Bấm **Authorize**, dán API token, rồi "Try it out" để gọi thật với quyền của token.
+- **Spec OpenAPI 3.1:** `GET /api/v2/openapi.json`. Dùng với Postman, Insomnia, hoặc sinh client (`openapi-generator`). Spec được sinh từ chính bảng route trong code nên luôn khớp với server đang chạy.
+
+## 1. Xác thực
+
+Hai cách:
+
+1. **API token** (cho script, CI, tích hợp): header `Authorization: Bearer strand_...`.
+2. **Phiên đăng nhập của console** (cookie): các request ghi phải gửi kèm header `X-CSRF-Token` (Swagger UI tự làm việc này).
+
+### Tạo token
+
+- Web: **Account → My API tokens**: tên, quyền (không vượt quyền của bạn), hạn dùng (7–365 ngày, mặc định 90), mô tả. Secret chỉ hiện **một lần**.
+- API: `POST /api/v2/account/tokens`.
+- CLI trên máy chủ (khi chưa có token nào, ví dụ dựng CI lần đầu):
+
+```bash
+sudo strand web token create --config /etc/strand/web.yaml --user ci-bot --name "nightly verify" --role operator --expires-in-days 90
+sudo strand web token list   --config /etc/strand/web.yaml [--user ci-bot] [--all]
+sudo strand web token revoke --config /etc/strand/web.yaml <id>
+```
+
+Quy tắc:
+
+- Token thuộc một người dùng và hoạt động với quyền **thấp hơn** giữa quyền của người dùng và `role` của token. Đổi vai trò người dùng xuống thấp hơn thì token cũng giảm theo.
+- Token hết hạn bị từ chối với `401 token_expired`; token bị thu hồi hoặc không tồn tại: `401 unauthenticated`.
+- Vô hiệu hóa người dùng thu hồi mọi token của họ. Xóa người dùng xóa luôn token.
+- Mỗi lần tạo, xoay vòng, thu hồi token đều vào audit log. Lần dùng cuối và địa chỉ IP được lưu (`last_used_at`, `last_used_ip`).
+- Token tạo trước bản này không có hạn: vẫn chạy, hiện nhãn "no expiry"; nên xoay vòng (`POST /api/v2/account/tokens/{id}/rotate`).
+- Tài khoản dịch vụ: admin tạo người dùng (vai trò viewer/operator), rồi `POST /api/v2/users/{username}/tokens`.
+- Token toàn cục kiểu cũ (`strand web token` không có lệnh con) vẫn chạy nhưng **deprecated**: không có người dùng, không giới hạn quyền, không hết hạn.
+
+| Endpoint | Quyền | Việc |
+| --- | --- | --- |
+| `GET /account/tokens` | mọi người | Token của tôi |
+| `POST /account/tokens` | mọi người | Tạo token (`name`, `description`, `role`, `expires_in_days`) → `201 {token, secret}` |
+| `DELETE /account/tokens/{id}` | mọi người | Thu hồi token của tôi → `204` |
+| `POST /account/tokens/{id}/rotate` | mọi người | Thu hồi và tạo lại cùng thuộc tính → `201 {token, secret}` |
+| `GET /tokens?user=&active=` | admin | Token của mọi người dùng |
+| `POST /users/{username}/tokens` | admin | Tạo token cho người dùng khác |
+| `DELETE /tokens/{id}` | admin | Thu hồi bất kỳ token nào → `204` |
+
+## 2. Quy ước
+
+- **Lỗi:** luôn một dạng, kể cả lỗi xác thực và quyền:
+
+```json
+{"error": {"code": "pipeline_not_found", "message": "pipeline \"x\" does not exist", "details": {}}}
+```
+
+| HTTP | `code` thường gặp |
+| --- | --- |
+| 400 | `invalid_request`, `confirmation_required` |
+| 401 | `unauthenticated`, `token_expired` |
+| 403 | `forbidden` (`details.required_role`), `csrf_rejected`, `user_required` |
+| 404 | `not_found`, `pipeline_not_found`, `job_not_found`, `token_not_found`, `user_not_found` |
+| 409 | `conflict`, `job_finished`, `token_revoked`, mã lỗi Strand (`pipeline_locked`...) |
+| 503 | `standby` (instance không giữ lease), `unavailable` |
+
+  Khi thao tác chạy lệnh `strand` và lệnh đó lỗi, `code` là mã lỗi của CLI (`schema_change_pending`, `missing_pk`, `log_gap`...; USAGE §8.3).
+- **Danh sách:** `{"items": [...], "next_cursor": "..."}`; tham số `limit` (1–500, mặc định 50) và `cursor` (lấy từ `next_cursor` của trang trước).
+- **Thao tác dài** (verify, plan, doctor, export...): `202 Accepted`, body `{"job": {...}}` và header `Location: /api/v2/jobs/{id}`. Theo dõi `GET /jobs/{id}` tới khi `job.running` là `false`; `job.exit_code` là mã thoát của lệnh `strand` (0 là thành công).
+- **Thao tác nguy hiểm** (xóa pipeline...): body `{"confirm": "<tên pipeline>"}`.
+- **Body JSON** chặt: trường lạ bị từ chối (`400 invalid_request`), tối đa 1 MiB.
+
+## 3. Pipeline
+
+| Endpoint | Quyền | Thay cho |
+| --- | --- | --- |
+| `GET /pipelines?tag=` | viewer | Danh sách pipeline |
+| `POST /pipelines` | admin | Wizard New pipeline (cùng trường, mật khẩu lưu mã hóa trong DB) |
+| `GET /pipelines/{name}` | viewer | Trang pipeline: cấu hình tóm tắt và trạng thái sống |
+| `DELETE /pipelines/{name}` `{"confirm"}` | admin | Xóa (dừng trước; từ chối 409 nếu chưa chứng minh được đã dừng) |
+| `GET /pipelines/{name}/config` | admin | Tải YAML |
+| `PUT /pipelines/{name}/config` `{"yaml","restart","force"}` | admin | Sửa cấu hình (kiểm, sao lưu, restart tùy chọn) |
+| `POST /pipelines/{name}/config/validate` | admin | Kiểm YAML không lưu |
+| `GET` / `PUT /pipelines/{name}/credentials` | admin | Biến môi trường (giá trị bị che khi đọc) |
+| `GET` / `PUT /pipelines/{name}/tuning` | viewer / admin | Tham số tinh chỉnh |
+| `GET /pipelines/{name}/status` | viewer | `strand top` |
+| `GET /pipelines/{name}/tables`, `/tables/{table}`, `/source-tables` | viewer | Tab Tables |
+| `GET /pipelines/{name}/checkpoint`, `/errors`, `/logs`, `/series` | viewer | `strand checkpoint show`, tab Errors/Logs, biểu đồ |
+| `POST /pipelines/{name}/start` `{"start_at"}`, `/stop`, `/restart` | operator | `strand sync --background`, `strand stop` |
+| `POST /pipelines/{name}/enable`, `/disable` | admin | Bật/tắt tự chạy khi khởi động (systemd) |
+| `POST /pipelines/{name}/pause`, `/resume` `{"scope":"all\|snapshot"}` | operator | `strand pause` / `resume` (`--snapshot`) |
+| `GET /pipelines/{name}/jobs` | viewer | Job của pipeline |
+
+## 4. Job
+
+| Endpoint | Quyền | Việc |
+| --- | --- | --- |
+| `GET /jobs?pipeline=&running=` | viewer | Danh sách job |
+| `GET /jobs/{id}` | viewer | Trạng thái (kèm `verify_outcome` cho job verify) |
+| `GET /jobs/{id}/output?offset=` | viewer | Output từ byte `offset`; gọi lại với `offset` trả về |
+| `GET /jobs/{id}/download` | admin | Tải kết quả job export |
+| `DELETE /jobs/{id}` | operator | Hủy job đang chạy |
+
+## 5. Hệ thống
+
+`GET /health` (`status`, `role` active/standby), `GET /version`, `GET /me` (người dùng và quyền thực tế của request), `GET /openapi.json`.
+
+## 6. Ví dụ
+
+```bash
+export STRAND=https://strand.example.com
+export TOKEN=strand_xxx            # từ Account → My API tokens, hoặc strand web token create
+H=(-H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json")
+
+curl -s "${H[@]}" $STRAND/api/v2/me
+curl -s "${H[@]}" "$STRAND/api/v2/pipelines?limit=100"
+curl -s "${H[@]}" $STRAND/api/v2/pipelines/orders/status
+curl -s "${H[@]}" -X POST $STRAND/api/v2/pipelines/orders/pause -d '{"scope":"snapshot"}'
+curl -s "${H[@]}" -X POST $STRAND/api/v2/pipelines/orders/resume -d '{}'
+curl -s "${H[@]}" -X DELETE $STRAND/api/v2/pipelines/old -d '{"confirm":"old"}'
+
+# Theo dõi một job tới khi xong
+JOB=...; OFF=0
+while :; do
+  R=$(curl -s "${H[@]}" "$STRAND/api/v2/jobs/$JOB/output?offset=$OFF")
+  printf '%s' "$(jq -r .data <<<"$R")"; OFF=$(jq -r .offset <<<"$R")
+  [ "$(jq -r .running <<<"$R")" = false ] && break; sleep 2
+done
+curl -s "${H[@]}" $STRAND/api/v2/jobs/$JOB | jq .job.exit_code
+```
+
+## 7. Lộ trình
+
+- **Giai đoạn 1 (bản này):** khung v2, Swagger, API token, pipeline, vòng đời, trạng thái, job.
+- **Giai đoạn 2:** throttle, snapshot add, checkpoint rewind, doctor/plan/verify, schema, objects, export, promote (và rollback), repair, MongoDB.
+- **Giai đoạn 3:** backup, người dùng, settings, tunnel, archive, tools.
+- **Giai đoạn 4:** seed qua API, header `Deprecation` trên `/api/v1`.
+
+Những việc vẫn cần CLI trên máy chủ: cài đặt (`scripts/install.sh`, `strand web init`), khôi phục khi không còn admin (`strand web user enable`), và tiến trình `strand sync` (API điều khiển nó).
