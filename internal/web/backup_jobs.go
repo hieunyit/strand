@@ -1081,7 +1081,10 @@ func (s *Server) refreshJobsUsing(ctx context.Context, kind, id string) (refresh
 				nj, _ = backup.ApplyPolicy(nj, p)
 			}
 		}
-		if reflect.DeepEqual(j.JobOptions, nj.JobOptions) && j.EverySeconds == nj.EverySeconds {
+		// RetryMax and RetryBackoffSeconds are Job fields outside JobOptions: a policy edit that only changed
+		// them used to be skipped here, so jobs kept the old retry settings.
+		if reflect.DeepEqual(j.JobOptions, nj.JobOptions) && j.EverySeconds == nj.EverySeconds &&
+			j.RetryMax == nj.RetryMax && j.RetryBackoffSeconds == nj.RetryBackoffSeconds {
 			continue // nothing the edit touches changes this job
 		}
 		nj.NextRunAt = nextRunAfterEdit(j, nj, s.now())
