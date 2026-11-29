@@ -189,8 +189,8 @@ func TestPromote5x_E2E_PositionMode(t *testing.T) {
 			case <-time.After(4 * time.Minute):
 				t.Fatalf("promote did not finish\n%s\n%s", buf.String(), p2.tail())
 			}
-			if !strings.Contains(buf.String(), "thành công") {
-				t.Fatalf("unexpected promote output:\n%s", buf.String())
+			if !strings.Contains(buf.String(), "thành công") || !strings.Contains(buf.String(), "FLUSH TABLES WITH READ LOCK") {
+				t.Fatalf("unexpected promote output (want success and the FTWRL warning):\n%s", buf.String())
 			}
 			if code := p2.stop(t); code != 0 {
 				t.Fatalf("pipeline stop: exit %d\n%s", code, p2.tail())

@@ -285,6 +285,10 @@ func TestG1_E2E_PromoteUnderLoad(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("promote: exit %d\n%s\nstrand:\n%s", code, out, p.tail())
 	}
+	// MySQL 8.4 is fenced with super_read_only: no FTWRL warning (it used to be printed for every MySQL source).
+	if strings.Contains(out, "FLUSH TABLES WITH READ LOCK") {
+		t.Fatalf("promote on MySQL 8.4 printed the FTWRL warning:\n%s", out)
+	}
 	time.Sleep(2 * time.Second)
 	appStop.Store(true)
 	appWG.Wait()

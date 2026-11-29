@@ -54,6 +54,17 @@ func (d *MySQLSourceDriver) Fence(ctx context.Context) error {
 	return err
 }
 
+// UsesFTWRL: the source has no super_read_only, so Fence uses read_only + FLUSH TABLES WITH READ LOCK and
+// read_only no longer blocks SUPER users once promote exits. An unknown version counts as FTWRL (the
+// warning it triggers is the safe side).
+func (d *MySQLSourceDriver) UsesFTWRL(ctx context.Context) bool {
+	if d.db == nil {
+		return true
+	}
+	ver, err := mysqlver.Cached(ctx, d.db)
+	return err != nil || ChooseFenceMode(ver) == FenceFTWRL
+}
+
 // IsReachable kiểm tra kết nối tới source.
 func (d *MySQLSourceDriver) IsReachable(ctx context.Context) bool {
 	if !d.reachable || d.db == nil {

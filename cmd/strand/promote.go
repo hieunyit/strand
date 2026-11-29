@@ -168,6 +168,7 @@ func newPromoteCmd() *cobra.Command {
 			logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 			var targetDriver promote.TargetDriver
 			var sourceDriver promote.SourceDriver
+			var mysqlFence *promote.MySQLSourceDriver // the MySQL source fenced by this run, if any
 			var stateStore promote.StateStore
 			var sequences []promote.SequenceInfo
 			var objectsHook func(ctx context.Context) error
@@ -213,7 +214,7 @@ func newPromoteCmd() *cobra.Command {
 						mySrc := promote.NewMySQLSourceDriver(sourceDB).WithAppUsers(promoteSourceAppRoles...).WithRename(promoteRename).
 							WithFenceTimeout(promoteFenceTimeout).WithLogger(logger)
 						defer mySrc.ReleaseFence()
-						sourceDriver = mySrc
+						sourceDriver, mysqlFence = mySrc, mySrc
 						pgTargetDriver.WithSourceEngine(model.EngineMySQL).
 							WithCatchUpCheck(sourceDB, promotePipelineID, promoteCatchUpTimeout, logger)
 					}
@@ -267,7 +268,7 @@ func newPromoteCmd() *cobra.Command {
 					mySrc := promote.NewMySQLSourceDriver(sourceDB).WithAppUsers(promoteSourceAppRoles...).WithRename(promoteRename).
 						WithFenceTimeout(promoteFenceTimeout).WithLogger(logger)
 					defer mySrc.ReleaseFence()
-					sourceDriver = mySrc
+					sourceDriver, mysqlFence = mySrc, mySrc
 					myTargetDriver.WithCatchUpCheck(sourceDB, promotePipelineID, promoteCatchUpTimeout, logger)
 				}
 				sequences = nil
@@ -351,7 +352,8 @@ func newPromoteCmd() *cobra.Command {
 			if progress.FailoverSummary != "" {
 				fmt.Println(progress.FailoverSummary)
 			}
-			if fenceEndpoint != "" && !isPGDSN(fenceEndpoint) {
+			// Only for a source fenced with FTWRL: on 5.7.8+ and 8.x super_read_only stays on and blocks SUPER too.
+			if mysqlFence != nil && mysqlFence.UsesFTWRL(cmd.Context()) {
 				fmt.Println("Lưu ý nguồn không có super_read_only (MySQL 5.5/5.6/5.7<5.7.8, MariaDB; fence bằng read_only + FLUSH TABLES WITH READ LOCK): khóa FTWRL nhả khi lệnh này thoát, " +
 					"read_only=ON vẫn giữ nhưng KHÔNG chặn user SUPER. Giữ source tắt hoặc read_only và cắt kết nối ứng dụng cho tới khi cut-over xong.")
 			}
