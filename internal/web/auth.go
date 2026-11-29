@@ -204,9 +204,6 @@ func (l *LoginLimiter) Allow(ip string) (bool, time.Duration) {
 	defer l.mu.Unlock()
 	l.expire(t)
 	st := l.m[ip]
-	if st == nil && len(l.m) >= 10000 {
-		return false, loginWindow
-	}
 	if st != nil && t.Before(st.lockUntil) {
 		return false, st.lockUntil.Sub(t)
 	}
@@ -221,8 +218,8 @@ func (l *LoginLimiter) Fail(ip string) {
 	l.expire(t)
 	st := l.m[ip]
 	if st == nil {
-		if len(l.m) >= 10000 {
-			return
+		if len(l.m) >= loginLimiterMax {
+			l.evictOldest()
 		}
 		st = &ipState{}
 		l.m[ip] = st
@@ -244,6 +241,23 @@ func (l *LoginLimiter) Fail(ip string) {
 		st.strikes++
 		st.fails = nil
 	}
+}
+
+// loginLimiterMax bounds the tracked addresses. When it is reached the address whose last failure is the
+// oldest is forgotten: refusing every address not yet tracked (as before) let anyone who filled the table,
+// for example with spoofed X-Forwarded-For values, lock every other user out of the login page.
+const loginLimiterMax = 10000
+
+// evictOldest runs under mu.
+func (l *LoginLimiter) evictOldest() {
+	var oldest string
+	var at time.Time
+	for ip, st := range l.m {
+		if oldest == "" || st.lastFail.Before(at) {
+			oldest, at = ip, st.lastFail
+		}
+	}
+	delete(l.m, oldest)
 }
 
 // Success xóa bộ đếm của IP.

@@ -282,7 +282,7 @@ ssh -L 8080:127.0.0.1:8080 user@strand-host      # rồi mở http://127.0.0.1:8
 
 ```yaml
 secure_cookies: true        # cookie có cờ Secure
-trust_forwarded_for: true   # lấy IP client từ X-Forwarded-For (chỉ khi proxy tin cậy)
+trust_forwarded_for: true   # lấy IP client là địa chỉ CUỐI của X-Forwarded-For, do proxy thêm vào (chỉ khi một proxy tin cậy đứng trước web)
 ```
 
 Ví dụ nginx (TLS do nginx giữ):

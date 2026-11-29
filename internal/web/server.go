@@ -745,14 +745,25 @@ func (s *Server) deny(w http.ResponseWriter, r *http.Request, api bool) {
 }
 
 func safeNext(n string) bool {
+	// Browsers drop tab, CR and LF from URLs ("/\t/evil.example" becomes "//evil.example", another host), so
+	// any control character or space makes the target unsafe.
+	for _, r := range n {
+		if r < 0x20 || r == 0x7f || r == ' ' {
+			return false
+		}
+	}
 	return strings.HasPrefix(n, "/") && !strings.HasPrefix(n, "//") && !strings.Contains(n, "\\")
 }
 
 func (s *Server) clientIP(r *http.Request) string {
 	if s.settingBool("trust_forwarded_for") {
-		if xf := r.Header.Get("X-Forwarded-For"); xf != "" {
-			first, _, _ := strings.Cut(xf, ",")
-			if ip := net.ParseIP(strings.TrimSpace(first)); ip != nil {
+		// The proxy appends the address it received the request from, so the last entry is the only one
+		// the client cannot choose; the first one is whatever the client sent.
+		if xf := strings.Join(r.Header.Values("X-Forwarded-For"), ","); xf != "" {
+			if i := strings.LastIndex(xf, ","); i >= 0 {
+				xf = xf[i+1:]
+			}
+			if ip := net.ParseIP(strings.TrimSpace(xf)); ip != nil {
 				return ip.String()
 			}
 		}
