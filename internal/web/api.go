@@ -1,6 +1,7 @@
 package web
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 )
@@ -70,7 +71,12 @@ func (s *Server) apiPipelineDelete(w http.ResponseWriter, r *http.Request, _ *Se
 		IP:       s.clientIP(r),
 	})
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		status := http.StatusInternalServerError
+		var ae *ActionError
+		if errors.As(err, &ae) {
+			status = ae.Status
+		}
+		writeErr(w, status, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

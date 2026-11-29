@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -203,7 +204,9 @@ func (s *Server) registerOps() {
 			if p == nil {
 				return ActionResult{}, errors.New("pipeline is required")
 			}
-			_, _ = srv.runLifecycle(ctx, p, ActStop)
+			if err := srv.stopBeforeDelete(ctx, p); err != nil {
+				return ActionResult{}, err
+			}
 			if p.ConfigPath != "" {
 				_ = os.Remove(p.ConfigPath)
 				pattern := p.ConfigPath + ".bak.*"
@@ -596,4 +599,81 @@ func firstNonEmpty(a ...string) string {
 		}
 	}
 	return ""
+}
+
+// stopBeforeDelete stops the pipeline and proves it is gone before Delete removes its
+// config, pid file, admin socket, state and registry row. Deleting a pipeline whose
+// process still runs leaves an orphan that keeps replicating where the Web can no
+// longer see or stop it, so any doubt refuses the delete (nothing is removed).
+func (s *Server) stopBeforeDelete(ctx context.Context, p *Pipeline) error {
+	// The stop must finish even if the HTTP client goes away.
+	ctx = context.WithoutCancel(ctx)
+	if p.Mode() == ModeSystemd || p.CfgErr == "" {
+		if _, err := s.runLifecycle(ctx, p, ActStop); err != nil {
+			return Conflict("pipeline %s was not deleted: stopping it failed: %v", p.Name, err)
+		}
+	}
+	if p.Mode() == ModeSystemd {
+		return nil
+	}
+	if p.PidFile != "" {
+		if pid, ok, err := readPid(p.PidFile); err == nil && ok && strandSyncAlive(pid) {
+			return Conflict("pipeline %s was not deleted: it is still running (pid %d); stop it first", p.Name, pid)
+		}
+	}
+	if pid, ok := strandSyncUsingConfig(p.ConfigPath); ok {
+		return Conflict("pipeline %s was not deleted: strand sync is still running with its config (pid %d); stop it first", p.Name, pid)
+	}
+	return nil
+}
+
+// strandSyncUsingConfig finds a live `strand ... sync -c <configPath>` process. It works
+// without the pipeline's config, which may be invalid.
+func strandSyncUsingConfig(configPath string) (int, bool) {
+	if configPath == "" {
+		return 0, false
+	}
+	want := filepath.Clean(configPath)
+	if abs, err := filepath.Abs(want); err == nil {
+		want = abs
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return 0, false
+	}
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 0 || pid == os.Getpid() {
+			continue
+		}
+		cmdline, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err != nil || len(cmdline) == 0 {
+			continue
+		}
+		args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
+		if !strings.Contains(filepath.Base(args[0]), "strand") || !slices.Contains(args[1:], "sync") {
+			continue
+		}
+		cwd, _ := os.Readlink(filepath.Join("/proc", e.Name(), "cwd"))
+		for i := 1; i < len(args); i++ {
+			var v string
+			switch a := args[i]; {
+			case (a == "-c" || a == "--config") && i+1 < len(args):
+				v = args[i+1]
+			case strings.HasPrefix(a, "--config="):
+				v = strings.TrimPrefix(a, "--config=")
+			case strings.HasPrefix(a, "-c="):
+				v = strings.TrimPrefix(a, "-c=")
+			default:
+				continue
+			}
+			if !filepath.IsAbs(v) && cwd != "" {
+				v = filepath.Join(cwd, v)
+			}
+			if filepath.Clean(v) == want {
+				return pid, true
+			}
+		}
+	}
+	return 0, false
 }
