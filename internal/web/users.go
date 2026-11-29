@@ -123,6 +123,10 @@ func (s *Server) handleUserDisableForm(w http.ResponseWriter, r *http.Request, s
 		s.renderUsersMsg(w, sess, "", "User not found")
 		return
 	}
+	if last, err := store.IsLastActiveAdmin(ctx, s.db.st, u); err != nil || last {
+		s.renderUsersMsg(w, sess, "", lastAdminMsg(err))
+		return
+	}
 	u.Disabled = true
 	if err := s.db.st.UpdateUser(ctx, u); err != nil {
 		s.renderUsersMsg(w, sess, "", err.Error())
@@ -231,12 +235,31 @@ func (s *Server) handleUserDeleteForm(w http.ResponseWriter, r *http.Request, se
 		s.renderUsersMsg(w, sess, "", "User not found")
 		return
 	}
+	if last, err := store.IsLastActiveAdmin(ctx, s.db.st, u); err != nil || last {
+		s.renderUsersMsg(w, sess, "", lastAdminMsg(err))
+		return
+	}
 	if err := s.db.st.DeleteUser(ctx, u.ID); err != nil {
 		s.renderUsersMsg(w, sess, "", err.Error())
 		return
 	}
 	_ = s.audit.Log(AuditEntry{IP: s.clientIP(r), User: sess.Username, Action: "user.delete", Result: "ok", Detail: map[string]any{"target_user": username}})
 	s.renderUsersMsg(w, sess, fmt.Sprintf("User %q was deleted.", username), "")
+}
+
+// lastAdminMsg / lastAdminStatus: answer for an action refused by store.IsLastActiveAdmin (err: the check failed).
+func lastAdminMsg(err error) string {
+	if err != nil {
+		return "cannot check the remaining admin accounts: " + err.Error()
+	}
+	return store.ErrLastAdmin
+}
+
+func lastAdminStatus(err error) int {
+	if err != nil {
+		return http.StatusInternalServerError
+	}
+	return http.StatusConflict
 }
 
 func (s *Server) renderUsersMsg(w http.ResponseWriter, sess *Session, msg, errMsg string) {
@@ -382,6 +405,12 @@ func (s *Server) apiUserSetRole(w http.ResponseWriter, r *http.Request, sess *Se
 		writeErr(w, http.StatusNotFound, "user not found")
 		return
 	}
+	if body.Role != store.RoleAdmin {
+		if last, err := store.IsLastActiveAdmin(ctx, s.db.st, u); err != nil || last {
+			writeErr(w, lastAdminStatus(err), lastAdminMsg(err))
+			return
+		}
+	}
 	u.Role = body.Role
 	if err := s.db.st.UpdateUser(ctx, u); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -403,6 +432,10 @@ func (s *Server) apiUserDisable(w http.ResponseWriter, r *http.Request, sess *Se
 	u, ok, err := s.db.st.GetUser(ctx, username)
 	if err != nil || !ok {
 		writeErr(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if last, err := store.IsLastActiveAdmin(ctx, s.db.st, u); err != nil || last {
+		writeErr(w, lastAdminStatus(err), lastAdminMsg(err))
 		return
 	}
 	u.Disabled = true
@@ -526,6 +559,10 @@ func (s *Server) apiUserDelete(w http.ResponseWriter, r *http.Request, sess *Ses
 	u, ok, err := s.db.st.GetUser(ctx, username)
 	if err != nil || !ok {
 		writeErr(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if last, err := store.IsLastActiveAdmin(ctx, s.db.st, u); err != nil || last {
+		writeErr(w, lastAdminStatus(err), lastAdminMsg(err))
 		return
 	}
 	if err := s.db.st.DeleteUser(ctx, u.ID); err != nil {

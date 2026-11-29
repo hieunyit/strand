@@ -86,12 +86,12 @@ Trên trình duyệt (HTML route), trả về trang 403 Forbidden ("Forbidden: t
 | `/api/v1/users` | GET | Admin | Liệt kê tất cả người dùng, vai trò, trạng thái, last login. |
 | `/api/v1/users` | POST | Admin | Tạo người dùng mới (`username`, `role`, `display_name`, `password`, `must_change_password`). |
 | `/api/v1/users/{username}` | GET | Admin | Chi tiết một người dùng. |
-| `/api/v1/users/{username}/role` | POST | Admin | Cập nhật vai trò người dùng (body `{"role": "admin\|operator\|viewer"}`). |
-| `/api/v1/users/{username}/disable` | POST | Admin | Vô hiệu hóa người dùng (hủy mọi phiên đăng nhập). |
+| `/api/v1/users/{username}/role` | POST | Admin | Cập nhật vai trò người dùng (body `{"role": "admin\|operator\|viewer"}`). Hạ quyền admin cuối cùng đang bật: **409**. |
+| `/api/v1/users/{username}/disable` | POST | Admin | Vô hiệu hóa người dùng (hủy mọi phiên đăng nhập). Tài khoản của chính mình: **400**; admin cuối cùng đang bật: **409**. |
 | `/api/v1/users/{username}/enable` | POST | Admin | Kích hoạt lại người dùng. |
 | `/api/v1/users/{username}/reset-password` | POST | Admin | Đặt lại mật khẩu (`password`, hoặc bỏ trống để sinh ngẫu nhiên: trả `generated_password`). User phải đổi mật khẩu ở lần đăng nhập sau; mọi phiên của user bị hủy. |
 | `/api/v1/users/{username}/tokens/revoke` | POST | Admin | Thu hồi toàn bộ API token của người dùng này. |
-| `/api/v1/users/{username}` | DELETE | Admin | Xóa người dùng và toàn bộ phiên/token liên quan. |
+| `/api/v1/users/{username}` | DELETE | Admin | Xóa người dùng và toàn bộ phiên/token liên quan. Tài khoản của chính mình: **400**; admin cuối cùng đang bật: **409**. |
 
 ## 3. Tài nguyên
 

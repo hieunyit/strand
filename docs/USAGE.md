@@ -1194,6 +1194,9 @@ strand web user enable alice
 # Đổi vai trò
 strand web user set-role alice admin
 
+# Luôn phải còn ít nhất một admin đang bật: disable, delete hoặc hạ quyền admin cuối cùng bị từ chối
+# (Web, API và CLI), để không ai bị khóa khỏi quản lý người dùng và cài đặt.
+
 # Đặt lại mật khẩu (buộc đổi mật khẩu ở lần đăng nhập kế tiếp)
 strand web user reset-password alice --password-stdin
 

@@ -191,6 +191,14 @@ func newWebUserListCmd() *cobra.Command {
 	}
 }
 
+// lastAdminErr: the command would leave no enabled admin account (or the check failed).
+func lastAdminErr(err error) error {
+	if err != nil {
+		return exitcode.New("user_check_failed", exitcode.Unclassified, "cannot check the remaining admin accounts: "+err.Error(), err)
+	}
+	return exitcode.New("last_admin", exitcode.InvalidSyntax, store.ErrLastAdmin, nil)
+}
+
 func newWebUserDisableCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "disable <username>",
@@ -207,6 +215,9 @@ func newWebUserDisableCmd() *cobra.Command {
 			u, ok, err := st.GetUser(cmd.Context(), username)
 			if err != nil || !ok {
 				return exitcode.New("user_not_found", exitcode.InvalidSyntax, fmt.Sprintf("user %q not found", username), nil)
+			}
+			if last, err := store.IsLastActiveAdmin(cmd.Context(), st, u); err != nil || last {
+				return lastAdminErr(err)
 			}
 			u.Disabled = true
 			if err := st.UpdateUser(cmd.Context(), u); err != nil {
@@ -268,6 +279,11 @@ func newWebUserSetRoleCmd() *cobra.Command {
 			u, ok, err := st.GetUser(cmd.Context(), username)
 			if err != nil || !ok {
 				return exitcode.New("user_not_found", exitcode.InvalidSyntax, fmt.Sprintf("user %q not found", username), nil)
+			}
+			if role != store.RoleAdmin {
+				if last, err := store.IsLastActiveAdmin(cmd.Context(), st, u); err != nil || last {
+					return lastAdminErr(err)
+				}
 			}
 			u.Role = role
 			if err := st.UpdateUser(cmd.Context(), u); err != nil {
