@@ -288,7 +288,7 @@ func (r *Runner) planStages() []stageDef {
 	stages = append(stages, stageDef{
 		name:     "Regression Completion & Reread Bounds",
 		category: "regression",
-		cmd:      []string{r.cfg.GoBinary, "test", "-v", "-run", "^Test(SnapshotCompletion|ToastPK|RereadBounds)", "./internal/snapshot/...", "./internal/pipeline/..."},
+		cmd:      []string{r.cfg.GoBinary, "test", "-v", "-run", "^Test(PGSnapshotCompletion|ToastPK|RereadBounds)", "./internal/snapshot/...", "./internal/pipeline/..."},
 		env:      []string{"SEED=" + seedStr},
 	})
 
@@ -296,7 +296,7 @@ func (r *Runner) planStages() []stageDef {
 	stages = append(stages, stageDef{
 		name:     "Race Detection Core",
 		category: "race",
-		cmd:      []string{r.cfg.GoBinary, "test", "-race", "-v", "-run", "^Test(ToastPK|Completion)", "./internal/snapshot/..."},
+		cmd:      []string{r.cfg.GoBinary, "test", "-race", "-v", "-run", "^Test(ToastPK|PGSnapshotCompletion)", "./internal/snapshot/..."},
 		env:      []string{"SEED=" + seedStr},
 	})
 
