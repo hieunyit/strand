@@ -299,7 +299,46 @@ func MydumperInvocation(getenv Getenv, c backup.ConnSpec) Invocation {
 	for _, d := range c.Databases {
 		args = append(args, "--database="+d)
 	}
-	return Invocation{Tool: "mydumper", Args: args, Files: map[string]string{"client.cnf": "[client]\npassword=" + password(getenv, c) + "\n"}}
+	return Invocation{Tool: "mydumper", Args: args, Files: map[string]string{"client.cnf": "[client]\npassword=" + mysqlOptionQuote(password(getenv, c)) + "\n"}}
+}
+
+// mysqlOptionQuote writes s as a double-quoted MySQL option-file value. Unquoted, a '#' starts a comment
+// (truncating the password), surrounding spaces are dropped and a newline ends the value, letting the
+// rest of a password add options to the file.
+func mysqlOptionQuote(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\t", `\t`)
+	return `"` + r.Replace(s) + `"`
+}
+
+// mysqlOptionUnquote reverses mysqlOptionQuote (for redaction); other values are returned unchanged.
+func mysqlOptionUnquote(v string) string {
+	if len(v) < 2 || v[0] != '"' || v[len(v)-1] != '"' {
+		return v
+	}
+	var b strings.Builder
+	in := v[1 : len(v)-1]
+	for i := 0; i < len(in); i++ {
+		if in[i] != '\\' || i+1 == len(in) {
+			b.WriteByte(in[i])
+			continue
+		}
+		i++
+		switch in[i] {
+		case 'n':
+			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
+		case 't':
+			b.WriteByte('\t')
+		case 's':
+			b.WriteByte(' ')
+		case 'b':
+			b.WriteByte('\b')
+		default:
+			b.WriteByte(in[i])
+		}
+	}
+	return b.String()
 }
 
 var mydumperPosRE = regexp.MustCompile(`(?m)^\s*(?:Log|File): ?(\S+)\s*\n\s*Pos: ?(\d+)[ \t]*(?:\n\s*GTID: ?(.*))?`)
@@ -514,7 +553,11 @@ func secretsOf(inv Invocation) []string {
 	for _, content := range inv.Files {
 		for _, line := range strings.Split(content, "\n") {
 			if k, v, ok := strings.Cut(line, "="); ok && secretFileKey(k) {
-				out = append(out, uriSecrets(strings.Trim(strings.TrimSpace(v), `"'`))...)
+				v = strings.TrimSpace(v)
+				out = append(out, uriSecrets(strings.Trim(v, `"'`))...)
+				if uq := mysqlOptionUnquote(v); uq != v {
+					out = append(out, uq)
+				}
 			}
 			if k, v, ok := strings.Cut(line, ": "); ok && secretFileKey(k) {
 				v = strings.TrimSpace(v)
