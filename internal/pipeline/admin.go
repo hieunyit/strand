@@ -224,13 +224,33 @@ func (h *adminHandler) CheckpointRewind(ctx context.Context, to string) (*admin.
 	if err := p.checkLogAvailable(ctx, set); err != nil {
 		return nil, err
 	}
+	wasPaused := p.paused.Load()
 	p.paused.Store(true)
 	p.routeMu.Lock()
 	defer p.routeMu.Unlock()
+	// A rewind that fails before its commit changes nothing: undo the pause (unless the
+	// operator had paused) and restart the compactor, which otherwise stays stopped for
+	// good, so the global checkpoint and fence detection stop advancing.
+	compStopped, committed := false, false
+	defer func() {
+		if committed {
+			return
+		}
+		if compStopped {
+			p.comp.Start(p.runCtx)
+		}
+		if !wasPaused {
+			p.pauseMu.Lock()
+			p.paused.Store(false)
+			p.pauseCond.Broadcast()
+			p.pauseMu.Unlock()
+		}
+	}()
 	if !p.drain(time.Minute) {
 		return nil, fmt.Errorf("rewind: pipeline did not drain")
 	}
 	p.comp.Stop()
+	compStopped = true
 	tx, err := p.dst.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -249,8 +269,13 @@ func (h *adminHandler) CheckpointRewind(ctx context.Context, to string) (*admin.
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
+		// The commit may have applied: neither resume nor restart the compactor on a
+		// checkpoint that might already be rewound; restart the pipeline from what is stored.
+		committed = true
+		go p.fail(fmt.Errorf("checkpoint rewind: commit outcome unknown, restart required: %w", err))
 		return nil, err
 	}
+	committed = true
 	p.log.Warn("checkpoint rewound; restarting pipeline", "to", set.String())
 	go p.fail(fmt.Errorf("checkpoint rewound to %s: restart required", set.String()))
 	return &admin.CheckpointResult{PipelineID: p.id, Epoch: p.epoch, Applied: set.String(), RewoundTo: set.String(), UpdatedAt: time.Now()}, nil
