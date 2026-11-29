@@ -268,25 +268,39 @@ func planLineage(recs []Record, p RetentionPolicy, now time.Time) []Decision {
 			parent = pr.ParentID
 		}
 	}
-	// Logs: needed from the oldest kept base onward.
+	// Logs: needed from the oldest kept base onward. A base's start time is on the Strand
+	// host's clock and a log's end time on the database server's (binlog times are whole
+	// seconds), so comparing them could expire the segment holding a kept base's recovery
+	// position. When a segment covers the position, the cut is that segment's own end
+	// time, which is on the same clock as the later segments.
+	logEnd := func(r Record) time.Time {
+		if r.EndTime != nil {
+			return *r.EndTime
+		}
+		return r.CreatedAt
+	}
 	var oldestKept *time.Time
 	for _, r := range points {
-		if len(reasons[r.ID]) > 0 {
-			t := r.consistentTime()
-			if oldestKept == nil || t.Before(*oldestKept) {
-				oldestKept = &t
+		if len(reasons[r.ID]) == 0 {
+			continue
+		}
+		t := r.consistentTime()
+		for _, l := range recs {
+			if l.KindOrFull() == KindLog && LogCoversBase(l, r) {
+				if e := logEnd(l); e.Before(t) {
+					t = e
+				}
 			}
+		}
+		if oldestKept == nil || t.Before(*oldestKept) {
+			oldestKept = &t
 		}
 	}
 	for _, r := range recs {
 		if r.KindOrFull() != KindLog {
 			continue
 		}
-		end := r.CreatedAt
-		if r.EndTime != nil {
-			end = *r.EndTime
-		}
-		if oldestKept != nil && !end.Before(*oldestKept) {
+		if oldestKept != nil && !logEnd(r).Before(*oldestKept) {
 			add(r.ID, "log needed for point-in-time recovery of kept backups")
 		}
 	}

@@ -400,27 +400,7 @@ func samePITRLineage(l, base backup.Record) bool {
 }
 
 // logCoversBase reports whether segment l contains (or follows directly) the base's recovery position.
-func logCoversBase(l, base backup.Record) bool {
-	switch l.Method {
-	case backup.MethodWAL:
-		start, startErr := ParseLSN(l.Position.LSN)
-		end, endErr := ParseLSN(l.EndPosition.LSN)
-		baseEnd, baseErr := ParseLSN(base.EndPosition.LSN)
-		return startErr == nil && endErr == nil && baseErr == nil && start <= baseEnd && baseEnd < end
-	case backup.MethodOplog:
-		from, startErr := ParseOplogTS(l.Position.OplogTS)
-		to, endErr := ParseOplogTS(l.EndPosition.OplogTS)
-		at, baseErr := ParseOplogTS(base.EndPosition.OplogTS)
-		return startErr == nil && endErr == nil && baseErr == nil && from.Compare(at) <= 0 && at.Compare(to) < 0
-	case backup.MethodBinlog:
-		pos := base.Position
-		return pos.BinlogFile != "" && pos.BinlogPos >= 4 &&
-			l.Position.BinlogFile == pos.BinlogFile && l.EndPosition.BinlogFile == pos.BinlogFile &&
-			l.Position.BinlogPos >= 4 && l.Position.BinlogPos <= pos.BinlogPos &&
-			l.EndPosition.BinlogPos > pos.BinlogPos
-	}
-	return false
-}
+func logCoversBase(l, base backup.Record) bool { return backup.LogCoversBase(l, base) }
 
 // ParseLSN parses "X/Y".
 func ParseLSN(s string) (uint64, error) {
