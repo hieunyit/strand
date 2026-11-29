@@ -17,6 +17,7 @@ import (
 type MemoryStateStore struct {
 	mu        sync.RWMutex
 	store     map[string]*Progress
+	baselines map[string]WriteBaseline
 	saveHooks []func(p *Progress)
 }
 
@@ -235,6 +236,107 @@ func (s *DBStateStore) SaveProgress(ctx context.Context, progress *Progress) err
 	)
 	if err != nil {
 		return fmt.Errorf("save _strand_promote: %w", err)
+	}
+	return nil
+}
+
+// SaveWriteBaseline lưu baseline ghi của target (promote rollback).
+func (m *MemoryStateStore) SaveWriteBaseline(ctx context.Context, pipelineID string, b WriteBaseline) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.baselines == nil {
+		m.baselines = make(map[string]WriteBaseline)
+	}
+	m.baselines[pipelineID] = b
+	return nil
+}
+
+// LoadWriteBaseline nạp baseline ghi (nil nếu chưa có).
+func (m *MemoryStateStore) LoadWriteBaseline(ctx context.Context, pipelineID string) (*WriteBaseline, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	b, ok := m.baselines[pipelineID]
+	if !ok {
+		return nil, nil
+	}
+	return &b, nil
+}
+
+// DeleteWriteBaseline xóa baseline ghi.
+func (m *MemoryStateStore) DeleteWriteBaseline(ctx context.Context, pipelineID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.baselines, pipelineID)
+	return nil
+}
+
+// _strand_promote_writes: baseline ghi của target lúc promote mở ghi (promote rollback), một dòng mỗi pipeline.
+func (s *DBStateStore) ensureBaselineTable(ctx context.Context) error {
+	q := `CREATE TABLE IF NOT EXISTS _strand_promote_writes (
+		pipeline_id VARCHAR(64) PRIMARY KEY,
+		baseline JSON NOT NULL,
+		updated_at TIMESTAMP NOT NULL
+	)`
+	if s.isPostgres() {
+		q = `CREATE TABLE IF NOT EXISTS _strand_promote_writes (
+			pipeline_id VARCHAR(64) PRIMARY KEY,
+			baseline JSONB NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL
+		)`
+	}
+	_, err := s.db.ExecContext(ctx, q)
+	return err
+}
+
+// SaveWriteBaseline lưu (ghi đè) baseline ghi của pipeline.
+func (s *DBStateStore) SaveWriteBaseline(ctx context.Context, pipelineID string, b WriteBaseline) error {
+	if err := s.ensureBaselineTable(ctx); err != nil {
+		return fmt.Errorf("ensure _strand_promote_writes table: %w", err)
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	q := `REPLACE INTO _strand_promote_writes (pipeline_id, baseline, updated_at) VALUES (?, ?, ?)`
+	if s.isPostgres() {
+		q = `INSERT INTO _strand_promote_writes (pipeline_id, baseline, updated_at) VALUES ($1, $2, $3)
+			ON CONFLICT (pipeline_id) DO UPDATE SET baseline = EXCLUDED.baseline, updated_at = EXCLUDED.updated_at`
+	}
+	if _, err := s.db.ExecContext(ctx, q, pipelineID, raw, time.Now().UTC()); err != nil {
+		return fmt.Errorf("save _strand_promote_writes: %w", err)
+	}
+	return nil
+}
+
+// LoadWriteBaseline nạp baseline ghi; nil khi chưa có (kể cả khi bảng chưa tồn tại).
+func (s *DBStateStore) LoadWriteBaseline(ctx context.Context, pipelineID string) (*WriteBaseline, error) {
+	q := `SELECT baseline FROM _strand_promote_writes WHERE pipeline_id = ?`
+	if s.isPostgres() {
+		q = `SELECT baseline FROM _strand_promote_writes WHERE pipeline_id = $1`
+	}
+	var raw []byte
+	err := s.db.QueryRowContext(ctx, q, pipelineID).Scan(&raw)
+	if err == sql.ErrNoRows || (err != nil && isMissingTableErr(err)) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read _strand_promote_writes: %w", err)
+	}
+	var b WriteBaseline
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return nil, fmt.Errorf("decode _strand_promote_writes: %w", err)
+	}
+	return &b, nil
+}
+
+// DeleteWriteBaseline xóa baseline ghi của pipeline (không lỗi khi bảng chưa tồn tại).
+func (s *DBStateStore) DeleteWriteBaseline(ctx context.Context, pipelineID string) error {
+	q := `DELETE FROM _strand_promote_writes WHERE pipeline_id = ?`
+	if s.isPostgres() {
+		q = `DELETE FROM _strand_promote_writes WHERE pipeline_id = $1`
+	}
+	if _, err := s.db.ExecContext(ctx, q, pipelineID); err != nil && !isMissingTableErr(err) {
+		return fmt.Errorf("delete _strand_promote_writes: %w", err)
 	}
 	return nil
 }

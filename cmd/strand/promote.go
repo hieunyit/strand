@@ -172,6 +172,7 @@ func newPromoteCmd() *cobra.Command {
 			var stateStore promote.StateStore
 			var sequences []promote.SequenceInfo
 			var objectsHook func(ctx context.Context) error
+			var promoter *promote.Promoter // set below; the objects hook records what it changed on it
 
 			if isPG {
 				// Kết nối Target DB PostgreSQL
@@ -281,10 +282,12 @@ func newPromoteCmd() *cobra.Command {
 						}
 						// Tắt event của source ở đây (sau fence + catch-up), không phải lúc promote mới bắt đầu: promote
 						// lỗi trước fence thì source vẫn phục vụ ứng dụng và không được mất event.
-						stopSourceEvents(ctx, logger, fenceEndpoint)
+						schedulerWasOn := stopSourceEvents(ctx, logger, fenceEndpoint)
 						var sb strings.Builder
 						err := runApply(ctx, hookDB, objectsSet, objects.PhasePost, false, &sb)
 						fmt.Print(sb.String())
+						// For promote rollback: the triggers created and events enabled here, and the source scheduler.
+						promoter.RecordCutoverObjects(cutoverTriggers(objectsSet), cutoverEvents(objectsSet), schedulerWasOn)
 						if err != nil {
 							return fmt.Errorf("objects post phase (triggers + enable events): %v; fix the cause then re-run the same promote command (it resumes before opening writes; apply is idempotent)", err)
 						}
@@ -305,6 +308,7 @@ func newPromoteCmd() *cobra.Command {
 			}
 
 			p := promote.NewPromoter(cfg, stateStore, sourceDriver, targetDriver, sequences, logger)
+			promoter = p
 			if objectsHook != nil {
 				p.WithBeforeOpenWrites(objectsHook)
 			}
@@ -377,6 +381,7 @@ func newPromoteCmd() *cobra.Command {
 	cmd.Flags().StringVar(&promoteObjectsFrom, "objects-from", "", "Với --objects-post: đọc định nghĩa từ thư mục strand objects export (khi source không còn truy cập được)")
 	cmd.Flags().StringSliceVar(&promoteSchemas, "schemas", []string{"public"}, "Danh sách schema PostgreSQL chứa bảng và sequence cần promote")
 
+	cmd.AddCommand(newPromoteRollbackCmd())
 	return cmd
 }
 
@@ -392,17 +397,45 @@ func countEnable(s *objects.Set) int {
 
 // stopSourceEvents tắt event scheduler của source (đã fence) để event không còn ghi vào source cũ
 // (SET GLOBAL không ghi bảng, không vào binlog, chạy được cả dưới FTWRL). Lỗi chỉ cảnh báo: fence vẫn chặn ghi.
-func stopSourceEvents(ctx context.Context, logger *slog.Logger, fenceEndpoint string) {
+// Trả về true khi scheduler đang ON trước đó (promote rollback bật lại).
+func stopSourceEvents(ctx context.Context, logger *slog.Logger, fenceEndpoint string) bool {
 	if fenceEndpoint == "" || isPGDSN(fenceEndpoint) {
-		return
+		return false
 	}
 	db, err := sql.Open("mysql", fenceEndpoint)
 	if err != nil {
 		logger.Warn("cannot disable the source event scheduler", "error", err)
-		return
+		return false
 	}
 	defer db.Close()
+	wasOn, err := promote.SourceEventSchedulerOn(ctx, db)
+	if err != nil {
+		logger.Warn("cannot read the source event scheduler state", "error", err)
+	}
 	if _, err := db.ExecContext(ctx, "SET GLOBAL event_scheduler = OFF"); err != nil {
 		logger.Warn("cannot disable the source event scheduler (the fence still blocks writes)", "error", err)
+		return false
 	}
+	return wasOn
+}
+
+// cutoverTriggers / cutoverEvents: what the post phase creates (triggers) and enables (events) on the target.
+func cutoverTriggers(s *objects.Set) []string {
+	var out []string
+	for _, o := range s.Of(objects.KindTrigger) {
+		if o.Stmt != "" && o.Skipped == "" {
+			out = append(out, o.Qualified())
+		}
+	}
+	return out
+}
+
+func cutoverEvents(s *objects.Set) []string {
+	var out []string
+	for _, o := range s.Of(objects.KindEvent) {
+		if o.EnableStmt != "" && o.Skipped == "" {
+			out = append(out, o.Qualified())
+		}
+	}
+	return out
 }

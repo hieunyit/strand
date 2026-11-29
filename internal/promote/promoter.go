@@ -24,6 +24,60 @@ type Promoter struct {
 	sequences    []SequenceInfo
 	autoInc      []AutoIncCounter // counter AUTO_INCREMENT của source MySQL, đọc sau fence ở bước 4
 	beforeOpen   func(ctx context.Context) error
+	cutover      WriteBaseline // cutover objects recorded by the before-open hook (Triggers, Events, SourceEventSchedulerOn)
+}
+
+// RecordCutoverObjects notes what the before-open hook changed outside the data (triggers created and events
+// enabled on the target, the source event scheduler turned off), so a rollback can undo it.
+func (p *Promoter) RecordCutoverObjects(triggers, events []string, sourceEventSchedulerOn bool) {
+	p.cutover.Triggers = append([]string(nil), triggers...)
+	p.cutover.Events = append([]string(nil), events...)
+	p.cutover.SourceEventSchedulerOn = sourceEventSchedulerOn
+}
+
+// recordWriteBaseline saves the target's write counters (and the cutover objects) just before step 5 opens
+// writes, for promote rollback. Failing to record it does not stop the promote: a later rollback then cannot
+// prove the target took no writes and needs --force.
+func (p *Promoter) recordWriteBaseline(ctx context.Context) {
+	bs, ok := p.stateStore.(BaselineStore)
+	if !ok {
+		return
+	}
+	var b WriteBaseline
+	if wt, ok := p.targetDriver.(WriteTracker); ok {
+		var err error
+		if b, err = wt.WriteBaseline(ctx); err != nil {
+			b = WriteBaseline{Unavailable: err.Error()}
+		}
+	} else {
+		b.Unavailable = "the target driver has no write counters"
+	}
+	b.CapturedAt = time.Now().UTC()
+	b.Triggers, b.Events, b.SourceEventSchedulerOn = p.cutover.Triggers, p.cutover.Events, p.cutover.SourceEventSchedulerOn
+	// A re-run without the hook (or before it ran) keeps what an earlier run recorded.
+	if old, err := bs.LoadWriteBaseline(ctx, p.cfg.PipelineID); err == nil && old != nil {
+		b.Triggers = unionStrings(old.Triggers, b.Triggers)
+		b.Events = unionStrings(old.Events, b.Events)
+		b.SourceEventSchedulerOn = b.SourceEventSchedulerOn || old.SourceEventSchedulerOn
+	}
+	if b.Unavailable != "" {
+		p.logger.Warn("cannot read the target write counters: a later promote rollback will need --force", "reason", b.Unavailable)
+	}
+	if err := bs.SaveWriteBaseline(ctx, p.cfg.PipelineID, b); err != nil {
+		p.logger.Warn("cannot record the target write baseline: a later promote rollback will need --force", "error", err)
+	}
+}
+
+func unionStrings(a, b []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range append(append([]string(nil), a...), b...) {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // WithBeforeOpenWrites đăng ký hook chạy ngay trước khi mở quyền ghi ở bước 5 (sau catch-up và setval), ví dụ
@@ -246,6 +300,14 @@ func (p *Promoter) Run(ctx context.Context) (*Progress, error) {
 			SuggestedSequences: make(map[string]int64),
 			UpdatedAt:          time.Now(),
 		}
+	} else if progress.State == StateRolledBack {
+		// Rolled back earlier: Rollback cleared the steps and the decided sequence values; start again.
+		p.logger.Info("starting a new promote after a rollback", "pipeline", progress.PipelineID)
+		progress.Sequences = mergeSequences(progress.Sequences, p.sequences)
+		if progress.SuggestedSequences == nil {
+			progress.SuggestedSequences = make(map[string]int64)
+		}
+		progress.State = StatePromoting
 	} else {
 		p.logger.Info("resuming promote from interrupted step",
 			"pipeline", progress.PipelineID,
@@ -556,6 +618,7 @@ func (p *Promoter) Run(ctx context.Context) (*Progress, error) {
 				return progress, fmt.Errorf("pre-open hook failed, target writes NOT opened (target stays read-only): %w", err)
 			}
 		}
+		p.recordWriteBaseline(ctx)
 		if err := p.targetDriver.OpenWrites(ctx); err != nil {
 			return progress, fmt.Errorf("open target writes failed: %w", err)
 		}

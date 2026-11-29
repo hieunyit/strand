@@ -149,6 +149,36 @@
     </div>
   </form>
   {{end}}
+  {{if eq .Step "rolled_back"}}<section class="card" id="rollback-done"><div class="cardhead"><h2>Promote rolled back</h2><span class="badge st-synced">rolled back</span></div>
+    <p>The source accepts writes again and the target is read-only. Point the application back to the source.
+      {{if .Ctl.Running}}The pipeline keeps running and carries the source changes over.{{else}}The pipeline is stopped: start it to carry on from its checkpoint (no new seed).{{end}}</p>
+    {{with .Rollback}}{{if .Result.Forced}}<div class="alert alert-warn mt10" role="note"><b>Forced.</b> These target writes stay on the target only: {{range $i, $w := .Result.Writes.Tables}}{{if $i}}, {{end}}<span class="mono">{{$w.Table}}</span> ({{$w.Rows}}){{end}}{{if .Result.Writes.Unprovable}} {{.Result.Writes.Unprovable}}{{end}}. Run verify once the pipeline has caught up, then repair the rows that differ.</div>{{end}}{{end}}
+    {{if and (not .Ctl.Running) .CanOperate}}<div class="form-actions"><form class="act inline" data-action="start" data-pipeline="{{.Name}}" data-stay><button class="btn primary" type="submit">Start the pipeline</button></form></div>{{end}}
+  </section>{{end}}
+  {{if eq .Step "rollback_refused"}}<section class="card danger-card" id="rollback-refused"><div class="cardhead"><h2>Rollback refused: the target took writes</h2><span class="badge st-warning">exit 10 · nothing changed</span></div>
+    {{with .Rollback}}<p>{{.Message}}</p>
+    {{if .Result.Writes.Tables}}<div class="tablewrap mt10"><table class="data-table"><thead><tr><th scope="col">Target table</th><th scope="col" class="c-num">Rows written since promote</th></tr></thead><tbody>
+      {{range .Result.Writes.Tables}}<tr><td class="mono">{{.Table}}</td><td class="c-num mono">{{if .Rows}}{{.Rows}}{{else}}recreated or dropped{{end}}</td></tr>{{end}}
+    </tbody></table></div>{{end}}{{end}}
+    <p class="mt10">The source is still fenced and the target still accepts writes. Either move those writes to the source and roll back again, or use <b>Force roll back</b>: the writes stay on the target only and are not copied to the source.</p>
+  </section>{{end}}
+  {{if eq .Step "rollback_failed"}}<section class="card danger-card" id="rollback-failed"><div class="cardhead"><h2>Rollback failed</h2><span class="badge st-failed">failed</span></div>
+    <p>{{with .Rollback}}{{.Message}}{{else}}See the job output below.{{end}} Fix the cause and run the rollback again; it is safe to repeat.</p></section>{{end}}
+  {{if .CanAdmin}}<details class="advanced card" id="rollback"{{if or (eq .Step "done") (eq .Step "rollback_refused") (eq .Step "rollback_failed")}} open{{end}}><summary>Roll back a promote</summary>
+  <form class="act form-stack" id="rollback-form" data-action="promote-rollback" data-pipeline="{{.Name}}" data-stay>
+    <p class="form-section-desc">Lifts the source fence, holds the target read-only again and lets this pipeline carry on from its checkpoint. Refused (nothing changed) when the target took writes since promote opened it. Stop the application's writes to the target first. DSNs are not stored.</p>
+    <div class="field-grid">
+      <label class="field"><span class="field-label">Target DSN</span><input type="password" name="target_dsn" class="mono" autocomplete="off" placeholder="mysql://strand_admin:***@target:3306/strand"></label>
+      <label class="field"><span class="field-label">Source DSN (fence to lift)</span><input type="password" name="fence_dsn" class="mono" autocomplete="off" placeholder="mysql://strand_admin:***@source:3306/"></label>
+      <label class="field"><span class="field-label">App role <span class="opt">PG</span></span><input type="text" name="app_role" class="mono" value="{{index .Opts "app_role"}}" placeholder="app_rw"></label>
+      <label class="field"><span class="field-label">Schemas <span class="opt">PG</span></span><input type="text" name="schemas" value="{{index .Opts "schemas"}}" placeholder="public"></label>
+      <label class="field"><span class="field-label">Source app roles <span class="opt">PG: LOGIN again</span></span><input type="text" name="source_app_roles" value="{{index .Opts "source_app_roles"}}"></label>
+    </div>
+    <div class="form-actions">
+      <button class="btn danger" type="submit" data-do="promote-rollback" data-confirm="Roll back the promote of {{.Name}}? The old source accepts writes again and the target becomes read-only. Refused if the target took writes. Type the pipeline name to continue." data-retype="{{.Name}}"{{if not (index .Can "promote-rollback")}} disabled{{end}}>Roll back...</button>
+      <button class="btn danger" type="submit" data-do="promote-rollback-force" data-confirm="FORCED rollback of {{.Name}}: the writes the target took since promote stay on the target only and are NOT copied to the source. Type the pipeline name to continue." data-confirm2="Last chance. Those target writes will be left behind. Type the pipeline name again to roll back anyway." data-retype="{{.Name}}"{{if not (index .Can "promote-rollback-force")}} disabled{{end}}>Force roll back...</button>
+    </div>
+  </form></details>{{end}}
   {{if .Active}}<section class="card"><div class="danger-row"><p class="muted small">Promote progress stays saved in <code>_strand_promote</code>; a later run resumes it.</p>
     <form class="act inline" data-action="promote-abort" data-pipeline="{{.Name}}" data-stay data-confirm="Close the promote wizard? Promote progress stays saved in _strand_promote; a later run resumes it."><button class="btn" type="submit">Close the wizard</button></form></div></section>{{end}}
 {{end}}

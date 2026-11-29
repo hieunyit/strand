@@ -994,7 +994,7 @@ strand promote --pipeline billing --engine pg \
 - **Fence PostgreSQL** gồm: `default_transaction_read_only` cho toàn server, ngắt session đang mở, `NOLOGIN` cho role trong `--source-app-roles`. Superuser luôn ghi được. Role ứng dụng **không** khai báo trong `--source-app-roles` có thể tự `SET default_transaction_read_only = off`. Vì vậy luôn khai báo mọi role ứng dụng ghi vào source.
 - **Strand chứng minh không còn commit nào sau fence** bằng marker trong log (PG: `pg_logical_emit_message`; MySQL: `gtid_executed`). Nếu không fence được, hoặc mất kết nối source sau khi fence, Strand dừng exit 10 và chờ người vận hành quyết định, không tự promote. Web có màn hình riêng cho quyết định này.
 - **Split-brain vẫn có thể xảy ra ngoài tầm Strand:** khi ứng dụng còn ghi vào source cũ bằng quyền cao hơn fence, hoặc khi bạn xác nhận `--source-fenced-externally` mà source thật ra vẫn nhận ghi. Ghi vào source cũ sau thời điểm đó không được chép sang target.
-- **Không có đồng bộ ngược.** Sau promote, source cũ không nhận thay đổi từ target. Muốn quay lại thì cần một pipeline mới theo chiều ngược.
+- **Không có đồng bộ ngược.** Sau promote, source cũ không nhận thay đổi từ target. Quay lại source khi target **chưa nhận ghi nào**: `strand promote rollback` (dưới đây). Target đã nhận ghi mà vẫn muốn giữ chúng: cần một pipeline mới theo chiều ngược.
 
 Trước khi promote:
 
@@ -1009,6 +1009,28 @@ Trước khi promote:
 3. Chạy lại cùng lệnh, thêm `--source-fenced-externally`.
 
 **Source mất kết nối ngay sau khi Strand fence xong:** Strand không chứng minh được target đã apply hết phần log còn lại, nên promote dừng ở bước 3 với exit 10 `promote_needs_decision`. Thông báo kèm vị trí đã apply ở target và giá trị gợi ý cho sequence độc lập (lần đồng bộ cuối cộng biên, dạng JSON của `--override-sequences`). Hai cách tiếp tục: chờ source quay lại rồi chạy lại cùng lệnh (bước 3 kiểm lại catch-up); hoặc xác nhận failover bằng `--source-fenced-externally` (chấp nhận có thể thiếu giao dịch chưa apply) kèm `--override-sequences` với giá trị bằng hoặc cao hơn gợi ý.
+
+#### Hoàn tác promote (`strand promote rollback`)
+
+Đưa ứng dụng về lại source khi promote xong mà phát hiện vấn đề. Rollback gỡ fence ở source, giữ target chỉ đọc lại như lúc đồng bộ, và để pipeline chạy tiếp từ checkpoint (không cần seed lại).
+
+```bash
+# Dừng ghi của ứng dụng vào target và trỏ ứng dụng về source trước.
+strand promote rollback -c /etc/strand/orders.yaml \
+  --target "mysql://strand_admin:***@10.0.0.21:3306/strand" --fence "mysql://strand_admin:***@10.0.0.11:3306/"
+# PG: thêm --app-role, --schemas như lúc promote, và --source-app-roles để LOGIN lại các role bị NOLOGIN.
+```
+
+- **Chỉ tự động khi target chưa nhận ghi nào kể từ lúc promote mở ghi.** Ngay trước khi mở ghi (bước 5), promote lưu bộ đếm ghi theo bảng của target vào `_strand_promote_writes`: MySQL đọc `performance_schema.table_io_waits_summary_by_table` và table id của InnoDB (bắt được `TRUNCATE`); PostgreSQL đọc `pg_stat_user_tables` và `relfilenode`. Bảng `_strand_*` không tính.
+- Target đã nhận ghi: rollback dừng exit 10 `promote_rollback_target_written`, liệt kê từng bảng và số row, **không thay đổi gì** (target vẫn mở ghi, source vẫn bị fence). Không chứng minh được target chưa nhận ghi (promote bằng bản Strand cũ, `performance_schema` tắt, target khởi động lại, thống kê bị reset) cũng dừng exit 10.
+- `--force`: rollback dù target đã nhận ghi. Các ghi đó **chỉ nằm ở target**, không được chép về source; row trùng khóa sẽ bị pipeline ghi đè khi source đổi row đó. Sau khi pipeline bắt kịp, chạy `strand verify` rồi `strand repair` cho phần khác biệt.
+- Thứ tự: giữ target chỉ đọc (PG: ngắt session của `--app-role`) → kiểm ghi → bỏ trigger và tắt event mà `--objects-post` đã tạo trên target (chúng sẽ chạy lần nữa trên row được replicate) → gỡ fence source (MySQL: `read_only`/`super_read_only` OFF, bật lại `event_scheduler` nếu promote đã tắt; PG: `ALTER SYSTEM RESET default_transaction_read_only`, `LOGIN` cho `--source-app-roles`) → ghi trạng thái `rolled_back` vào `_strand_promote`. Chạy lại an toàn; lần promote sau bắt đầu lại từ bước 1 và tính lại mọi sequence.
+- Promote dừng giữa chừng (chưa mở ghi target, ví dụ đang chờ quyết định exit 10) cũng rollback được: chỉ gỡ fence, không cần kiểm ghi.
+- Lần ghi bị hủy vẫn được tính (PG `n_tup_ins` và MySQL `COUNT_INSERT` đếm cả transaction rollback), nên rollback có thể từ chối khi ứng dụng chỉ mới thử ghi; kiểm lại rồi dùng `--force`.
+- PostgreSQL gửi thống kê trễ tới 10 giây: lúc promote mở ghi và lúc rollback, Strand chờ bộ đếm đứng yên 11 giây (promote PG lâu thêm chừng đó).
+- Rollback cần source truy cập được; source chết thì không có gì để quay về.
+- Quyền: tài khoản promote ở target MySQL cần `PROCESS` (đọc table id của InnoDB) và `SELECT` trên `performance_schema`.
+- Web: trang Promote của pipeline, mục **Roll back**: gõ tên pipeline. Khi bị từ chối, trang liệt kê bảng đã ghi; nút **Force roll back** gõ tên hai lần. Sau rollback, bấm **Start** nếu pipeline đang dừng.
 
 ### 7.10b `objects` (MySQL/MariaDB → MySQL)
 
@@ -1259,6 +1281,7 @@ Trạng thái lưu trong bảng `wizards`: tải lại trang hoặc khởi độ
 2. **Promote**: chỉ sau khi bước 1 thoát 0; gõ lại tên pipeline một lần. Chạy cùng lệnh không có `--dry-run`. Tùy chọn: `--catchup-timeout`, `--fence-timeout`, `--peak-rate`, `--sync-interval`, `--app-role`, `--source-app-roles`, `--schemas`, `--objects-post`, `--override-sequences`.
 3. **Cần quyết định (exit 10 `promote_needs_decision`)**: trang nêu lý do dừng (không fence được source; source mất kết nối sau fence; hoặc chỉ thiếu giá trị sequence độc lập), source đã bị fence hay chưa, vị trí đã apply ở target, việc nên làm cho đúng trường hợp đó và bảng sequence gợi ý. Nút **Use these values in Override sequences** điền JSON gợi ý vào ô `override_sequences` (chưa chạy gì; xem lại rồi mới bấm Promote/Failover). Khối "PROMOTE NEEDS OPERATOR DECISION" nguyên văn của CLI nằm trong mục **CLI report**. Các lựa chọn: cô lập source bằng cách khác rồi bấm **Failover**; chỉ cần giá trị sequence thì chạy Promote lại với `override_sequences`; hoặc đóng wizard (tiến độ vẫn nằm trong `_strand_promote`, lần chạy sau tiếp tục). **Failover** (`--source-fenced-externally`) có hộp thoại riêng giải thích rủi ro và phải gõ lại tên pipeline **hai lần** (hai hộp thoại liên tiếp); không dùng được nếu CLI chưa dừng bằng exit 10.
 4. Sau khi xong: chuyển ứng dụng sang target rồi bấm Stop pipeline (promote giữ `sync` chạy).
+5. **Roll back a promote** (mục 7.10, `strand promote rollback`): nhập lại hai DSN, gõ tên pipeline. Bị từ chối (exit 10) thì trang liệt kê bảng target đã nhận ghi và mở nút **Force roll back** (gõ tên hai lần). Xong thì trang báo source ghi được, target chỉ đọc, và có nút **Start the pipeline** khi pipeline đang dừng.
 
 DSN target (`--target`) và DSN source để fence (`--fence`, tùy chọn khi failover vì source đã chết) do người dùng nhập mỗi lần chạy, **không bao giờ lưu**; web truyền chúng cho tiến trình con `strand promote` qua biến môi trường `STRAND_PROMOTE_TARGET_DSN` / `STRAND_PROMOTE_FENCE_DSN` (không qua đối số, nên không hiện trong `ps`), và không ghi vào audit log hay lịch sử job (`--target=<env>`). Chạy CLI tay cũng dùng được hai biến này thay cho `--target` / `--fence`. Dùng tài khoản promote (ví dụ `strand_admin`, mục 7.10), không dùng tài khoản replication. Trạng thái wizard lưu trong bảng `wizards` (không có DSN). Mọi bước đi qua `POST .../actions/<action>` (docs/WEB-API.md §4.4), có audit và dùng chung quy tắc một job mỗi pipeline.
 
@@ -1418,6 +1441,7 @@ Exit 1 là lỗi tạm, nên tự restart. Exit 2–5 và 10 cần người xem.
 | 3 | `table_target_changed` | `tables.rename` đổi bảng đích của bảng đã bootstrap xong | Trả lại `rename`, hoặc bootstrap lại bảng vào đích mới (thông báo nêu cách) |
 | 3 | `bootstrap_retention_risk` | `strand plan`: ETA chế độ A vượt 50% retention binlog | Seed (chế độ B), tăng retention, hoặc `--force` |
 | 3 | `objects_unsupported` | `strand objects` với cặp không phải MySQL/MariaDB → MySQL | — |
+| 3 | `promote_not_found` | `promote rollback` không thấy promote nào của pipeline trên target (`_strand_promote`) | Kiểm `--pipeline` / `--target` |
 | 3 | `doctor_failed` | `strand doctor` tìm thấy ít nhất một vấn đề mức `error` | Sửa theo dòng `fix:` của từng vấn đề (mục 7.1a) |
 | 4 | `pipeline_locked`, `fenced` | Instance khác cùng `name` đang chạy hoặc đã thay thế; `repair fix` khi `sync` đang chạy | Bảo đảm chỉ một instance |
 | 4 | `pipeline_paused` | `verify` khi pipeline đang `pause` (không apply nên không kiểm lại được row lệch) | `strand resume` hoặc dừng pipeline, rồi verify lại |
@@ -1429,6 +1453,7 @@ Exit 1 là lỗi tạm, nên tự restart. Exit 2–5 và 10 cần người xem.
 | 10 | `schema_change_manual` | `schema approve` gặp dòng `-- MANUAL:` | Áp tay ở target rồi chạy lại `sync` (mục 3.4) |
 | 10 | `missing_pk` | DDL làm bảng mất khóa dùng được | Thêm khóa ở source theo gợi ý (mục 5.1) |
 | 10 | `promote_needs_decision` | Promote không fence được source, hoặc source mất kết nối sau fence (không kiểm được catch-up, không đọc được sequence) | Cô lập source / chờ source quay lại, chạy lại với `--source-fenced-externally` (và `--override-sequences` theo gợi ý) |
+| 10 | `promote_rollback_target_written` | `promote rollback`: target đã nhận ghi từ lúc promote mở ghi (liệt kê bảng), hoặc không chứng minh được là chưa; không thay đổi gì | Chuyển các ghi đó về source rồi chạy lại, hoặc `--force` (chúng chỉ còn ở target) (mục 7.10) |
 
 ---
 

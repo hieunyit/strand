@@ -26,6 +26,8 @@ const (
 	ErrInsufficientPrivilege = "insufficient_privilege"
 	ErrSeedInvariantFailed   = "seed_invariant_failed"
 	ErrPrereleaseTool        = "prerelease_tool"
+	// ErrPromoteNotFound: promote rollback found no promote of the pipeline on the target.
+	ErrPromoteNotFound = "promote_not_found"
 	// ErrTargetNotTransactional: bảng đích hoặc bảng _strand_* trên target MySQL không dùng InnoDB,
 	// nên ghi dữ liệu và checkpoint không nằm chung một transaction (review R26).
 	ErrTargetNotTransactional = "target_not_transactional"
@@ -52,7 +54,10 @@ const (
 
 	// Exit 10: Dừng chờ người vận hành
 	ErrPromoteNeedsDecision = "promote_needs_decision"
-	ErrSchemaChangePending  = "schema_change_pending"
+	// ErrPromoteRollbackTargetWritten: promote rollback refused because the target took writes since
+	// promote opened it (or that cannot be proven); --force accepts leaving them on the target only.
+	ErrPromoteRollbackTargetWritten = "promote_rollback_target_written"
+	ErrSchemaChangePending          = "schema_change_pending"
 )
 
 // Error mang mã lỗi spec và exit code tương ứng

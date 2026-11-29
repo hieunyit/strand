@@ -36,6 +36,10 @@ const (
 	ActPromoteRun      = "promote-run"
 	ActPromoteFailover = "promote-failover"
 	ActPromoteAbort    = "promote-abort"
+	// Promote rollback: unfence the source, hold the target read-only (strand promote rollback). The forced
+	// variant (--force) is offered only after a refusal and needs the pipeline name typed twice.
+	ActPromoteRollback      = "promote-rollback"
+	ActPromoteRollbackForce = "promote-rollback-force"
 
 	ActSeedBegin = "seed-begin"
 	ActSeedPlan  = "seed-plan"
@@ -57,6 +61,11 @@ const (
 	stProRunning  = "running"  // job promote đang chạy
 	stProDecision = "decision" // exit 10: chờ người vận hành quyết định
 	stProFailed   = "failed"   // promote thoát khác 0 và 10: có thể chạy lại (CLI tiếp từ bước dở)
+	// promote rollback
+	stProRollingBack     = "rolling_back"     // job rollback đang chạy
+	stProRollbackRefused = "rollback_refused" // exit 10: target đã nhận ghi (hoặc không chứng minh được); --force mở
+	stProRollbackFailed  = "rollback_failed"  // rollback lỗi khác: chạy lại được
+	stProRolledBack      = "rolled_back"      // xong: source ghi được, target chỉ đọc (kết thúc wizard)
 	// chung
 	stDone    = "done"
 	stAborted = "aborted"
@@ -84,7 +93,9 @@ type wizardState struct {
 	History  []wizardEvent     `json:"history,omitempty"`
 }
 
-func (st *wizardState) active() bool { return st != nil && st.Step != stDone && st.Step != stAborted }
+func (st *wizardState) active() bool {
+	return st != nil && st.Step != stDone && st.Step != stAborted && st.Step != stProRolledBack
+}
 
 func (st *wizardState) event(now time.Time, step, result, job string, exit *int) {
 	st.History = append(st.History, wizardEvent{Time: now.UTC(), Step: step, Result: result, JobID: job, Exit: exit})
@@ -136,7 +147,7 @@ func (s *Server) syncWizard(st *wizardState) {
 		return
 	}
 	switch st.Step {
-	case stRepVerify, stProPlanning, stProRunning:
+	case stRepVerify, stProPlanning, stProRunning, stProRollingBack:
 	default:
 		return
 	}
@@ -168,6 +179,15 @@ func (s *Server) syncWizard(st *wizardState) {
 			st.Step = stProDecision
 		default:
 			st.Step = stProFailed
+		}
+	case stProRollingBack:
+		switch {
+		case ok && jobSucceeded(j):
+			st.Step = stProRolledBack
+		case ok && !j.Cancelled && exit != nil && *exit == 10:
+			st.Step = stProRollbackRefused
+		default:
+			st.Step = stProRollbackFailed
 		}
 	}
 	st.event(s.now(), prev, "job finished", st.JobID, exit)
@@ -240,6 +260,15 @@ func (s *Server) registerWizards() {
 	}})
 	a.Register(Action{Name: ActPromoteAbort, Run: func(ctx context.Context, srv *Server, req ActionRequest) (ActionResult, error) {
 		return srv.wizAbort(req, "promote")
+	}})
+	a.Register(Action{Name: ActPromoteRollback, ConfirmName: true, SecretArgs: secret, Run: func(ctx context.Context, srv *Server, req ActionRequest) (ActionResult, error) {
+		return srv.wizPromoteRollback(ctx, req, false)
+	}})
+	a.Register(Action{Name: ActPromoteRollbackForce, ConfirmName: true, SecretArgs: secret, Run: func(ctx context.Context, srv *Server, req ActionRequest) (ActionResult, error) {
+		if req.Args["confirm_name2"] != req.Pipeline.Name {
+			return ActionResult{}, BadRequest("a forced rollback needs the pipeline name typed a second time (confirm_name2)")
+		}
+		return srv.wizPromoteRollback(ctx, req, true)
 	}})
 	// The seed wizard only moved its saved step and reported "plan verified", "seed applied"
 	// and "replication active" without running anything (review P1). Seeding restores onto
@@ -604,6 +633,99 @@ func (s *Server) wizPromoteRun(ctx context.Context, req ActionRequest, failover 
 	return ActionResult{Message: kind + " job started", JobID: id}, nil
 }
 
+// rollbackArgs builds argv for `strand promote rollback`: DSNs through the environment, never argv.
+func rollbackArgs(p *Pipeline, a map[string]string, force bool) (argv, display, secretEnv []string, opts map[string]string, err error) {
+	if p.Cfg == nil {
+		return nil, nil, nil, nil, BadRequest("pipeline config is not readable: %s", p.CfgErr)
+	}
+	target, fence := strings.TrimSpace(a["target_dsn"]), strings.TrimSpace(a["fence_dsn"])
+	for _, d := range []struct{ n, v string }{{"target_dsn", target}, {"fence_dsn", fence}} {
+		if d.v == "" {
+			return nil, nil, nil, nil, BadRequest("%s is required: rollback holds the target read-only and lifts the fence of the source", d.n)
+		}
+		if len(d.v) > 4096 || strings.IndexFunc(d.v, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+			return nil, nil, nil, nil, BadRequest("%s has invalid characters", d.n)
+		}
+	}
+	id := p.Cfg.Name
+	if id == "" {
+		id = p.Name
+	}
+	engine := "mysql"
+	switch strings.ToLower(p.Cfg.Target.Kind) {
+	case "postgres", "postgresql", "pg":
+		engine = "pg"
+	}
+	argv = []string{"promote", "rollback", "-c", p.ConfigPath, "--pipeline=" + id, "--engine=" + engine}
+	display = append(append([]string(nil), argv...), "--target=<env>", "--fence=<env>")
+	secretEnv = []string{"STRAND_PROMOTE_TARGET_DSN=" + target, "STRAND_PROMOTE_FENCE_DSN=" + fence}
+	opts = map[string]string{}
+	for _, o := range []struct{ key, flag string }{{"app_role", "app-role"}, {"schemas", "schemas"}, {"source_app_roles", "source-app-roles"}} {
+		v := strings.TrimSpace(a[o.key])
+		if v == "" {
+			continue
+		}
+		if !identsRE.MatchString(v) {
+			return nil, nil, nil, nil, BadRequest("invalid %s", o.key)
+		}
+		if engine != "pg" && o.key != "source_app_roles" {
+			continue // PostgreSQL target only
+		}
+		argv, display = append(argv, "--"+o.flag+"="+v), append(display, "--"+o.flag+"="+v)
+		opts[o.key] = v
+	}
+	if force {
+		argv, display = append(argv, "--force"), append(display, "--force")
+	}
+	return argv, display, secretEnv, opts, nil
+}
+
+// wizPromoteRollback starts `strand promote rollback` (force: after a refusal only).
+func (s *Server) wizPromoteRollback(ctx context.Context, req ActionRequest, force bool) (ActionResult, error) {
+	p := req.Pipeline
+	defer wizLock("promote", p.Name)()
+	st, err := s.wizLoad("promote", p.Name)
+	if err != nil {
+		return ActionResult{}, &ActionError{Status: 500, Msg: err.Error()}
+	}
+	s.syncWizard(st)
+	if st.active() && (st.Step == stProPlanning || st.Step == stProRunning || st.Step == stProRollingBack) {
+		return ActionResult{}, Conflict("a promote job is running; wait for it to finish")
+	}
+	if force && !(st.active() && st.Step == stProRollbackRefused) {
+		return ActionResult{}, Conflict("a forced rollback is offered only after a rollback was refused (exit 10): wizard step is %q", stepOf(st))
+	}
+	argv, display, secretEnv, opts, err := rollbackArgs(p, req.Args, force)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	now := s.now().UTC()
+	if !st.active() {
+		st = &wizardState{Kind: "promote", Pipeline: p.Name, Created: now, Updated: now}
+	}
+	kind := "promote-rollback"
+	if force {
+		kind = "promote-rollback-force"
+	}
+	id, err := s.startWizardJob(ctx, p, kind, argv, display, secretEnv...)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	for k, v := range opts {
+		if st.Opts == nil {
+			st.Opts = map[string]string{}
+		}
+		st.Opts[k] = v
+	}
+	prev := st.Step
+	st.Step, st.JobID, st.JobDone, st.LastExit, st.Failover = stProRollingBack, id, false, nil, false
+	st.event(now, kind, "job started (from "+prev+")", id, nil)
+	if err := s.wizSave(st); err != nil {
+		return ActionResult{JobID: id}, &ActionError{Status: 500, Msg: "job started but saving wizard state failed: " + err.Error()}
+	}
+	return ActionResult{Message: kind + " job started", JobID: id}, nil
+}
+
 // ---- view (trang + REST) ----
 
 type wizardStep struct {
@@ -614,29 +736,31 @@ type wizardStep struct {
 }
 
 type wizardView struct {
-	Kind     string            `json:"kind"`
-	Pipeline string            `json:"pipeline"`
-	State    *wizardState      `json:"state"`
-	Active   bool              `json:"active"`
-	Step     string            `json:"step"`
-	Steps    []wizardStep      `json:"steps"`
-	Job      *JobStatus        `json:"job,omitempty"`
-	Output   string            `json:"output_tail,omitempty"`
-	Running  bool              `json:"pipeline_running"`
-	Lag      *float64          `json:"lag_seconds,omitempty"`
-	LagOK    bool              `json:"lag_ok"`
-	LagNote  string            `json:"lag_note,omitempty"`
-	Thr      float64           `json:"lag_threshold"`
-	Decision string            `json:"decision,omitempty"`        // phần CLI in khi exit 10, nguyên văn
-	Dec      *promoteDecision  `json:"decision_detail,omitempty"` // bản có cấu trúc của exit 10 (dòng STRAND_PROMOTE_DECISION)
-	PlanInfo string            `json:"promote_state,omitempty"`
-	Engine   string            `json:"engine,omitempty"`
-	Opts     map[string]string `json:"opts"`
-	Name     string            `json:"-"`
-	View     PipelineView      `json:"-"`
-	Ctl      Controls          `json:"-"`
-	Head     HeadInfo          `json:"-"`
-	Can      map[string]bool   `json:"can"` // action nào hợp lệ ở bước hiện tại (UI)
+	Kind     string           `json:"kind"`
+	Pipeline string           `json:"pipeline"`
+	State    *wizardState     `json:"state"`
+	Active   bool             `json:"active"`
+	Step     string           `json:"step"`
+	Steps    []wizardStep     `json:"steps"`
+	Job      *JobStatus       `json:"job,omitempty"`
+	Output   string           `json:"output_tail,omitempty"`
+	Running  bool             `json:"pipeline_running"`
+	Lag      *float64         `json:"lag_seconds,omitempty"`
+	LagOK    bool             `json:"lag_ok"`
+	LagNote  string           `json:"lag_note,omitempty"`
+	Thr      float64          `json:"lag_threshold"`
+	Decision string           `json:"decision,omitempty"`        // phần CLI in khi exit 10, nguyên văn
+	Dec      *promoteDecision `json:"decision_detail,omitempty"` // bản có cấu trúc của exit 10 (dòng STRAND_PROMOTE_DECISION)
+	// Rollback: report of the last `strand promote rollback` job (line STRAND_PROMOTE_ROLLBACK).
+	Rollback *promote.RollbackReport `json:"rollback,omitempty"`
+	PlanInfo string                  `json:"promote_state,omitempty"`
+	Engine   string                  `json:"engine,omitempty"`
+	Opts     map[string]string       `json:"opts"`
+	Name     string                  `json:"-"`
+	View     PipelineView            `json:"-"`
+	Ctl      Controls                `json:"-"`
+	Head     HeadInfo                `json:"-"`
+	Can      map[string]bool         `json:"can"` // action nào hợp lệ ở bước hiện tại (UI)
 }
 
 const decisionMarker = "=== PROMOTE NEEDS OPERATOR DECISION ==="
@@ -725,6 +849,11 @@ func (s *Server) wizardView(ctx context.Context, p *Pipeline, kind string) (wiza
 				}
 				if j.Kind == "promote-plan" {
 					v.PlanInfo = promoteStateFrom(text)
+				}
+				if strings.HasPrefix(j.Kind, "promote-rollback") && !j.Running {
+					if r, ok := promote.ParseRollbackReport(text); ok {
+						v.Rollback = &r
+					}
 				}
 			}
 		}
@@ -854,6 +983,8 @@ func (s *Server) promoteSteps(v *wizardView) {
 	v.Can[ActPromotePlan] = !busy && (!v.Active || has(stProPlan, stProReady, stProDecision, stProFailed))
 	v.Can[ActPromoteRun] = !busy && has(stProReady, stProDecision, stProFailed)
 	v.Can[ActPromoteFailover] = !busy && step == stProDecision
+	v.Can[ActPromoteRollback] = !busy
+	v.Can[ActPromoteRollbackForce] = !busy && step == stProRollbackRefused
 }
 
 type wizardPage struct {

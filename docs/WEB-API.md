@@ -623,6 +623,8 @@ Trạng thái wizard lưu trong DB (một bản ghi cho mỗi `<repair|promote>`
 | `promote-run` | `confirm_name`; bước `ready`, `decision` hoặc `failed` | Job `promote`: cùng argv không `--dry-run` |
 | `promote-failover` | `confirm_name` **và** `confirm_name2` (cùng bằng tên pipeline); chỉ ở bước `decision`; `fence_dsn` tùy chọn | Job `promote-failover`: như `promote-run` thêm `--source-fenced-externally` |
 | `promote-abort` | như `repair-abort` | Đóng wizard (tiến độ promote vẫn nằm trong `_strand_promote`) |
+| `promote-rollback` | `confirm_name`, `target_dsn`, `fence_dsn`; tùy chọn `app_role`, `schemas`, `source_app_roles` | Job `promote-rollback`: `strand promote rollback` (DSN qua biến môi trường). Exit 10 → bước `rollback_refused`, `GET /api/v1/pipelines/{name}/promote` trả `rollback` (bảng đã ghi) |
+| `promote-rollback-force` | như trên, thêm `confirm_name2`; chỉ ở bước `rollback_refused` | Như trên với `--force` |
 
 **Seed** không còn chạy từ Web: wizard cũ chỉ đổi bước đã lưu và báo thành công mà không chạy gì. `seed-begin`, `seed-plan`, `seed-apply`, `seed-start` trả **501** ("seeding is not available in the Web console; nothing was run...") và không chạy gì; dùng `strand seed plan` / `strand seed apply` trên máy tới được target (USAGE.md). `seed-abort` vẫn đóng trạng thái wizard seed còn lại từ bản cũ. `GET /api/v1/pipelines/{name}/seed` vẫn trả trạng thái đó; trang `/pipelines/{name}/seed` chuyển về trang pipeline (303).
 
