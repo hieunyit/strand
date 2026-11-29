@@ -24,6 +24,16 @@ jobs:
         with:
           name: unit-${{ github.sha }}
           path: unit-*.log
+  tla:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Model-check the TLA+ specs and their seeded-bug variants
+        run: bash tla/run.sh all
   integration:
     runs-on: ubuntu-latest
     steps:

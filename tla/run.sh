@@ -5,6 +5,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+TLA2TOOLS_VERSION=1.7.4
+TLA2TOOLS_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+
 # Tìm tla2tools.jar
 JAR="${TLA2TOOLS_JAR:-}"
 if [ -z "$JAR" ] || [ ! -f "$JAR" ]; then
@@ -13,9 +16,16 @@ if [ -z "$JAR" ] || [ ! -f "$JAR" ]; then
   elif [ -f "$HOME/.local/lib/tla2tools.jar" ]; then
     JAR="$HOME/.local/lib/tla2tools.jar"
   else
-    echo "Tải tla2tools.jar về $HOME/.local/lib/..."
+    # Bản phát hành cố định, kiểm sha256 (v1.8.0 là bản pre-release được cập nhật liên tục).
+    echo "Tải tla2tools.jar v$TLA2TOOLS_VERSION về $HOME/.local/lib/..."
     mkdir -p "$HOME/.local/lib"
-    curl -sL -o "$HOME/.local/lib/tla2tools.jar" "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
+    curl -fsSL -o "$HOME/.local/lib/tla2tools.jar.tmp" "https://github.com/tlaplus/tlaplus/releases/download/v$TLA2TOOLS_VERSION/tla2tools.jar"
+    echo "$TLA2TOOLS_SHA256  $HOME/.local/lib/tla2tools.jar.tmp" | sha256sum -c - >/dev/null || {
+      echo "tla2tools.jar: sha256 không khớp" >&2
+      rm -f "$HOME/.local/lib/tla2tools.jar.tmp"
+      exit 1
+    }
+    mv "$HOME/.local/lib/tla2tools.jar.tmp" "$HOME/.local/lib/tla2tools.jar"
     JAR="$HOME/.local/lib/tla2tools.jar"
   fi
 fi
