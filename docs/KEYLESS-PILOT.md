@@ -1,5 +1,9 @@
 # Pilot CDC keyless và phục hồi backup
 
+Cập nhật: 2026-11-29, ứng với nhánh `main` (commit d681703).
+
+Các số đo trong tài liệu này được chạy trước 2026-11-23, trên mã của commit 87f06f7 (commit đưa tài liệu vào). Writer PostgreSQL đổi kế hoạch MERGE ở d1bfdc8 và đường bộ nhớ reader → writer đổi ở b1e4f03 (2026-11-27/28); số đo CDC đầu cuối và RSS chưa được chạy lại sau đó. Hai bản vá ứng viên trong `tools/bench/` vẫn chưa vào writer mặc định.
+
 ## Đối soát và chuyển ghi
 
 - Xác định cặp engine, phiên bản, bảng, ánh xạ, checkpoint seed và người chịu trách nhiệm duyệt chuyển ghi. Chạy `strand validate -c pipeline.yaml` trước khi bắt đầu. Với nguồn PostgreSQL, kiểm tra `REPLICA IDENTITY FULL` cho các bảng keyless.
@@ -94,7 +98,7 @@ Hai bản PostgreSQL logical dump chứa cùng 5.000 hàng và dùng cùng cấu
 
 ## Diễn tập metadata Web tại lab
 
-Trên PostgreSQL 17, dùng `strand web init` để tạo metadata, khởi động một Web instance, ghi policy mốc rồi dump bằng `pg_dump -Fc`. Ghi thêm policy sau mốc dump, dừng Web và dùng `pg_restore --exit-on-error` để nạp dump vào database mới. Khởi động lại Web với cùng khóa `STRAND_WEB_SECRET_KEY`, cấu hình cũ và DSN mới. Bản dump 73.314 byte phục hồi đủ 22 migration, admin và policy mã hóa tại mốc dump. Policy ghi sau dump vắng mặt như dự kiến. `/healthz` xác nhận Web active và lease đổi từ epoch 1 sang 2 sau 31,04 giây kể từ lúc bắt đầu restore. Thời gian này bao gồm chờ lease mặc định 30 giây. Kết quả thuộc fixture lab và mất dữ liệu sau mốc dump được kiểm bằng hai bản ghi đánh dấu.
+Trên PostgreSQL 17, dùng `strand web init` để tạo metadata, khởi động một Web instance, ghi policy mốc rồi dump bằng `pg_dump -Fc`. Ghi thêm policy sau mốc dump, dừng Web và dùng `pg_restore --exit-on-error` để nạp dump vào database mới. Khởi động lại Web với cùng khóa `STRAND_WEB_SECRET_KEY`, cấu hình cũ và DSN mới. Bản dump 73.314 byte phục hồi đủ 22 migration (số migration lúc đo; nay `internal/web/store/migrations` có 24), admin và policy mã hóa tại mốc dump. Policy ghi sau dump vắng mặt như dự kiến. `/healthz` xác nhận Web active và lease đổi từ epoch 1 sang 2 sau 31,04 giây kể từ lúc bắt đầu restore. Thời gian này bao gồm chờ lease mặc định 30 giây. Kết quả thuộc fixture lab và mất dữ liệu sau mốc dump được kiểm bằng hai bản ghi đánh dấu.
 
 ## Hợp đồng CDC keyless theo engine
 
@@ -105,7 +109,7 @@ Trên PostgreSQL 17, dùng `strand web init` để tạo metadata, khởi độn
 | MySQL → PostgreSQL | Binlog ROW/FULL. Dùng giá trị đã chuẩn hóa theo kiểu chuyển đổi đã được validate. | So từng cột bằng `IS NOT DISTINCT FROM`. Collation đích phải deterministic. | Subquery chọn một cặp `(tableoid, ctid)`, kiểm đúng một hàng. |
 | PostgreSQL → PostgreSQL | pgoutput với `REPLICA IDENTITY FULL` và ảnh trước đầy đủ. TOAST không đổi ở ảnh sau được giữ nguyên ở đích. | So NULL-safe và từ chối collation nondeterministic hoặc citext. Dùng cùng cặp định danh vật lý cho bảng partitioned. | Subquery chọn một cặp `(tableoid, ctid)`, kiểm đúng một hàng. |
 
-Keyless dùng dữ liệu đã seed. Các kiểu hình học hoặc kiểu thiếu phép so đáng tin cậy bị từ chối. Float mặc định bị từ chối và cần opt-in `tables.keyless_allow_float`. Các kiểu được ánh xạ qua engine khác vẫn phải đạt kiểm tra mapping của pipeline.
+Keyless dùng dữ liệu đã seed: snapshot logic cho bảng keyless bị từ chối trước khi ghi checkpoint (1c9ba1e), và `strand plan` báo bảng chặn bootstrap (4043224). Với MySQL/MariaDB → MySQL, `bootstrap.auto_seed: true` tự nạp bảng keyless và nhóm FK trong một ảnh nhất quán rồi chạy CDC (1d5ca99; điều kiện xem `docs/USAGE.md` và `docs/MARIADB-MIGRATION.md`). Các kiểu hình học hoặc kiểu thiếu phép so đáng tin cậy bị từ chối. Float mặc định bị từ chối và cần opt-in `tables.keyless_allow_float`. Các kiểu được ánh xạ qua engine khác vẫn phải đạt kiểm tra mapping của pipeline.
 
 Reader chuyển ảnh hàng tới assembler. Assembler giữ dữ liệu đầy đủ của một transaction, tạo khóa xung đột hằng theo bảng keyless và có thể spill payload. Scheduler giữ thứ tự cho các giao dịch chạm cùng bảng keyless, kể cả giao dịch chạm thêm một bảng có khóa. Writer ghi dữ liệu và checkpoint bền trong cùng transaction đích. Ảnh hàng bị thiếu dừng ở assembler trước khi giao việc cho writer. Ảnh trước không tìm thấy ở đích trả `keyless_row_missing`, hủy toàn bộ transaction đích. Với UPDATE đã xác nhận ảnh trước bằng ảnh sau, writer kiểm sự tồn tại mà không sửa dữ liệu. Restart bỏ qua transaction đã commit dựa vào checkpoint bền, kể cả trường hợp process chết khi chưa nhận được xác nhận commit.
 

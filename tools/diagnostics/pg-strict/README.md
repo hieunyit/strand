@@ -1,10 +1,19 @@
 # PostgreSQL strict diagnostic harness
 
+Updated: 2026-11-29, matches `main` (commit d681703).
+
 Run in fresh owned Docker containers (PostgreSQL 18), with allocated loopback ports:
 
 ```sh
 /usr/local/go/bin/go run ./tools/diagnostics/pg-strict -out-dir=/tmp/pg-strict-run
 ```
+
+Without `-out-dir` the output goes to `reports/code-review-20261117/followup-agy/evidence/pg-strict`.
+Other flags (defaults): `-duration` 15s, `-warmup` 5s, `-clients` 4, `-rows` 5000,
+`-seed` 42, `-cpus` 2.0, `-batch-max-wait` 0s, `-strand-bin` (empty: builds `./cmd/strand`),
+`-txntrace`. The generated pipeline config is PG → PG, `commit_order: strict`, logical
+bootstrap of `bench.*`; with a PostgreSQL source strict still uses one writer
+(`target.strict_parallel` applies to MySQL sources only).
 
 The harness mutates its fixture: it initializes/truncates `bench.accounts`, replaces
 `strand_strict_diag_pub`, and updates target data during the raw commit probe.

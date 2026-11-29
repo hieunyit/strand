@@ -1,6 +1,6 @@
 # Strand CDC — Hướng dẫn sử dụng
 
-Cập nhật: 2026-11-29, ứng với nhánh `main`. Tài liệu được sửa cùng commit với code; khi thấy câu nào khác hành vi thực tế, tin code và `strand <lệnh> --help`, rồi báo lại để sửa tài liệu. Khóa được nhận mà chưa có tác dụng được ghi rõ ở mục 6.3.
+Cập nhật: 2026-11-29, ứng với nhánh `main` (commit d681703). Tài liệu được sửa cùng commit với code; khi thấy câu nào khác hành vi thực tế, tin code và `strand <lệnh> --help`, rồi báo lại để sửa tài liệu. Khóa được nhận mà chưa có tác dụng được ghi rõ ở mục 6.3.
 
 Strand đồng bộ **một chiều** dữ liệu từ một CSDL nguồn (source) sang một CSDL đích (target), bằng CDC: đọc binlog (MySQL, MariaDB), logical replication (PostgreSQL) hoặc change stream (MongoDB → MongoDB, mục cuối). Mỗi pipeline là một process `strand sync`. Trạng thái (checkpoint) nằm trong target, nên dừng hoặc kill -9 rồi chạy lại không mất và không lặp dữ liệu.
 
@@ -32,7 +32,7 @@ Strand đồng bộ **một chiều** dữ liệu từ một CSDL nguồn (sourc
 | MongoDB → MongoDB | Có (mục [Pipeline MongoDB → MongoDB](#pipeline-mongodb--mongodb), `docs/mongodb-cdc.md`) |
 | PostgreSQL → MySQL | **Không**. `sync` từ chối: `unsupported pipeline postgres → mysql` |
 
-Phiên bản có test tự động: MySQL 8.4, PostgreSQL 16, 17 và 18. Source MySQL 5.5, 5.6 và 5.7 (có hoặc không GTID) cũng có e2e: xem `docs/MYSQL-5X-MIGRATION.md`. Source MariaDB 10.6 (chỉ sang MySQL 8.x) có e2e: xem `docs/MARIADB-MIGRATION.md`. MySQL 8.0 có trong spec nhưng chưa có test tự động. Source PostgreSQL cần ít nhất PG 14, vì watermark snapshot dùng `messages` của pgoutput.
+Phiên bản có test tự động: MySQL 8.4, PostgreSQL 16, 17 và 18. Source MySQL 5.5, 5.6 và 5.7 (có hoặc không GTID) cũng có e2e: xem `docs/MYSQL-5X-MIGRATION.md`. Source MariaDB 10.3 trở lên (chỉ sang MySQL 8.x) được nhận; e2e đã chạy trên 10.3, 10.4, 10.5, 10.6 (mặc định của e2e), 10.11 và 11.4: xem `docs/MARIADB-MIGRATION.md`. MariaDB dưới 10.3 và MySQL dưới 5.5 bị từ chối (exit 3). MySQL 8.0 có trong spec nhưng chưa có test tự động. Snapshot logic từ source PostgreSQL cần ít nhất PG 14, vì watermark snapshot dùng `messages` của pgoutput (thiếu thì exit 3).
 
 ### 1.2 Tính năng theo cặp
 
@@ -43,11 +43,11 @@ Phiên bản có test tự động: MySQL 8.4, PostgreSQL 16, 17 và 18. Source 
 | Tự tạo schema đích (`create_schema: auto`, `schema init`) | Có | Có (theo typemap) | Có |
 | Seed từ backup | xtrabackup, clone, mydumper, mysqldump | — | pgBackRest, WAL-G, `strand export` |
 | `--start-at` | GTID set | — (dùng vị trí GTID của source) | LSN `X/Y` |
-| `verify --mode sample` | Có | Có (PK một cột số nguyên) | Có (PK một cột số nguyên) |
+| `verify --mode sample` | Có | Có, trừ khóa chuỗi mà hai phía xếp thứ tự khác nhau (dùng `--mode full`, mục 5.2) | Có |
 | `verify --mode delta` / verify tự động sau seed | Có | Có | Có |
 | `verify --mode full` | Có | Có | Có |
 | `verify --repair fix` | Có | Không (khác engine) | Có, trừ PK tổng quát |
-| `checkpoint rewind` | Có | Không | Không |
+| `checkpoint rewind` | Có (source có GTID) | Không | Không |
 | Governor `onoff` / `grace-v2` | Có | Có | Có, theo tín hiệu PG (mục 10.3) |
 | `promote` | Có | Có | Có |
 
@@ -271,13 +271,13 @@ schema: { additive: auto, destructive: pause }   # additive: auto | pause ; dest
 
 ### 4.1 Source MySQL
 
-Source cần binlog ROW đầy đủ. Bảng dưới là cho source có GTID (8.x, 5.7 `gtid_mode=ON`). Source không GTID (5.5, 5.6/5.7 `gtid_mode=OFF`) chạy ở chế độ vị trí binlog: xem `docs/MYSQL-5X-MIGRATION.md`. Source MariaDB 10.6: xem `docs/MARIADB-MIGRATION.md`. Mọi biến đổi được online, trừ `log_bin` và `log_replica_updates` (cần restart nếu chưa bật). `strand validate` kiểm cả giá trị global lẫn từng session đang mở.
+Source cần binlog ROW đầy đủ. Bảng dưới là cho source có GTID (8.x, 5.7 `gtid_mode=ON`). Source không GTID (5.5, 5.6/5.7 `gtid_mode=OFF`) chạy ở chế độ vị trí binlog: xem `docs/MYSQL-5X-MIGRATION.md`. Source MariaDB (10.3 trở lên): xem `docs/MARIADB-MIGRATION.md`. Mọi biến đổi được online, trừ `log_bin` và `log_replica_updates` (cần restart nếu chưa bật). `strand validate` kiểm cả giá trị global lẫn từng session đang mở.
 
 | Biến | Giá trị | Đổi online | Ghi chú |
 | --- | --- | --- | --- |
 | `gtid_mode` | `ON` | Có, qua `OFF_PERMISSIVE` → `ON_PERMISSIVE` → `ON` | Trước đó bật `enforce_gtid_consistency` và đợi `Ongoing_anonymous_transaction_count = 0` |
 | `binlog_format` | `ROW` | Có | Phạm vi session: kết nối cũ giữ giá trị cũ |
-| `binlog_row_image` | `FULL` | Có | Phạm vi session |
+| `binlog_row_image` | `FULL` | Có | Phạm vi session. Khi chạy, reader dừng exit 3 `binlog_config_invalid` nếu gặp row INSERT hoặc ảnh sau của UPDATE thiếu cột (một session ghi với `MINIMAL`/`NOBLOB`): đặt `FULL` cho mọi session rồi `strand snapshot add` lại bảng đó |
 | `binlog_row_value_options` | rỗng | Có | `PARTIAL_JSON` bị từ chối |
 | `binlog_row_metadata` | `FULL` (khuyến nghị) | Có | `MINIMAL` chỉ bị cảnh báo |
 | `log_bin` | bật | Không | 8.0+ bật sẵn |
@@ -332,7 +332,7 @@ Strand giám sát ở ba chỗ:
 - Khi chạy: governor đọc `wal_status` và lượng WAL slot giữ mỗi tick. `unreserved`/`lost` là tín hiệu cứng (breaker mở). Tỉ lệ WAL giữ / giới hạn là một số hạng của áp suất lag.
 - Web, trang pipeline: cảnh báo **Source WAL** theo cùng ngưỡng như `doctor`, từ mẫu governor gần nhất. API: `pipeline.top.slot_wal` (`retained_bytes`, `keep_bytes`, `wal_status`).
 
-Kết nối PG chỉ khai báo được bằng `dsn` (`postgres://user:pass@host:5432/db?sslmode=require`). Các trường `host`/`user`/`password_env` chỉ dành cho `kind: mysql`.
+Kết nối PG chỉ khai báo được bằng `dsn` (`postgres://user:pass@host:5432/db?sslmode=require`) hoặc `dsn_env` (mục 6.1). Các trường `host`/`user`/`password_env` chỉ dành cho `kind: mysql`.
 
 ### 4.3 Quyền
 
@@ -354,10 +354,11 @@ Kết nối PG chỉ khai báo được bằng `dsn` (`postgres://user:pass@host
 
 Target MySQL là Group Replication / InnoDB Cluster: không cần thêm quyền cho `strand`. DBA cần bật `SET PERSIST sql_generate_invisible_primary_key=ON` trên mọi member nếu phạm vi có bảng không khóa, và trỏ Strand vào member primary. Chi tiết: [MARIADB-MIGRATION.md](MARIADB-MIGRATION.md) mục A bước 3.
 
-Strand không ghi gì vào source khi đồng bộ, với hai ngoại lệ:
+Strand không ghi gì vào bảng của source khi đồng bộ. Ngoại lệ:
 
 - `promote` fence source cũ.
-- PG snapshot logic gọi `pg_logical_emit_message`. Hàm này chỉ ghi một message vào WAL, không ghi bảng.
+- Source PG: `pg_logical_emit_message` cho watermark snapshot logic, heartbeat (`source.heartbeat_interval`, mục 4.2), watermark của `verify` và mốc của `sync --stop-at-time`. Hàm này chỉ ghi một message vào WAL, không ghi bảng.
+- Source PG có `source.create_slot: true`: tạo replication slot.
 
 Metadata `_strand_pipeline`, `_strand_checkpoint`, `_strand_worker_delta` và `_strand_promote` nằm trong database/schema của target DSN.
 
@@ -414,7 +415,8 @@ bootstrap: { default: seed }  # hoặc start_at, hoặc per_table[bảng].mode: 
 
 Điều kiện và hành vi:
 
-- **Chỉ với seed.** Dữ liệu đầu của bảng phải đến từ backup (`strand seed plan/apply` + `sync --start-at seed`) hoặc `--start-at` (bạn cam kết target đã khớp source). Snapshot logic của bảng keyless bị từ chối (exit 3 `missing_pk`) vì không có khóa để chia range và đối soát.
+- **Chỉ với seed.** Dữ liệu đầu của bảng phải đến từ backup (`strand seed plan/apply` + `sync --start-at seed`) hoặc `--start-at` (bạn cam kết target đã khớp source). Snapshot logic của bảng keyless bị từ chối (exit 3 `missing_pk`) vì không có khóa để chia range và đối soát; `sync` từ chối trước khi ghi checkpoint nào. `strand plan` cũng báo bảng này là `missing_pk` (exit 3).
+- **Ngoại lệ `bootstrap.auto_seed: true`** (nguồn họ MySQL → đích MySQL, mục 6.2): Strand tự nạp bảng keyless (và nhóm FK cascade) trong một ảnh nhất quán của nguồn rồi chạy CDC, không cần seed. `strand plan` hiện chế độ `auto_seed` cho các bảng này. Chi tiết: [MARIADB-MIGRATION.md](MARIADB-MIGRATION.md) "Tự nạp bảng thiếu khóa và nhóm khóa ngoại".
 - **Nguồn MySQL/MariaDB:** `binlog_row_image=FULL` (`validate` đã bắt buộc). **Nguồn PG:** bảng phải có `REPLICA IDENTITY FULL`; nếu không `validate` exit 3 và in `ALTER TABLE ... REPLICA IDENTITY FULL;`.
 - **Apply:** INSERT là INSERT thường (hai hàng giống hệt là hai hàng). UPDATE/DELETE khớp **ảnh trước** theo mọi cột, NULL-safe (MySQL `<=>`, PG `IS NOT DISTINCT FROM`), đúng **một** hàng (MySQL `LIMIT 1`, PG chọn cặp `(tableoid, ctid)` của một row để phân biệt cả các partition). Không khớp hàng nào nghĩa là target lệch: dừng với exit 5 `keyless_row_missing`, không bỏ qua im lặng. Checkpoint commit cùng dữ liệu trong một transaction target nên không có replay đôi.
 - **Lập lịch:** mọi thay đổi của một bảng keyless được áp tuần tự theo thứ tự commit (một khóa xung đột chung cho bảng) ở cả `strict` và `relaxed`; bảng khác vẫn song song.
@@ -497,13 +499,14 @@ Mỗi pipeline có một file YAML. Thứ tự ưu tiên: YAML, rồi biến mô
 
 ### 6.1 Kết nối
 
-Mỗi phía chọn **một** trong ba cách:
+Mỗi phía chọn **một** trong các cách:
 
 | Cách | Ví dụ | Ghi chú |
 | --- | --- | --- |
 | Tách trường (chỉ MySQL) | `host: db1`, `port: 3306`, `user: strand`, `password_env: SRC_PW`, `database: strand`, `tls: "true"` | `port` mặc định 3306. Dùng `password` **hoặc** `password_env` (tên biến môi trường), không dùng cả hai. `tls`: `"true"` = mã hóa và kiểm chứng chỉ (CA hệ thống, tên host), `skip-verify` = mã hóa không kiểm, bỏ trống hoặc `"false"` = không TLS (mặc định). Binlog cũng đi qua TLS này |
 | URL | `dsn: "mysql://strand:p%40ss@db1:3306/strand?tls=true"` / `dsn: "postgres://strand:pw@pg1:5432/app?sslmode=require"` | Ký tự đặc biệt trong mật khẩu phải URL-encode (`@` → `%40`) |
 | DSN driver Go (MySQL) | `dsn: "strand:pass@tcp(db1:3306)/strand?tls=true"` | |
+| DSN từ biến môi trường (MySQL, PG) | `dsn_env: SRC_DSN` | Giá trị của biến là một DSN theo hai dạng trên. Không đặt cùng `dsn`; biến rỗng hoặc chưa đặt thì exit 2 |
 
 - Không được đặt `dsn` cùng lúc với `host`.
 - Trong YAML có thể dùng `${TÊN_BIẾN}`; giá trị được thay khi đọc file.
@@ -535,7 +538,8 @@ Mỗi phía chọn **một** trong ba cách:
 | `tables.include` | **bắt buộc** | Glob `schema.table` (mục 2) |
 | `tables.exclude` | rỗng | Glob |
 | `tables.rename` | rỗng | `"src.t": "dst.t"` |
-| `bootstrap.default` | `logical` | `logical` (chế độ A). `seed` hoặc `start_at` cho pipeline mới bắt buộc `--start-at`, không có thì exit 2 |
+| `bootstrap.default` | `logical` | `logical` (chế độ A). `seed` hoặc `start_at` cho pipeline mới bắt buộc `--start-at` (hoặc `bootstrap.start_at`), không có thì exit 2 |
+| `bootstrap.start_at` | rỗng | Vị trí bắt đầu như `--start-at` (cờ thắng). Chỉ dùng khi target chưa có checkpoint; có checkpoint thì bị bỏ qua |
 | `bootstrap.per_table.<t>.mode` | — | Chỉ `strand plan` đọc (ETA theo bảng); `sync` không dùng |
 | `bootstrap.logical.chunk_rows` | `auto` (5000) | Số row mỗi chunk snapshot |
 | `bootstrap.logical.max_parallel` | 1 | Số bảng snapshot logic **cùng lúc** (1–32). Chunk của một bảng vẫn đọc tuần tự; các bảng khác nhau chạy song song và cùng chia **một** ngân sách đọc nguồn (`iops.soft/hard`). Bảng lớn được bắt đầu trước. Source PostgreSQL: bỏ qua (luôn 1, có cảnh báo). MongoDB: tổng số worker copy collection, collection lớn được chia thành khoảng `_id` cho nhiều worker (mục "Pipeline MongoDB → MongoDB"). Mục 8.1 |
@@ -544,11 +548,12 @@ Mỗi phía chọn **một** trong ba cách:
 | `bootstrap.auto_seed` | `false` | Tự nạp bảng không khóa và nhóm FK cascade trong một ảnh nhất quán rồi chạy CDC. Cần nguồn họ MySQL, đích MySQL, `tables.keyless: full_row`, `bootstrap.default: logical`, không `start_at`/`per_table`/che cột. Nguồn MySQL cần `RELOAD`. Chi tiết: [MARIADB-MIGRATION.md](MARIADB-MIGRATION.md) "Tự nạp bảng thiếu khóa và nhóm khóa ngoại" |
 | `checkpoint.flush_every` | `500ms` | Chu kỳ gộp row delta vào checkpoint toàn cục (relaxed) |
 | `resources.spool.path` | **bắt buộc** | Thư mục trạng thái cục bộ, spill, prefetch (`<path>/prefetch`), file tràn của reader PG (`<path>/pg-reader-<name>`) |
+| `resources.memory.soft` | không đặt | Giới hạn bộ nhớ của Go runtime (như `GOMEMLIMIT`), không phải trần RSS (mục 8.1) |
 | `resources.spool.hard` | không giới hạn | Trần spool local; từ 95% trở lên là tín hiệu cứng dừng snapshot |
 | `resources.spool.overflow` | rỗng | Tầng bucket `s3://bucket/prefix` (credential qua `STRAND_S3_*`) |
 | `resources.source.iops.soft` | 600 | Tốc độ đọc snapshot (token/giây). Đổi nóng bằng `throttle set` |
 | `resources.source.iops.hard` | không | Trần cho GRACE |
-| `resources.workers.max` | 8 | Số luồng apply (relaxed). `strict` luôn 1 |
+| `resources.workers.max` | 8 | Số luồng apply: `relaxed`, và `strict` với source MySQL khi `target.strict_parallel: auto` (không có cascade FK). Source PG ở `strict`: 1 |
 | `governor.algorithm` | `onoff` | `onoff` \| `grace-v2` \| `static`. Source PG dùng tín hiệu PG (docs/GOVERNOR-WIRING.md); thiếu quyền đọc view thống kê thì lùi về `static` |
 | `governor.tick` / `governor.lag_slo` | `1s` / `5s` | Nhịp điều tốc và lag mục tiêu |
 | `governor.probe` | `on` | `grace-v2`: `off` tắt dither ±1% |
@@ -562,7 +567,7 @@ Mỗi phía chọn **một** trong ba cách:
 | `tables.zero_date_tables` | rỗng | Ghi đè `zero_date` theo bảng nguồn: `{"app.t": "epoch"}` |
 | `verify.post_seed_window` | `30m` | Cửa sổ verify sau seed / `--start-at`: sau khi đích bắt kịp, verify mẫu ~1% rồi verify mọi khóa CDC chạm trong cửa sổ này. Bắt kịp lâu hơn cửa sổ thì bằng chứng verify báo `incomplete` (đang chờ bắt kịp) nhưng vẫn chờ tiếp, và vẫn verify cả sau restart |
 | `observability.metrics` | tắt | Địa chỉ HTTP cho `/metrics` và `/healthz`, ví dụ `":9464"` |
-| `observability.admin_socket` | tắt | Unix socket cho `top`, `pause`, `resume`, `throttle`, `snapshot add`, `checkpoint`, `verify --mode delta`. Lệnh client mặc định dùng `/run/strand/default.sock` |
+| `observability.admin_socket` | tắt | Unix socket cho `top`, `pause`, `resume`, `throttle`, `snapshot add`, `checkpoint`, `verify --mode delta`. Lệnh client tìm socket theo thứ tự ở đầu mục 7 |
 | `observability.log.level` / `format` | `info` / `json` | `debug` \| `info` \| `warn` \| `error`; `json` \| `text` |
 
 Biến môi trường:
@@ -580,7 +585,6 @@ Biến môi trường:
 - `target.write_mode=insert` (writer luôn upsert)
 - `resources.workers.min` khi khác `workers.max` (số worker cố định)
 - `bootstrap.per_table.<t>.seed.{credentials, encryption_key, load, verify_after}`
-
 - `source.read_from=replica`: muốn đọc replica thì trỏ kết nối vào replica.
 - `checkpoint.store` khác `target`: checkpoint luôn nằm ở target.
 - `governor.metrics_source`
@@ -664,19 +668,19 @@ observability:
 Cờ chung:
 
 - `-c, --config <file>`: file cấu hình.
-- `--dry-run`: chạy thử. Lệnh có hỗ trợ thì không ghi target. `verify --repair fix --dry-run` chỉ báo cáo.
+- `--dry-run`: chạy thử. Lệnh có hỗ trợ thì không ghi target. `verify --repair fix --dry-run` chỉ báo cáo. `pause`, `resume`, `throttle set`, `checkpoint rewind` và `mongodb repair` chỉ in lệnh sẽ gửi (`dry-run: nothing was sent`). `sync --dry-run` và `backup schedule --dry-run` bị từ chối (exit 2 với `sync`): dùng `validate`/`plan` để kiểm mà không ghi.
 
 Lệnh nói chuyện với `sync` đang chạy (`top`, `pause`, `resume`, `throttle`, `snapshot add`, `checkpoint`, `verify --mode delta`) tìm socket theo thứ tự:
 
 1. `--socket`
-2. `observability.admin_socket` trong file `-c`
-3. `/run/strand/default.sock`
+2. `observability.admin_socket` trong file `-c`. File `-c` không đọc được, hoặc không đặt `admin_socket`, thì lệnh báo lỗi (không gửi sang socket mặc định, vì đó có thể là pipeline khác)
+3. `/run/strand/default.sock`, chỉ khi không có `-c`
 
 ### 7.0 `config init`
 
 `strand config init --from mysql|mariadb|postgres --to mysql|postgres [--name N] [--source-host H] [--target-host H] [--database app] [--systemd] [-o file] [--force]`. Sinh file cấu hình mẫu có chú thích; mật khẩu luôn đọc từ biến môi trường `SRC_PW`/`DST_PW`. Không có `-o` thì in ra màn hình. File đã có thì không ghi đè, trừ khi có `--force`. Cặp nguồn/đích không hỗ trợ (MariaDB → PG, PG → MySQL) bị từ chối.
 
-Tùy chọn thêm (không đặt thì dùng mặc định của Strand, file ghi dạng comment): `--exclude a.log_*,b.tmp`, `--source-user`, `--target-user`, `--server-id`, `--commit-order relaxed|strict`, `--iops-soft N` (`--iops-hard`, mặc định gấp đôi soft), `--workers N`, `--chunk-rows N` (cỡ chunk cố định; mặc định tự chỉnh), `--max-parallel N` (số bảng snapshot cùng lúc, 1–32; mặc định 1), `--snapshot-window 22:00-06:00`, `--breaker-max-ratio X`, `--replica-lag-max 30s`, `--metrics host:port`, `--log-format json|text`.
+Tùy chọn thêm (không đặt thì dùng mặc định của Strand, file ghi dạng comment): `--exclude a.log_*,b.tmp`, `--source-user`, `--target-user`, `--source-port`, `--target-port` (mặc định 3306 / 5432), `--schema` (nguồn PG, mặc định `public`), `--server-id` (mặc định 47001), `--commit-order relaxed|strict` (file sinh ra ghi `commit_order: relaxed` trừ khi chọn `strict`, khác mặc định `strict` của Strand khi khóa vắng), `--iops-soft N` (`--iops-hard`, mặc định gấp đôi soft), `--workers N`, `--chunk-rows N` (cỡ chunk cố định; mặc định tự chỉnh), `--max-parallel N` (số bảng snapshot cùng lúc, 1–32; mặc định 1), `--snapshot-window 22:00-06:00`, `--breaker-max-ratio X`, `--replica-lag-max 30s`, `--metrics host:port` (mặc định `127.0.0.1:9464`), `--log-format json|text`.
 
 Ví dụ chuyển cả server MariaDB, đọc nhanh hơn mặc định:
 
@@ -691,7 +695,7 @@ strand config init --from mariadb --to mysql --name sea --database '*' --exclude
 
 ### 7.0c `top`
 
-Khi đang snapshot (`Trạng thái: bootstrapping`), `strand top` hiện số bảng xong/tổng, bảng đang chạy, số row đã chép / ước lượng (thống kê của nguồn), tốc độ snapshot (~60 s gần nhất), % và ETA. Breaker đang mở thì hiện `Breaker: MỞ` kèm lý do (snapshot tạm dừng để bảo vệ nguồn); log có dòng `source circuit breaker OPEN` / `closed`. `top` chỉ cần `-c` (không cần biến môi trường mật khẩu).
+Khi đang snapshot (`Trạng thái: bootstrapping`), `strand top` hiện số bảng xong/tổng, bảng đang chạy, số row đã chép / ước lượng (thống kê của nguồn), tốc độ snapshot (~60 s gần nhất), % và ETA. Breaker đang mở thì hiện `Breaker: MỞ` kèm lý do (snapshot tạm dừng để bảo vệ nguồn); log có dòng `source circuit breaker OPEN` / `closed`. Sau bootstrap, dòng `CDC:` cho biết stream đã bắt kịp đầu log của source (`caught_up`) hay chưa (`catching_up`), và dòng `Đối soát:` tóm tắt kết quả verify gần nhất theo bảng. `top` chỉ cần `-c` (không cần biến môi trường mật khẩu).
 
 ### 7.1 `validate`
 
@@ -706,10 +710,11 @@ Nó kiểm:
   - Với `tables.keyless: full_row`: điều kiện seed, kiểu cột, `REPLICA IDENTITY FULL` (PG) và cảnh báo hiệu năng cho từng bảng keyless.
   - Mẫu include khớp ít nhất một bảng.
   - Partial JSON.
+- **Source PostgreSQL:** `wal_level`, quyền `REPLICATION`, decode trên standby, publication, slot, `max_slot_wal_keep_size`, khóa hàng/REPLICA IDENTITY (mục 4.2, 5.1).
 - **MySQL→PG:** ánh xạ kiểu, collation khóa, giá trị không chuyển được.
 - **Schema đích:** số bảng sẽ được tạo. Với `create_schema: off`, bảng thiếu thì exit 3.
 
-Không kiểm: điều kiện PG source (mục 4.2), quyền, PK có snapshot logic được không (lỗi này chỉ hiện ở `sync`).
+Không kiểm: phần lớn quyền (mục 4.3), PK có snapshot logic được không (lỗi này chỉ hiện ở `sync`).
 
 `validate` dừng ở lỗi đầu tiên. Muốn thấy mọi vấn đề trong một lần chạy, kèm câu SQL hoặc thay đổi cấu hình để sửa, dùng `strand doctor` (mục 7.1a).
 
@@ -750,7 +755,7 @@ Các nhóm kiểm và mã chính:
 
 | Nhóm | Mã |
 | --- | --- |
-| Cấu hình, kết nối | `config_invalid`, `config_key_unimplemented`, `config_max_parallel_ignored`, `source_dsn_invalid`, `target_dsn_invalid`, `source_unreachable`, `target_unreachable`, `ssh_tunnel_failed`, `tables_include_no_match`, `tables_include_invalid` |
+| Cấu hình, kết nối | `config_invalid`, `config_key_unimplemented`, `config_key_ignored` (MongoDB), `config_max_parallel_ignored`, `source_dsn_invalid`, `target_dsn_invalid`, `source_unreachable`, `target_unreachable`, `ssh_tunnel_failed`, `tables_include_no_match`, `tables_include_invalid` |
 | Phiên bản | `source_version` (info), `source_version_unsupported`, `source_target_pair_unsupported`, `target_version_unsupported` (warning: MariaDB chỉ sang MySQL 8.x) |
 | Binlog source MySQL/MariaDB | `source_binlog_format`, `source_binlog_row_image`, `source_binlog_disabled`, `source_gtid_mode`, `source_gtid_auto_seed`, `source_binlog_row_value_options`, `source_binlog_compressed`, `source_binlog_session_stale`, `source_session_binlog_unverified`, `source_binlog_row_metadata`, `source_binlog_retention` / `source_binlog_retention_short` (dưới 24 giờ) |
 | Quyền | `source_privilege_missing`, `target_privilege_missing`, `source_replica_status_unreadable` (xem dưới) |
@@ -789,7 +794,7 @@ Trên Web (vai trò admin): nút **Doctor** ở đầu trang pipeline (khi pipel
 
 ### 7.2 `plan`
 
-`strand plan -c p.yaml [--force]` in từng bảng: số row ước lượng, dung lượng, chế độ và ETA theo `resources.source.iops.soft`. Nó từ chối chế độ A khi ETA vượt 50% thời gian giữ binlog. `--force` chấp nhận rủi ro; nếu không, dùng chế độ B.
+`strand plan -c p.yaml [--force]` in từng bảng: số row ước lượng, dung lượng, chế độ, khóa hàng và ETA theo `resources.source.iops.soft`. Nó từ chối chế độ A khi ETA vượt 50% thời gian giữ binlog (exit 3 `bootstrap_retention_risk`). `--force` chấp nhận rủi ro; nếu không, dùng chế độ B. Source MySQL: bảng không có khóa dùng được (kể cả bảng keyless khi chưa có seed hay `bootstrap.auto_seed`) làm plan dừng exit 3 `missing_pk`, kèm gợi ý cho từng bảng (mục 5.1.2). Với `bootstrap.auto_seed`, bảng keyless hiện chế độ `auto_seed` và ETA tính cho lần nạp ban đầu.
 
 ### 7.3 `sync`
 
@@ -856,6 +861,7 @@ Cờ `seed plan`:
 - `--target`: DSN target đã restore; đối chiếu P và phiên bản.
 - `--archive-until`: GTID set đã có trong archive binlog.
 - `--tables`, `--out` (mặc định `seed.json`), `--allow-prerelease-tool`.
+- `--source-arch`: kiến trúc CPU của server tạo backup vật lý (SD-4); mặc định đọc từ `--source`.
 - Riêng PG: `--slot`, `--backup-label`, `--archive-info`, `--tool-version`, `--eta` (mặc định 2h), `--retention-full`, `--full-interval`.
 - PG SD-2: WAL từ đầu backup tới P phải có liên tục trên timeline của backup. Lỗ giữa các dải, chỉ có min/max, hoặc archive có timeline mới hơn bắt đầu trước P (source có thể đã failover) đều bị từ chối `log_gap` (exit 5).
 - PG `--tables` (và `tables` trong `seed.json`): rỗng hoặc `*` = mọi bảng (mặc định của seed vật lý, vì restore vật lý chứa cả cluster); còn lại là pattern kiểu `pg_dump -t`: `schema.table`, `*`/`?` là wildcard, chữ ngoài ngoặc kép bị hạ về chữ thường, `"Tên"` giữ nguyên hoa/thường; tên không có schema hiểu là `public`. `sync --start-at seed` coi bảng khớp là đã có dữ liệu, bảng còn lại được snapshot logic.
@@ -865,16 +871,19 @@ Cờ `seed apply`:
 | Cờ | Mặc định | Ý nghĩa |
 | --- | --- | --- |
 | `--manifest` | `seed.json` | Manifest |
-| `--target` | bắt buộc | DSN target đã restore |
+| `--target` | bắt buộc | DSN target đã restore. Thiếu thì exit 2 ngay, trước khi chạy `--restore-cmd` (trừ `--print-only`/`--dry-run`) |
 | `--print-only` | false | Chỉ in các bước restore gợi ý |
 | `--restore-cmd` | rỗng | Lệnh restore (`sh -c`) chạy song song với prefetch |
 | `--prefetch` | true | MySQL: đọc binlog từ P vào spool trong lúc restore |
-| `--spool` | — | Phải là `<resources.spool.path>/prefetch` |
+| `--spool` | — | Phải là `<resources.spool.path>/prefetch`. Thiếu khi `--prefetch` bật: prefetch không chạy và lệnh in cảnh báo (binlog sau P không được giữ trong lúc restore) |
 | `--source` | rỗng | DSN source hoặc replica để prefetch |
 | `--archive` | rỗng | Thư mục binlog archive |
+| `--archive-schema` | rỗng | File sidecar schema (JSON) cho archive binlog |
 | `--spool-local-hard`, `--overflow`, `--spool-hard` | 0, rỗng, 0 | Trần tầng local, tầng bucket, trần tổng (chạm thì exit 5 `prefetch_exhausted`) |
 
 Trần spool tính cả file payload spill còn giữ trên disk, một lần theo đường dẫn, kể cả khi metadata đã tràn sang bucket. Truncate transaction chưa giải phóng dung lượng file đang được mượn; quota chỉ giảm khi owner đã dọn file vật lý.
+
+Sau khi `sync` apply hết spool prefetch, Strand xóa thư mục `<resources.spool.path>/prefetch` cùng các object đã tràn lên tầng bucket.
 
 Spool prefetch mới lưu provenance và ordered identity contract cùng mỗi transaction (định dạng STX4). `sync` kiểm lại mode, tên/thứ tự key và columns trước khi coi vị trí là đã phủ, rồi kiểm lại trước apply, kể cả payload spill. Spool generic STX2/STX3 vẫn đọc được, nhưng bản ghi prefetch cũ chưa có contract và chưa được checkpoint sẽ bị từ chối; cần dựng lại từ source/archive tin cậy. Không tự xóa spool khi phần log tương ứng đã bị purge. Dùng cùng phiên bản mới cho `seed apply` và `sync`; binary cũ không đọc STX4.
 
@@ -917,13 +926,13 @@ Bảng thêm bằng lệnh này mà không nằm trong `tables.include` được
 
 | Chế độ | Lệnh | Cặp | Ghi chú |
 | --- | --- | --- | --- |
-| sample | `verify --mode sample --table app.t [--rate 0.01]` | Mọi cặp (PG→PG, MySQL→PG: chỉ PK một cột số nguyên) | Lấy mẫu `--rate` phần row theo khoảng khóa, so trực tiếp (khác engine: so chuỗi chính tắc như full) |
-| delta | `verify --mode delta` | Mọi cặp | Qua socket: verify các khóa CDC vừa chạm. Lệch thì exit 5 `verify_mismatch`; có bảng không kiểm trọn được (row nóng, bảng vượt giới hạn) thì exit 5 `verify_incomplete` |
+| sample | `verify --mode sample --table app.t [--rate 0.01]` | Mọi cặp (MySQL→PG: trừ khóa chuỗi mà hai phía xếp thứ tự khác nhau, mục 5.2; dùng `full`) | Lấy mẫu `--rate` phần row theo khoảng khóa, so trực tiếp (khác engine: so chuỗi chính tắc như full) |
+| delta | `verify --mode delta` | Mọi cặp | Qua socket: verify các khóa CDC vừa chạm (cần `verify.delta: on`). Lệch thì exit 5 `verify_mismatch`; có bảng không kiểm trọn được (row nóng, bảng vượt giới hạn) thì exit 5 `verify_incomplete`; pipeline đang `pause` thì exit 4 `pipeline_paused` |
 | full | `verify --mode full [--table app.t] [--rate N]` | Mọi cặp | Cây Merkle theo chunk 10.000 row, rồi so từng row ở chunk lệch. `--rate` ở đây là chunk/giây (không đặt thì 10) |
 
 - Mọi chế độ kiểm lại row lệch: đọc source, chờ target apply tới vị trí log của source lúc đọc (MySQL: `gtid_executed`; PG: WAL insert LSN, kèm một watermark `pg_logical_emit_message` để pipeline dời checkpoint qua đó cả khi source rảnh), đọc target, đọc lại source. Row đổi ở source trong mọi lần thử (mặc định 5) được đếm `unverifiable_hot` (metric `strand_verify_unverifiable_hot_total`), không báo lệch.
 - `--mode delta` fail-closed với row nóng: bảng có row `unverifiable_hot` được nêu là bỏ qua ("rows continued changing during verification") và lệnh trả **exit 5 `verify_incomplete`**, dù `0 mismatches`. Đây không phải lệch dữ liệu; script giám sát dùng exit code nên phân biệt theo mã lỗi (`verify_incomplete` khác `verify_mismatch`). Cách xử lý: chạy lại `verify --mode sample --table <bảng>` hoặc `--mode full --table <bảng>` lúc bảng bớt ghi (row vẫn nóng thì vẫn được đếm `unverifiable_hot`, không báo lệch). Trên Web, trang của job verify thoát 5 có thẻ **Verify result**: `incomplete` (vàng, kèm "0 mismatches" khi mọi khóa đã kiểm đều khớp) hoặc `mismatch` (đỏ, dùng wizard Repair); với `incomplete` là bảng các bảng bị bỏ qua, lý do và nút **Sample** / **Full** để verify lại riêng bảng đó.
-- Bước chờ apply chỉ chạy khi pipeline đang chạy (khóa pipeline trên target đang bị giữ). Pipeline đã dừng thì không chờ; pipeline đang `pause` thì chờ hết hạn (2 phút) rồi lỗi. Source PG đọc qua `--replica-dsn` (standby) không ghi được watermark: source rảnh thì chờ có thể hết hạn.
+- Bước chờ apply chỉ chạy khi pipeline đang chạy (khóa pipeline trên target đang bị giữ). Pipeline đã dừng thì không chờ. Pipeline đang `pause`: `sample`/`full` hỏi admin socket (`--socket`, hoặc `observability.admin_socket` của `-c`) và dừng ngay exit 4 `pipeline_paused`; không có socket để hỏi thì chờ hết hạn (2 phút) rồi lỗi. Source PG đọc qua `--replica-dsn` (standby) không ghi được watermark: source rảnh thì chờ có thể hết hạn.
 - `--table` của full: không đặt thì kiểm **mọi bảng của pipeline** (theo `tables.include`/`exclude`, kể cả mẫu `app.*`). `--table` chỉ nhận một bảng `schema.table`, không nhận wildcard.
 - `--require-complete`: bắt buộc một lượt full mới trên mọi bảng đã cấu hình, kết quả chưa trọn vẹn thì lệnh thất bại. Dùng trước cutover.
 - PostgreSQL: verify và `--repair fix` chỉ đọc và ghi đúng relation như writer. Bảng cha theo inheritance thường không kéo theo dòng của bảng con (sửa một khóa ở bảng cha không xóa dòng bảng con trùng khóa). Gốc bảng phân vùng khai báo vẫn gồm mọi partition.
@@ -947,7 +956,7 @@ Bảng thêm bằng lệnh này mà không nằm trong `tables.include` được
 | `strand resume --snapshot-only` | Chỉ chạy lại snapshot, hoãn stream |
 | `strand throttle set --source-iops N [--soft]` | Đổi nóng **soft limit** đọc snapshot, áp cho mọi governor kể cả `static`. Có hay không `--soft` đều đổi soft; hard limit chỉ đổi qua cấu hình và khởi động lại. `--target-iops` bị từ chối (chưa thi hành) |
 | `strand checkpoint show` | Pipeline, epoch, vị trí đã apply, thời điểm cập nhật |
-| `strand checkpoint rewind --to <gtid set>` | MySQL→MySQL: tua vị trí (kiểm `gtid_purged`), tăng epoch, pipeline dừng và phải chạy lại |
+| `strand checkpoint rewind --to <gtid set>` | MySQL→MySQL, source có GTID (chế độ vị trí binlog bị từ chối): tua vị trí (kiểm `gtid_purged`), rồi pipeline dừng (exit 1) và phải chạy lại. Rewind lỗi trước khi commit thì pipeline giữ nguyên (bỏ pause, chạy lại compactor); không biết commit đã xong hay chưa thì pipeline dừng để khởi động lại |
 
 ### 7.10 `promote`
 
@@ -966,7 +975,7 @@ strand promote --pipeline billing --engine pg \
 
 | Bước | MySQL | PostgreSQL |
 | --- | --- | --- |
-| 1. Fence source | `SET GLOBAL super_read_only = ON` | `ALTER SYSTEM SET default_transaction_read_only = on` + reload; role trong `--source-app-roles` bị `NOLOGIN`; ngắt session client (trừ user Strand và walsender) |
+| 1. Fence source | `SET GLOBAL super_read_only = ON`. Source không có `super_read_only` (MySQL 5.5, 5.6, 5.7 < 5.7.8, MariaDB): `read_only=ON` + giữ `FLUSH TABLES WITH READ LOCK` trên một kết nối riêng tới khi promote thoát, kill session của user trong `--source-app-roles` (chờ tối đa `--fence-timeout`, mặc định 1m) | `ALTER SYSTEM SET default_transaction_read_only = on` + reload; role trong `--source-app-roles` bị `NOLOGIN`; ngắt session client (trừ user Strand và walsender) |
 | 2. Giữ target chỉ đọc | `read_only=ON`, `super_read_only=OFF` | Role `--app-role`: `default_transaction_read_only=on`, REVOKE quyền ghi (lưu lại để cấp lại) |
 | 3. Bắt kịp | Chờ tập đã apply chứa `gtid_executed` của source, tối đa `--catchup-timeout` | Như MySQL, theo LSN |
 | 4. Sequence | Không cần (AUTO_INCREMENT tự nâng) | `setval` theo `last_value` của source cộng biên `2·cache·inc + 2·r_peak·Δt_sync·inc` (`--peak-rate`, `--sync-interval`, `--override-sequences`) |
@@ -1028,6 +1037,8 @@ strand archive binlog --from "mysql://archiver:***@replica1:3306/" --to /archive
 
 Lưu binlog liên tục từ một MySQL (nên là replica) vào thư mục, thay cho script `mysqlbinlog --raw --stop-never`. Thư mục này dùng trực tiếp cho `seed apply --archive`.
 
+- Nguồn: đúng một trong `--from <DSN>` hoặc `--config <pipeline.yaml>` (dùng DSN source MySQL của pipeline, mật khẩu đọc từ biến môi trường nên không lộ trên dòng lệnh). `--heartbeat` (mặc định 30s) phát hiện kết nối chết.
+
 - Khi đọc archive để prefetch/catch-up: cần `binlog_row_metadata=FULL`, `binlog_row_image=FULL`, primary key được xác minh từ TABLE_MAP và không dùng `binlog_row_value_options=PARTIAL_JSON`. Reader từ chối metadata thiếu/row image thiếu cột thay vì đoán dữ liệu rồi đánh dấu GTID đã phủ. Hiện kiểm này áp cho mọi bảng gặp trong archive, kể cả ngoài filter; archive prefetch chưa hỗ trợ bảng keyless hoặc chỉ có unique thay PK khi archive không cung cấp identity được xác minh.
 - Quyền: `REPLICATION SLAVE, REPLICATION CLIENT`. Cờ `tls=` trong DSN được áp cho kết nối binlog.
 - File chỉ xuất hiện dưới tên `NNNNNNNN-<tên trên server>` khi server rotate (đủ transaction, đã fsync). File đang ghi tên `.partial-*`, reader bỏ qua. Số thứ tự ở đầu tên giữ đúng thứ tự cả khi replica được dựng lại và đánh số binlog lại từ đầu.
@@ -1080,7 +1091,7 @@ Hướng dẫn từng bước (cài đặt, quyền file, TLS/reverse proxy, s�
 
 Không cần thư viện hay mạng ngoài: HTML, CSS, JS nhỏ và biểu đồ SVG đều nằm trong binary.
 
-**Kho metadata PostgreSQL (`database`; chế độ khuyến nghị, mặc định của docker compose).** Không có DSN thì web giữ trạng thái trong file như mô tả bên dưới (cài đặt nhỏ). Chuyển một bản cài file sang DB: `strand web db migrate` (dry-run, nhập, kiểm chứng); xuất DB ra file để sao lưu hoặc quay lại: `strand web db export` (INSTALL.md mục 11). Đặt `database.dsn` trong `web.yaml` hoặc biến `STRAND_WEB_DATABASE_DSN` (biến thắng file) thì web lưu trong PostgreSQL:
+**Kho metadata PostgreSQL (`database`; bắt buộc).** Web cần DSN PostgreSQL; thiếu DSN hoặc `STRAND_WEB_SECRET_KEY` thì từ chối khởi động. Cột "Chế độ file" ở bảng dưới chỉ mô tả bản cài cũ, được nhập vào DB một lần. Chuyển một bản cài file sang DB: `strand web db migrate` (dry-run, nhập, kiểm chứng); xuất DB ra file để sao lưu hoặc quay lại: `strand web db export` (INSTALL.md mục 11). Đặt `database.dsn` trong `web.yaml` hoặc biến `STRAND_WEB_DATABASE_DSN` (biến thắng file):
 
 ```yaml
 database:
@@ -1107,8 +1118,6 @@ shutdown_stop_pipelines: true   # web thoát (SIGTERM) thì dừng êm pipeline 
 - **Sửa tay file trên đĩa**: trước validate/start/job, nếu file khác bản DB thì bản DB được ghi lại, bản trên đĩa được **cất** thành `<file>.conflict-<thời gian UTC>` (quyền không rộng hơn file gốc), audit `config.conflict`, và trang pipeline có banner với hai nút: **Adopt disk version** (đi qua đường sửa cấu hình thường: validate, `.bak`, ghi DB + file; validate lỗi thì không đổi gì) hoặc **Keep database version**. Không có ghi đè lặng lẽ.
 - **Entry `web.yaml` bị xóa hoặc file scan biến mất**: pipeline **được giữ** trong DB, đánh dấu (`missing_since`), có cảnh báo ở Overview và banner với **Restore file** (dựng lại file từ DB) hoặc **Remove from registry** (gõ lại tên; xóa dòng DB và trạng thái mong muốn, giữ file và lịch sử job). Pipeline bị đánh dấu không được tự dựng lại file.
 - Không còn chế độ file: thiếu DSN hoặc `STRAND_WEB_SECRET_KEY` thì web từ chối khởi động (thông báo chỉ tới `strand web init --database-dsn` / `strand web db migrate`).
-
-`.env` không có khóa mã hóa thì chỉ nằm trên đĩa.
 
 Lược đồ do migration nhúng sẵn (`internal/web/store/migrations/NNN_*.sql`) tạo lúc khởi động: mỗi file một transaction, bảng `schema_migrations`, `pg_advisory_lock` nên nhiều instance khởi động cùng lúc không đạp nhau; chạy lại là no-op. Web thử kết nối lại với backoff (0,5 s tới 5 s, tối đa 60 s) rồi mới lỗi; lỗi và log luôn che mật khẩu DSN. `GET /healthz` (không cần đăng nhập) trả `200 {"status":"ok","database":{"mode":"postgres","ok":true}}` hoặc `503` khi DB hỏng.
 
@@ -1199,7 +1208,7 @@ strand web token --config /etc/strand/web.yaml
 
 **TLS.** Bind khác loopback (`0.0.0.0`, IP máy) cần `tls_cert` và `tls_key`, nếu không từ chối khởi động; ngoại lệ: `allow_plain_http: true` cho phép HTTP thường (mật khẩu, cookie phiên, token đi dạng rõ, web in cảnh báo khi khởi động; chỉ dùng trong mạng tin cậy). Cách thường dùng: để `listen: 127.0.0.1:8080` rồi đặt reverse proxy (nginx, Caddy) làm TLS phía trước, kèm `secure_cookies: true` (cookie có cờ `Secure`) và `trust_forwarded_for: true` (lấy IP client từ `X-Forwarded-For`, chỉ bật khi proxy tin cậy).
 
-**Bảo mật.** Session ngẫu nhiên 256 bit trong RAM (khởi động lại web là đăng nhập lại), cookie `HttpOnly` và `SameSite=Strict`, hết hạn sau 30 phút không thao tác hoặc 12 giờ. Mọi POST cần token CSRF. Đăng nhập sai quá 5 lần/phút từ một IP bị khóa (1 phút, tái phạm thì gấp đôi, tối đa 15 phút). Header `Content-Security-Policy: default-src 'self'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`. Audit log `<state_dir>/audit.log` ghi đăng nhập, đăng xuất, lần xem cấu hình và mọi thao tác ghi (dòng `started` trước khi chạy, dòng kết quả kèm exit code; không ghi được audit thì không chạy thao tác).
+**Bảo mật.** Session ngẫu nhiên 256 bit, DB chỉ giữ sha256 của id (bảng `sessions`; khởi động lại web không đăng xuất), cookie `HttpOnly` và `SameSite=Strict`, hết hạn sau 30 phút không thao tác hoặc 12 giờ. Mọi POST cần token CSRF. Đăng nhập sai quá 5 lần/phút từ một IP bị khóa (1 phút, tái phạm thì gấp đôi, tối đa 15 phút). Header `Content-Security-Policy: default-src 'self'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`. Audit log (bảng `audit_log`, và `<state_dir>/audit.log` khi `audit: both|file`) ghi đăng nhập, đăng xuất, lần xem cấu hình và mọi thao tác ghi (dòng `started` trước khi chạy, dòng kết quả kèm exit code; không ghi được audit thì không chạy thao tác).
 
 **Chạy bằng user `strand`, không phải root.** `strand web` chạy cùng user với `strand sync` (unit mẫu có `User=strand`); không cần sudo. Hệ quả: chỉ quản lý được pipeline mà user này có quyền:
 
@@ -1226,7 +1235,7 @@ strand web token --config /etc/strand/web.yaml
 
 `*` có hộp thoại xác nhận. `**` phải gõ lại đúng tên pipeline (API: trường `confirm_name`).
 
-**Job verify.** Chạy nền dưới web, output hiện trực tiếp ở `/jobs/<id>` (cập nhật mỗi giây, mật khẩu/DSN bị che). Mỗi pipeline tối đa **một** job đang chạy: bấm thêm thì bị từ chối (409). Lịch sử (JSON + file output mỗi job, 100 job gần nhất mỗi pipeline) nằm ở `<state_dir>/jobs/` (chế độ PostgreSQL: bảng `jobs` + `job_output`, giữ 10 MB đầu của output mỗi job kèm dòng ghi chú khi bị cắt; file `<id>.log` chỉ là spool khi job chạy), xem ở tab Jobs của pipeline và trang Jobs chung; có nút Cancel (SIGTERM). Verify nhận một bảng (`schema.table`) hoặc, với `full`, tất cả bảng. Với pipeline MongoDB, form Verify chỉ có **full** (đếm và băm mọi document) và **sample** (so một mẫu ngẫu nhiên theo `_id`), ô **Collection** (`database.collection`, để trống = mọi collection của mọi database) và ô **Sample size** (số document mẫu mỗi collection, mặc định 1000). Điều kiện an toàn và exit code là của CLI (lệch dữ liệu: exit 5, hiện ở trạng thái job `exit 5`). Khi web khởi động lại giữa lúc job chạy, tiến trình verify vẫn chạy tiếp (process group riêng, output ghi thẳng vào file) và được web mới nhận nuôi; mã thoát của job loại này không đọc được nên để trống.
+**Job verify.** Chạy nền dưới web, output hiện trực tiếp ở `/jobs/<id>` (cập nhật mỗi giây, mật khẩu/DSN bị che). Mỗi pipeline tối đa **một** job đang chạy: bấm thêm thì bị từ chối (409). Lịch sử nằm trong bảng `jobs` + `job_output` (giữ 10 MB đầu của output mỗi job kèm dòng ghi chú khi bị cắt; file `<state_dir>/jobs/<id>.log` chỉ là spool khi job chạy), xem ở tab Jobs của pipeline và trang Jobs chung; có nút Cancel (SIGTERM). Verify nhận một bảng (`schema.table`) hoặc, với `full`, tất cả bảng. Với pipeline MongoDB, form Verify chỉ có **full** (đếm và băm mọi document) và **sample** (so một mẫu ngẫu nhiên theo `_id`), ô **Collection** (`database.collection`, để trống = mọi collection của mọi database) và ô **Sample size** (số document mẫu mỗi collection, mặc định 1000). Điều kiện an toàn và exit code là của CLI (lệch dữ liệu: exit 5, hiện ở trạng thái job `exit 5`). Khi web khởi động lại giữa lúc job chạy, tiến trình verify vẫn chạy tiếp (process group riêng, output ghi thẳng vào file) và được web mới nhận nuôi; mã thoát của job loại này không đọc được nên để trống.
 
 **Wizard Repair (M4).** Tab **Repair** của pipeline (chỉ hiện khi nguồn và đích cùng engine: MySQL → MySQL hoặc PostgreSQL → PostgreSQL; pipeline MongoDB sửa lệch bằng `strand verify --repair fix` khi pipeline đang chạy, mục "Pipeline MongoDB → MongoDB"). Bốn bước, mỗi bước là một thao tác người dùng bấm; server ép đúng thứ tự (gọi bước 3 trước bước 2 thì 409):
 
@@ -1235,7 +1244,7 @@ strand web token --config /etc/strand/web.yaml
 3. **Run repair**: gõ lại tên pipeline, rồi chạy job `strand verify -c <cfg> --mode full --repair fix [--table=<t>]` với output trực tiếp. CLI vẫn tự từ chối khi pipeline còn chạy và khi nguồn, đích khác engine; wizard không thay thế các kiểm tra đó. Job thoát khác 0 thì wizard ở lại bước 3 (mã thoát hiện trên trang), chạy lại được.
 4. **Start the pipeline**: chỉ khi job repair thoát 0. Pipeline chạy tiếp từ checkpoint và phát lại những gì source đổi trong lúc repair.
 
-Trạng thái lưu ở `<state_dir>/wizards/repair-<pipeline>.json` (0600): tải lại trang hoặc khởi động lại `strand web` vẫn tiếp tục đúng bước. "Close the wizard" đóng wizard nhưng không tự start lại pipeline đã dừng.
+Trạng thái lưu trong bảng `wizards`: tải lại trang hoặc khởi động lại `strand web` vẫn tiếp tục đúng bước. "Close the wizard" đóng wizard nhưng không tự start lại pipeline đã dừng.
 
 **Wizard Promote (M4).** Tab **Promote**, theo các bước của `strand promote` (7.10); wizard không cài lại logic promote, chỉ gọi CLI:
 
@@ -1244,7 +1253,7 @@ Trạng thái lưu ở `<state_dir>/wizards/repair-<pipeline>.json` (0600): tả
 3. **Cần quyết định (exit 10 `promote_needs_decision`)**: trang nêu lý do dừng (không fence được source; source mất kết nối sau fence; hoặc chỉ thiếu giá trị sequence độc lập), source đã bị fence hay chưa, vị trí đã apply ở target, việc nên làm cho đúng trường hợp đó và bảng sequence gợi ý. Nút **Use these values in Override sequences** điền JSON gợi ý vào ô `override_sequences` (chưa chạy gì; xem lại rồi mới bấm Promote/Failover). Khối "PROMOTE NEEDS OPERATOR DECISION" nguyên văn của CLI nằm trong mục **CLI report**. Các lựa chọn: cô lập source bằng cách khác rồi bấm **Failover**; chỉ cần giá trị sequence thì chạy Promote lại với `override_sequences`; hoặc đóng wizard (tiến độ vẫn nằm trong `_strand_promote`, lần chạy sau tiếp tục). **Failover** (`--source-fenced-externally`) có hộp thoại riêng giải thích rủi ro và phải gõ lại tên pipeline **hai lần** (hai hộp thoại liên tiếp); không dùng được nếu CLI chưa dừng bằng exit 10.
 4. Sau khi xong: chuyển ứng dụng sang target rồi bấm Stop pipeline (promote giữ `sync` chạy).
 
-DSN target (`--target`) và DSN source để fence (`--fence`, tùy chọn khi failover vì source đã chết) do người dùng nhập mỗi lần chạy, **không bao giờ lưu**; web truyền chúng cho tiến trình con `strand promote` qua biến môi trường `STRAND_PROMOTE_TARGET_DSN` / `STRAND_PROMOTE_FENCE_DSN` (không qua đối số, nên không hiện trong `ps`), và không ghi vào audit log hay lịch sử job (`--target=<env>`). Chạy CLI tay cũng dùng được hai biến này thay cho `--target` / `--fence`. Dùng tài khoản promote (ví dụ `strand_admin`, mục 7.10), không dùng tài khoản replication. Trạng thái wizard lưu ở `<state_dir>/wizards/promote-<pipeline>.json` (không có DSN). Mọi bước đi qua `POST .../actions/<action>` (docs/WEB-API.md §4.4), có audit và dùng chung quy tắc một job mỗi pipeline.
+DSN target (`--target`) và DSN source để fence (`--fence`, tùy chọn khi failover vì source đã chết) do người dùng nhập mỗi lần chạy, **không bao giờ lưu**; web truyền chúng cho tiến trình con `strand promote` qua biến môi trường `STRAND_PROMOTE_TARGET_DSN` / `STRAND_PROMOTE_FENCE_DSN` (không qua đối số, nên không hiện trong `ps`), và không ghi vào audit log hay lịch sử job (`--target=<env>`). Chạy CLI tay cũng dùng được hai biến này thay cho `--target` / `--fence`. Dùng tài khoản promote (ví dụ `strand_admin`, mục 7.10), không dùng tài khoản replication. Trạng thái wizard lưu trong bảng `wizards` (không có DSN). Mọi bước đi qua `POST .../actions/<action>` (docs/WEB-API.md §4.4), có audit và dùng chung quy tắc một job mỗi pipeline.
 
 **Sửa cấu hình (M5).** Tab **Config** của từng pipeline có chế độ sửa trực tiếp (textarea YAML) và trình quản lý file `.env`:
 - Lưu cấu hình YAML: (a) ghi ra file tạm cùng thư mục, (b) chạy `strand validate -c <tmp>` với biến môi trường của pipeline, (c) hiển thị kết quả kiểm tra và diff so với file hiện tại, (d) lưu bản sao lưu `<file>.bak.<timestamp>` và ghi đè nguyên tử `os.Rename`, (e) tùy chọn Restart pipeline sau khi lưu. Nếu cú pháp lỗi, validate thất bại thì không ghi đè.
@@ -1254,12 +1263,22 @@ DSN target (`--target`) và DSN source để fence (`--fence`, tùy chọn khi f
 - Tên pipeline được kiểm tra theo whitelist chặt chẽ (từ chối tên trùng lặp và chặn path traversal).
 - Hỗ trợ các engine nguồn (MySQL, MariaDB, PostgreSQL, MongoDB) và đích (PostgreSQL, MySQL, MongoDB); MongoDB chỉ sang MongoDB.
 - Mật khẩu nguồn/đích được ghi trực tiếp vào file `.env` (mode 0600) trong `config_dir` (khai báo ở `web.yaml`, mặc định `/etc/strand` nếu ghi được, ngược lại `<state_dir>/pipelines`). File cấu hình YAML chỉ tham chiếu biến môi trường qua `${SRC_PW}` hoặc `password_env`.
-- Sau khi tạo, server tự động thực hiện `strand validate` và `strand plan`. Validate đạt thì console **tự mở trang của pipeline vừa tạo** (thông báo "created" hiện ở góc màn hình); bấm **Start** ở đầu trang đó để chạy ở chế độ nền (background). Pipeline mới được lưu vào `<state_dir>/pipelines.json` (không cần ghi được `web.yaml`, còn nguyên sau khi `strand-web` khởi động lại) và có hiệu lực ngay lập tức. File `.env` dùng dòng `KEY=VALUE` (không `export`), dùng được cho systemd `EnvironmentFile`; mật khẩu chứa xuống dòng bị từ chối.
+- Sau khi tạo, server tự động thực hiện `strand validate` và `strand plan`. Validate đạt thì console **tự mở trang của pipeline vừa tạo** (thông báo "created" hiện ở góc màn hình); bấm **Start** ở đầu trang đó để chạy ở chế độ nền (background). Pipeline mới được lưu vào bảng `pipelines` (không cần ghi được `web.yaml`, còn nguyên sau khi `strand-web` khởi động lại) và có hiệu lực ngay lập tức. File `.env` dùng dòng `KEY=VALUE` (không `export`), dùng được cho systemd `EnvironmentFile`; mật khẩu chứa xuống dòng bị từ chối.
 - Database: ô `database` (một hoặc nhiều tên cách nhau dấu phẩy) hoặc `databases` chọn database dữ liệu, sinh `tables.include: ["<db>.*", ...]` (nguồn MySQL/MariaDB). Target MySQL: `target.database` là database chứa bảng `_strand_*` của Strand, mặc định `strand` (đổi bằng ô `target_database`), KHÔNG phải database dữ liệu. Database này phải tồn tại trước khi `sync`: `CREATE DATABASE strand;` (validate báo lỗi `Unknown database` kèm gợi ý nếu thiếu).
 - Nếu `strand validate` thoát khác 0, pipeline vẫn được tạo (file cấu hình và `.env` được giữ lại để sửa ở tab **Config**) nhưng kết quả là `ok: false`: console **ở lại trang tạo**, hiện rõ "Validation failed" cùng output validate/plan và nút **Fix in Config tab**; sửa cho đến khi validate qua rồi mới Start.
 - Admin socket mặc định là `<spool>/admin.sock`; giới hạn đường dẫn Unix socket là 107 byte (Linux). Nếu quá dài, web chọn `<state_dir>/sock/<tên>.sock`, rồi `/run/strand/<tên>.sock` (nếu ghi được), cuối cùng `<tmp>/strand-<tên>.sock`. `strand validate`/`sync` từ chối `observability.admin_socket` dài quá giới hạn với lỗi nêu khóa và độ dài.
 - Cổng `/metrics` mỗi pipeline một cổng riêng: mặc định chọn cổng trống đầu tiên từ `127.0.0.1:9464` trở lên (bỏ cổng đã dùng trong cấu hình pipeline khác và cổng đang bị chiếm); trường `metrics` được tôn trọng, trùng cổng pipeline khác bị từ chối (409).
 - Tab Config hiện đúng văn bản file (giữ chú thích, dòng trống, định dạng), chỉ che giá trị bí mật bằng `********`. Lưu lại văn bản đã che sẽ khôi phục bí mật gốc theo từng dòng và giữ nguyên định dạng; nếu một dòng `********` không khôi phục được thì lưu bị từ chối (400), không bao giờ ghi `********` làm mật khẩu.
+
+### 7.16 Lệnh khác
+
+| Lệnh | Việc | Tài liệu |
+| --- | --- | --- |
+| `strand backup list\|push\|fetch\|restore\|verify\|prune\|copy\|delete\|schedule\|log-archive\|keygen` | Backup tập trung (catalog trong kho metadata của Web) | [CENTRAL-BACKUPS.md](CENTRAL-BACKUPS.md) |
+| `strand tunnel open` | Mở cổng local qua SSH tới host riêng, kiểm host key | [CENTRAL-BACKUPS.md](CENTRAL-BACKUPS.md) |
+| `strand mcp --config web.yaml` | MCP server chỉ đọc (stdio) cho catalog backup | [CENTRAL-BACKUPS.md](CENTRAL-BACKUPS.md) |
+| `strand spool-inspect` (bí danh `spool-inventory`) | Kiểm (mặc định chỉ đọc) hoặc `--apply` hạch toán file spill sidecar trong `--trusted-root` | `strand spool-inspect --help` |
+| `strand mongodb sync\|repair` | Pipeline MongoDB | mục "Pipeline MongoDB → MongoDB", [mongodb-cdc.md](mongodb-cdc.md) |
 
 ---
 
@@ -1317,7 +1336,7 @@ Log khi khởi động: `Go memory limit set` kèm `limit_mib` và `source`. Khi
 
 Các phần lớn được tràn ra đĩa hoặc có trần:
 
-- Assembler tràn mỗi Txn ra đĩa khi vượt 10.000 row hoặc 64 MiB (nên một Txn trong RAM tới 64 MiB).
+- Assembler tràn mỗi Txn ra đĩa khi vượt 10.000 row hoặc 64 MiB (nên một Txn trong RAM tới 64 MiB). File tràn của assembler và router nằm ở `<spool.path>/spill`; khi khởi động, `sync` xóa file `strand-txn-*.spill` / `strand-routed-*.spill` còn sót của lần chạy bị kill (các Txn đó được đọc lại từ log của source).
 - Reader PG giữ Txn streaming/2PC trong RAM tới tổng 64 MiB, vượt thì tràn ra `<spool.path>/pg-reader-<name>`.
 - Chunk snapshot có trần byte; đọc vượt trần thì chunk được tách.
 - Event đã đọc mà assembler chưa xử lý (MySQL và PG): tối đa 32 MiB giá trị row. Với MySQL, thư viện binlog đệm thêm tối đa 256 event (row 1 MiB: ~256 MiB).
@@ -1337,6 +1356,8 @@ Các trần trên tính theo kích thước dữ liệu; RSS thực tế khoản
 | `strand_holes` | pipeline | Số lỗ chưa lấp (relaxed) |
 | `strand_checkpoint_compaction_lag_seconds` | pipeline | Tuổi lần gộp checkpoint gần nhất (strict: 0) |
 | `strand_writeset_entries` | pipeline, table | Số khóa đang giữ trong writeset |
+| `strand_scheduler_pending_bytes` | pipeline | Byte Txn đang giữ trong scheduler, tính vào trần 256 MiB (mục 8.1) |
+| `strand_rows_not_written_total` | pipeline | Batch bị chặn trước commit vì có row đã định tuyến mà writer không ghi; mỗi lần tăng là pipeline dừng |
 | `strand_pending_cross_range`, `…_oldest_seconds` | pipeline | Đổi PK xuyên range đang chờ đọc lại |
 | `strand_governor_rate_tokens` | pipeline, resource | Tốc độ cấp token |
 | `strand_governor_zone` | pipeline | 0 Green, 1 Yellow, 2 Red |
@@ -1377,21 +1398,28 @@ Exit 1 là lỗi tạm, nên tự restart. Exit 2–5 và 10 cần người xem.
 | --- | --- | --- | --- |
 | 0 | — | Thành công / dừng bằng tín hiệu | — |
 | 1 | (không phân loại) | Mất kết nối, lỗi tạm | Tự restart; xem log nếu lặp lại |
-| 2 | `invalid_syntax`, `invalid_connection`, … | Cấu hình hoặc cờ sai, khóa lạ | Sửa cấu hình |
-| 3 | `binlog_config_invalid` | Biến binlog/GTID sai; PG `wal_level`, publication partition | Sửa theo thông báo (mục 4) |
+| 2 | `invalid_syntax`, `invalid_connection`, `invalid_flag`, `missing_target`, `dry_run_unsupported`, … | Cấu hình hoặc cờ sai, khóa lạ, thiếu cờ bắt buộc, `sync --dry-run` | Sửa cấu hình hoặc lệnh |
+| 3 | `binlog_config_invalid` | Biến binlog/GTID sai; PG `wal_level`, publication partition; row event có ảnh dòng thiếu cột (session ghi `binlog_row_image` khác `FULL`); cặp engine không hỗ trợ | Sửa theo thông báo (mục 4) |
 | 3 | `missing_pk` | Bảng không có PK/unique NOT NULL (hoặc PG chưa có REPLICA IDENTITY phù hợp; hoặc bảng đích thiếu unique index khớp; hoặc bảng keyless bị snapshot logic) | Chạy lệnh `ALTER TABLE` được in trong thông báo (mục 5.1.2), loại bảng, hoặc keyless + seed (mục 5.1.3) |
 | 5 | `keyless_row_missing` | UPDATE/DELETE của bảng keyless không khớp hàng nào ở target (target lệch) | Nạp lại bảng từ seed; `strand verify --mode full` để xem số hàng/checksum |
 | 3 | `type_unmappable` | Kiểu không ánh xạ được; PK không snapshot logic được; binlog reader không giải mã được giá trị (charset ngoài danh sách hỗ trợ) | Mục 3.2, 5.2, 5.3 |
 | 3 | `collation_looser` | Collation khóa ở target lỏng hơn source | Dùng collation chặt hơn (PG: `"C"`) |
 | 3 | `seed_invariant_failed`, `prerelease_tool` | `seed plan`/`apply` từ chối | Sửa đúng điều kiện SD nêu ra |
 | 3 | `schema_change_pending` | `validate` với `create_schema: off` mà thiếu bảng | `schema init` |
+| 3 | `target_not_transactional` | Bảng đích hoặc bảng `_strand_*` trên target MySQL không phải InnoDB | Đổi sang InnoDB |
+| 3 | `table_target_changed` | `tables.rename` đổi bảng đích của bảng đã bootstrap xong | Trả lại `rename`, hoặc bootstrap lại bảng vào đích mới (thông báo nêu cách) |
+| 3 | `bootstrap_retention_risk` | `strand plan`: ETA chế độ A vượt 50% retention binlog | Seed (chế độ B), tăng retention, hoặc `--force` |
+| 3 | `objects_unsupported` | `strand objects` với cặp không phải MySQL/MariaDB → MySQL | — |
 | 3 | `doctor_failed` | `strand doctor` tìm thấy ít nhất một vấn đề mức `error` | Sửa theo dòng `fix:` của từng vấn đề (mục 7.1a) |
 | 4 | `pipeline_locked`, `fenced` | Instance khác cùng `name` đang chạy hoặc đã thay thế; `repair fix` khi `sync` đang chạy | Bảo đảm chỉ một instance |
-| 5 | `log_gap` | Source đã xóa log chưa apply; slot PG không tồn tại | Cấp lại từ archive (`--archive`), hoặc seed lại |
+| 4 | `pipeline_paused` | `verify` khi pipeline đang `pause` (không apply nên không kiểm lại được row lệch) | `strand resume` hoặc dừng pipeline, rồi verify lại |
+| 5 | `log_gap` | Source đã xóa log chưa apply; slot PG không tồn tại; vị trí binlog không ghi được vào checkpoint (tên gốc file binlog `log-bin` đổi, chế độ vị trí binlog; batch rollback, checkpoint cũ giữ nguyên) | Cấp lại từ archive (`--archive`), hoặc seed lại |
 | 5 | `prefetch_exhausted` | Spool prefetch đầy | Tăng spool, thêm tầng bucket |
 | 5 | `verify_mismatch` | Verify thấy lệch; UPDATE TOAST mà row không có ở target | Quy trình repair (7.8), điều tra nguyên nhân |
 | 5 | `verify_incomplete` | Verify không kiểm trọn được (bảng có row nóng `unverifiable_hot`, bảng vượt giới hạn của delta, checksum bảng keyless chưa ổn định); không phải lệch | Chạy lại `verify --mode sample`/`full` trên bảng được nêu lúc bớt ghi (7.8) |
 | 10 | `schema_change_pending` | DDL phá hủy (hoặc `additive: pause`) trên bảng của pipeline; DROP/RENAME bảng; source PG | `strand schema diff`, `strand schema approve <id>`, chạy lại `sync` (mục 3.4) |
+| 10 | `schema_change_manual` | `schema approve` gặp dòng `-- MANUAL:` | Áp tay ở target rồi chạy lại `sync` (mục 3.4) |
+| 10 | `missing_pk` | DDL làm bảng mất khóa dùng được | Thêm khóa ở source theo gợi ý (mục 5.1) |
 | 10 | `promote_needs_decision` | Promote không fence được source, hoặc source mất kết nối sau fence (không kiểm được catch-up, không đọc được sequence) | Cô lập source / chờ source quay lại, chạy lại với `--source-fenced-externally` (và `--override-sequences` theo gợi ý) |
 
 ---
@@ -1416,9 +1444,7 @@ strand validate -c all.yaml
 strand plan -c all.yaml          # ETA quá 50% retention: chuyển sang (b)
 strand sync -c all.yaml          # tự tạo schema, snapshot, stream
 strand top -c all.yaml           # đợi state = synced
-for t in $(mysql -h replica1 -N -e "SELECT CONCAT(table_schema,'.',table_name) FROM information_schema.tables WHERE table_schema NOT IN ('mysql','sys','information_schema','performance_schema','tmp') AND table_type='BASE TABLE'"); do
-  strand verify -c all.yaml --mode full --table "$t"
-done
+strand verify -c all.yaml --mode full   # không --table: mọi bảng của pipeline (include/exclude)
 ```
 
 ### (b) MySQL→MySQL seed bằng XtraBackup
@@ -1459,7 +1485,7 @@ strand verify -c billing.yaml --mode full --table public.orders
 ### (e) Cutover / promote
 
 1. `strand top`: lag ổn định nhỏ, state `synced`.
-2. `verify --mode full` từng bảng, khi tải thấp. Lệch thì dùng quy trình repair ở 7.8.
+2. `verify --mode full --require-complete` (mọi bảng), khi tải thấp. Lệch thì dùng quy trình repair ở 7.8.
 3. Ứng dụng vào chế độ bảo trì, hoặc chấp nhận vài giây chỉ đọc.
 4. `strand promote …` (7.10) khi `sync` vẫn chạy.
 5. Trỏ ứng dụng sang target, rồi dừng `sync`.
@@ -1494,7 +1520,9 @@ strand verify -c billing.yaml --mode full --table public.orders
 | exit 10 `schema_change_pending` | DDL phá hủy ở source (hoặc `schema.additive: pause`) | `strand schema diff -c p.yaml`, `strand schema approve <id> -c p.yaml`, chạy lại `sync` (mục 3.4) |
 | `verify --repair fix` exit 4 | `sync` đang chạy | Dừng `sync` trước (7.8) |
 | repair báo `the source changed while repairing` | Source đổi UNIQUE trong lúc repair | Để pipeline bắt kịp, dừng, repair lại |
-| `verify --mode full` báo `must be schema.table (no wildcard)` | `tables.include` có wildcard | Dùng `--table` cho từng bảng |
+| `verify --mode full` báo `must be schema.table (no wildcard)` | `--table` có wildcard (`*`, `?`) hoặc thiếu schema | Bỏ `--table` để kiểm mọi bảng của pipeline, hoặc ghi đúng một bảng `schema.table` |
+| `verify` exit 4 `pipeline_paused` | Pipeline đang `pause` | `strand resume` (hoặc dừng pipeline) rồi verify lại |
+| `top`/`pause`/... báo `sets no observability.admin_socket` | File `-c` không khai báo admin socket | Thêm `observability.admin_socket` rồi restart, hoặc dùng `--socket` |
 | Snapshot đứng yên | Governor dừng (zone Red), breaker mở, ngoài `windows`, `pause --snapshot` | `strand top`; xem `strand_governor_*`, `strand_breaker_open` |
 | Lag tăng mãi | Target ghi chậm hơn source | `relaxed` + tăng `workers.max`; kiểm IO target |
 
@@ -1516,7 +1544,7 @@ Chi tiết nằm trong `questions/DECISIONS-2026-11-02.md` và `docs/HANDOFF-COD
 
 | # | Nội dung | Phần spec |
 | --- | --- | --- |
-| 1A | `strict`: một worker; row toàn cục ghi trong transaction commit | 02 §4, §6 |
+| 1A | `strict`: một worker; row toàn cục ghi trong transaction commit. Nay source MySQL ghi song song và commit theo thứ tự (`target.strict_parallel`, mục 8.1) | 02 §4, §6 |
 | 2B | Snapshot logic: ban đầu chỉ PK một cột số nguyên; nay mở rộng theo mục 5.2 (việc C) | 02 §5, 01 §5 |
 | 3B | `pause --snapshot`, `resume --snapshot-only` | 02 §10 |
 | 4A | Giữ bảng `_strand_promote` | 02 §4 |

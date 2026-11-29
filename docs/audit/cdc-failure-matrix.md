@@ -1,5 +1,9 @@
 # Ma trận kiểm thử lỗi CDC
 
+Cập nhật: 2026-11-29, ứng với nhánh `main` (commit d681703).
+
+Đây là biên bản rà soát: ma trận gốc lập trên `05256ab`, lượt xác minh tiếp theo và các bản sửa vào `main` ở 7a84aa8 (2026-11-24). Số dòng code trong mục "Phát hiện cần xử lý" chỉ vào code **trước** khi sửa. Ngày 2026-11-29 mọi test được nêu tên trong tài liệu vẫn có trong repo. Các thay đổi sau đó chưa được đưa vào ma trận, ví dụ: dừng khi row event MySQL có ảnh sau thiếu cột (a706e1a) hoặc không giải mã được giá trị (b2f65ea, exit 3); barrier schema-change PG giữ mọi bảng khi tên trùng (792a886, gần Y18/F06 phía PG); dừng ở `DROP TABLE` của bảng trong pipeline tới khi bảng đích bị drop (a732547); dọn file spill của lượt bị kill khi start (aa30732).
+
 Bản rà soát sử dụng `05256ab` trên nhánh `fix/cascade-foreign-key-preflight`. Khi đối chiếu, `origin/main` ở `e49e853`. Sáu agent model nhẹ rà độc lập các nhánh MySQL/MariaDB, PostgreSQL, MongoDB, schema, Web/CLI và checkpoint. Ma trận có 80 kịch bản theo vòng đời pipeline và dùng làm danh sách kiểm thử hồi quy. Mỗi hàng là một điểm kiểm soát, có thể cần nhiều phiên bản engine và nhiều lần chèn lỗi để đạt độ bao phủ thực tế.
 
 | Ký hiệu | Bằng chứng |

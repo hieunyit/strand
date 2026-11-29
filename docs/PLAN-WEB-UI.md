@@ -1,5 +1,9 @@
 # Kế hoạch Web GUI cho Strand (tham khảo Apache Flink Web Dashboard)
 
+> **Ảnh chụp kế hoạch ngày 2026-11-05, không cập nhật.** Giữ nguyên để đối chiếu.
+> Từ đó tới 2026-11-29 (`main` @ a732547): `strand web` đã làm xong các mốc M1–M5 (2026-11-15) rồi mở rộng ngoài kế hoạch này: nhiều người dùng với vai trò admin / operator / viewer thay cho một tài khoản admin, metadata và lease trong PostgreSQL (nhiều Web instance), quản lý backup/restore/PITR, hồ sơ SSH dùng lại và credential mã hóa. Trang seed wizard đã bị gỡ (dc4c3b9).
+> Tài liệu hiện hành: [README.md](../README.md), [docs/USAGE.md](USAGE.md), [docs/INSTALL.md](INSTALL.md), [docs/WEB-API.md](WEB-API.md).
+
 Ngày 2026-11-05. Owner yêu cầu: giao diện giống Flink, **một tài khoản admin**, không cầu kỳ, nhưng **đủ mọi thao tác** mà CLI đang có. Spec xếp Web UI vào P4 (sau control plane). Làm sớm là lệch kế hoạch: ghi thành một quyết định mới trong `questions/DECISIONS-2026-11-02.md` khi bắt đầu. Không sửa `spec/`.
 
 ## 1. Flink làm gì, Strand lấy gì

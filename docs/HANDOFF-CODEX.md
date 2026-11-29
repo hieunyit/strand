@@ -1,5 +1,9 @@
 # Bàn giao Strand CDC cho Codex — trạng thái ngày 2026-11-04
 
+> **Ảnh chụp lịch sử, không cập nhật.** Nội dung dưới đây là trạng thái ngày 2026-11-04 (thêm vài ghi chú tới 2026-11-08), giữ nguyên để đối chiếu.
+> Từ đó tới 2026-11-29 (`main` @ a732547): mọi nhánh trong bảng dưới (`review/gate1-fixes`, `agent/schema-init-fixes`, `agent/bench`…) đã vào `main`; Gate 2 xong (benchmark MySQL chính thức 2026-11-15, governor mặc định `onoff`); đã thêm Web UI (`strand web`, RBAC, metadata PostgreSQL), backup/PITR, nguồn MongoDB, snapshot song song, strict song song cho source MySQL, auto-seed bảng keyless/nhóm FK.
+> Tài liệu hiện hành: [README.md](../README.md), [docs/USAGE.md](USAGE.md), [docs/INSTALL.md](INSTALL.md), [docs/WEB-API.md](WEB-API.md). Trạng thái task: [TASKS.md](../TASKS.md).
+
 Tài liệu này dành cho agent tiếp quản (Codex). Đọc hết trước khi sửa code. Mọi trạng thái dưới đây đã được kiểm chứng tại thời điểm viết; chỗ nào chưa kiểm chứng được ghi rõ "chưa kiểm".
 
 ---

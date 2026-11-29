@@ -1,5 +1,7 @@
 # MongoDB → MongoDB CDC: production guide
 
+Updated: 2026-11-29, matches `main` (commit d681703).
+
 Strand replicates selected collections of one or several MongoDB databases into
 databases of another MongoDB deployment: an initial snapshot, then the source change stream, applied
 continuously with the checkpoint committed atomically with the data. It is a normal
@@ -106,8 +108,8 @@ tables:
 - `bootstrap.logical.max_parallel` is the total for the pipeline: the workers are one
   pool shared by the databases. At most that many collections or ranges are copied at
   a time over all databases, and when one database has nothing left to copy its
-  workers go to the others (a large collection is split into `max_parallel` ranges
-  even when the pipeline has several databases).
+  workers go to the others (a large collection is split into up to 4 × `max_parallel`
+  ranges even when the pipeline has several databases).
 - The pipeline stops as a whole. When one database stops with an error (lost oplog
   history, unsupported event, lease lost), the others stop at a committed checkpoint
   and the error names the database. Transient errors are retried per database.
@@ -128,8 +130,12 @@ tables:
 
 `bootstrap.logical.chunk_rows` and `target.batch.max_rows` are accepted as fallbacks for
 `snapshot_batch` / `stream_batch`. Keys of SQL pipelines that have no meaning here
-(`tables.rename`, `tables.mask`, `bootstrap.start_at`, seed modes) are refused; others
-(governor, IOPS limits, spool limits, write_mode) are ignored with a warning.
+(`tables.rename`, `tables.mask`, `tables.keyless` other than `off`, `bootstrap.start_at`,
+`bootstrap.auto_seed`/`per_table`, a `bootstrap.default` other than `logical`) are refused;
+others (governor, IOPS limits, spool limits, `target.write_mode`, `target.commit_order`,
+`target.batch.max_bytes`/`max_wait`, `verify` schedules, `source.read_from`) are ignored
+with a warning. `strand sync --start-at`, `--stop-at` and `--stop-at-time` are refused
+for MongoDB pipelines.
 URIs and passwords are never logged (errors are redacted). `strand mongodb sync -c
 <config>` is an alias of `strand sync -c <config>`; the flag form
 (`strand mongodb sync --pipeline ... --include ...`) remains for scripts.
@@ -145,7 +151,7 @@ strand pause|resume -c p.yaml      # pause --snapshot: stop copying only
 strand checkpoint show -c p.yaml   # resume token + cluster time
 strand verify -c p.yaml --mode full [--table app.orders] [--repair fix]
 strand verify -c p.yaml --mode sample --rate 5000     # random sample of 5000 documents per collection
-strand snapshot add -c p.yaml --table app.orders      # re-copy one collection (= strand mongodb repair --collection orders)
+strand snapshot add -c p.yaml --table app.orders      # re-copy one collection (= strand mongodb repair -c p.yaml --collection orders)
 strand stop -c p.yaml
 ```
 
@@ -220,10 +226,12 @@ containers): see "Performance".
 
 ## Snapshot
 
-Up to `bootstrap.logical.max_parallel` collections are copied at once (largest first),
-each in `_id` order, each batch fenced by its own lease slot. A single collection is
-copied by one worker (ranges within a collection are not split): plan the window with
-the size of the largest collection. Pausing (`strand pause --snapshot`) stops copying
+Up to `bootstrap.logical.max_parallel` collections or `_id` ranges are copied at once
+(largest collection first), each in `_id` order, each batch fenced by its own lease slot.
+A large collection is split between workers (see "Large collections are split between
+workers" above); a collection below 2 × `split_min_docs`, a collection with a non-simple
+default collation, a re-copy, or any collection with `split_min_docs: -1` is copied by
+one worker: plan the window with the size of the largest such collection. Pausing (`strand pause --snapshot`) stops copying
 after the current batch.
 
 **Sizing.** Measured copy rates (one worker, ~1 KiB documents, local containers):
@@ -284,6 +292,17 @@ first sync of large collections, and keep `strand_retention_headroom_seconds` al
 - Exit codes: 0 stopped, 2 configuration, 4 lease held/lost, 5 source history lost
   (resnapshot under a new name), 1 other (permanent errors: authentication,
   unsupported events).
+
+## Memory
+
+- Change events fetched from the source but not yet applied are bounded to 64 MiB per
+  pipeline. With several databases this budget is split between them (at least 8 MiB
+  each), so adding databases does not multiply it; an event larger than a database's
+  share is charged as the share, so it still passes when the queue is empty.
+- `strand sync` sets the Go memory limit from `GOMEMLIMIT`, else
+  `resources.memory.soft`, else 90% of `resources.memory.hard`, else 70% of the
+  cgroup limit (container, systemd `MemoryMax`), like SQL pipelines. It is a soft
+  limit for the garbage collector, not a hard cap.
 
 ## Security
 
@@ -372,8 +391,13 @@ Suggested alerts:
   start under a new pipeline name; then enlarge the oplog.
 - **verify reports differences**: rerun (it rechecks differing documents to absorb
   lag); if they persist, `strand verify --table db.coll --repair fix` (or
-  `strand snapshot add --table db.coll`) re-copies that collection while the pipeline
-  runs (the change stream pauses during the copy and resumes from where it stopped).
+  `strand snapshot add --table db.coll`, `strand mongodb repair --collection db.coll`)
+  re-copies that collection while the pipeline runs (the change stream pauses during
+  the copy and resumes from where it stopped). `verify --repair fix --dry-run` prints
+  the re-copies it would request and changes nothing. A re-copy is refused, with
+  nothing recorded and the pipeline left streaming, for a collection the pipeline does
+  not select, one that does not exist on the source, a `system.*` collection, and a
+  view or time-series collection (only ordinary collections are replicated).
 - **Exit 4 "lease held"** after a crash on another host: wait `lease_ttl` (systemd
   restarts it). **"lease lost"**: another instance took over — make sure only one
   instance of the pipeline runs.
@@ -435,8 +459,9 @@ the target; the parallel snapshot scales ~3x with 4 workers.
   databases is applied per database (see "Several databases in one pipeline").
 - A re-copy of one collection (`snapshot add`, `verify --repair fix`) and collections
   with a non-simple default collation are copied by one worker.
-- Views, time-series collections and (with `indexes: replicate`) client-side field
-  level encryption options are not replicated.
+- Views, time-series collections, `system.*` collections and (with
+  `indexes: replicate`) client-side field level encryption options are not replicated.
+- `strand sync --start-at` / `--stop-at` / `--stop-at-time` are not supported.
 - In `delta` mode on 5.0–6.0 sources, field names containing `.` require
   `updates: lookup` (the default `auto` does this).
 - Field order and BSON types are preserved exactly; the snapshot overlap may show a

@@ -1,5 +1,12 @@
 # Chi phí writer và group commit trong lab keyless
 
+Cập nhật: 2026-11-29, ứng với nhánh `main` (commit d681703).
+
+Mọi số đo trong tài liệu này được chạy trước 2026-11-23, trên mã của commit 87f06f7 (commit đưa tài liệu vào). Thay đổi đáng kể từ đó:
+
+- 3cd164b (2026-11-28): `commit_order: strict` với source MySQL ghi song song các batch không chung khóa rồi commit theo thứ tự (`target.strict_parallel: auto`, mặc định). Các lượt MySQL → MySQL strict bên dưới đo với một writer; muốn tái lập đúng điều kiện cũ thì đặt `target.strict_parallel: off`. Source PostgreSQL (P3) vẫn một luồng ghi.
+- b1e4f03 (2026-11-28): ngân sách byte cho transaction đang bay từ reader tới writer. 966a216 và d1bfdc8 (2026-11-27) đổi cấp phát của assembler và kế hoạch MERGE của writer PG. Số đo P3 chưa được chạy lại sau các thay đổi này.
+
 ## PostgreSQL → PostgreSQL, P3
 
 Hai container PostgreSQL 18.7 dùng image ID `22fac36945da9a4145a11bc9a6198ebc00975b8323c8d454740e477c4e84593a`, bật fsync và synchronous commit, tắt autovacuum trong fixture để giảm nhiễu. Cả hai có 8.192 hàng (bigint và md5), index B-tree không unique trên id và một bảng marker có PK. Strand chạy strict, một worker, `GOMAXPROCS=2`, source dùng `REPLICA IDENTITY FULL`. Mỗi giao dịch gồm một thay đổi keyless và một marker có khóa. Tỷ lệ INSERT/UPDATE/DELETE là 10/60/30. Mỗi cấu hình bắt đầu với cùng dữ liệu, làm nóng 30 giao dịch ở từng mức tải, rồi đo 250 giao dịch tại 100 TPS và 250 giao dịch phát liên tục. Ba lượt xoay thứ tự cấu hình.
@@ -32,7 +39,7 @@ GOMAXPROCS=2 STRAND_BATCH_SWEEP=1 go test -count=1 -timeout=10m -v ./tests/e2e -
 
 Fixture dùng MySQL 8.4 với image ID `0f1a0ccadda3a1734d1db557e203ec58621d56fa248525016e85fe4f631311ec`, driver go-sql-driver/mysql 1.8.1, cùng DB, cùng index và cùng transaction cho cả hai biến thể. Bộ đếm trên kết nối TCP nhận dạng từng gói COM_QUERY từ writer. Mỗi giao dịch có bốn lần INSERT/UPDATE/DELETE keyless, tổng cộng 12 thao tác, giữ nguyên các hàng trùng, NULL và biến thể hoa/thường sau commit. Writer cũ gửi 4 lần flush INSERT, 8 lần ghi cần RowsAffected, cộng BEGIN, checkpoint và COMMIT.
 
-Ứng viên trong `tools/bench/keyless-mysql-checked-group.patch` gom câu lệnh và đọc kết quả `SELECT ROW_COUNT()` ngay sau từng UPDATE/DELETE qua `sql.Tx.QueryContext` và `Rows.NextResultSet`. Giới hạn 64 kết quả mỗi lần gửi cùng các giới hạn byte và tham số hiện có. Writer xác nhận từng giá trị bằng 1 rồi mới ghi checkpoint. Các lệnh sau lần kiểm cuối cũng được đọc để phát hiện lỗi SQL. Đường chạy thường trong checkout vẫn dùng writer hiện tại.
+Ứng viên trong `tools/bench/keyless-mysql-checked-group.patch` (ngày 2026-11-29 vẫn áp được lên `internal/writer` hiện tại với offset/fuzz và biên dịch được) gom câu lệnh và đọc kết quả `SELECT ROW_COUNT()` ngay sau từng UPDATE/DELETE qua `sql.Tx.QueryContext` và `Rows.NextResultSet`. Giới hạn 64 kết quả mỗi lần gửi cùng các giới hạn byte và tham số hiện có. Writer xác nhận từng giá trị bằng 1 rồi mới ghi checkpoint. Các lệnh sau lần kiểm cuối cũng được đọc để phát hiện lỗi SQL. Đường chạy thường trong checkout vẫn dùng writer hiện tại.
 
 Chạy thử so chéo theo thứ tự AB, BA, AB (256 transaction mỗi biến thể mỗi lượt cho phép đo p95/p99) từ gốc repository. Overlay chứa hai file ứng viên, truyền qua GOFLAGS để cả binary Strand do E2E build cũng dùng đúng code.
 

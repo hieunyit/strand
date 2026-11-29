@@ -1,5 +1,7 @@
 # Strand CDC Remaining Review Verification Gate
 
+Updated: 2026-11-29, matches `main` (commit d681703).
+
 The `remaining-gate` tool automates the verification gate for remaining CDC review issues, focusing on PostgreSQL logical snapshotting, TOAST PK movements across chunk ranges, mid-flight crash/resume scenarios with the new bounds plan, race condition detection, and explicit full-suite test staging.
 
 ---
@@ -38,8 +40,8 @@ The `remaining-gate` tool automates the verification gate for remaining CDC revi
 | **Build Packages** | `build` | `go build ./internal/snapshot/... ./internal/pipeline/...` | Verifies compiler correctness. |
 | **Go Vet** | `vet` | `go vet ./internal/snapshot/... ./internal/pipeline/...` | Static analysis for subtle issues. |
 | **Unit ToastPK & Bounds** | `unit` | `go test -v -run '^TestToastPK' ./internal/snapshot/...` | Verifies TOAST PK state machine transitions, reread queueing, cap limits, and bounds visibility. |
-| **Regression Completion & Bounds** | `regression` | `go test -v -run '^Test(SnapshotCompletion\|ToastPK\|RereadBounds)' ...` | Ensures snapshot completion fences and reread boundary logic do not regress. |
-| **Race Detection Core** | `race` | `go test -race -v -run '^Test(ToastPK\|Completion)' ./internal/snapshot/...` | Race detector verification across multi-threaded snapshot/manager routines. |
+| **Regression Completion & Bounds** | `regression` | `go test -v -run '^Test(SnapshotCompletion\|ToastPK\|RereadBounds)' ./internal/snapshot/... ./internal/pipeline/...` | Ensures reread boundary logic does not regress. Note: the completion tests are named `TestPGSnapshotCompletion*`, which this anchored pattern does not match, so this stage runs only the `TestToastPK*` and `TestRereadBounds*` tests. |
+| **Race Detection Core** | `race` | `go test -race -v -run '^Test(ToastPK\|Completion)' ./internal/snapshot/...` | Race detector verification across multi-threaded snapshot/manager routines. No test name starts with `TestCompletion`, so in practice this runs the `TestToastPK*` tests under `-race`. |
 | **Bounded Crash/Resume** | `e2e-bounded` | `go test -v -run '^TestE2E_PGToastCompletionCrashResume$' ./tests/e2e/...` | Runs a bounded PostgreSQL logical snapshot under concurrent TOAST PK moves, issues SIGKILL mid-flight, validates checkpoint preservation, resumes, and verifies complete data parity. |
 | **Stress ToastPK 15 Runs** | `e2e-stress` | `go test -v -run '^TestP2_E2E_PGLogicalSnapshotToastPKMove$' ./tests/e2e/...` | Stress tests 15 consecutive runs of TOAST PK moves across range transitions (opt-in via `-stress15`). |
 | **Kill During Reread** | `e2e-stress` | `go test -v -run '^TestG2_E2E_PGToastPKKillDuringReread$' ./tests/e2e/...` | Interleaves SIGKILL during re-read SELECT queries and validates persistence across restarts (opt-in via `-stress15`). |
@@ -69,21 +71,21 @@ The `remaining-gate` tool automates the verification gate for remaining CDC revi
 ### Flags Reference
 
 - `-go <path>`: Path to Go compiler binary (defaults to `/usr/local/go/bin/go` or `go` on PATH).
-- `-workspace <path>`: Root of the Strand repository.
-- `-artifacts <path>`: Destination directory for logs and `summary.json` (defaults to `reports/code-review-20261117/followup-agy/evidence/remaining-gate`).
-- `-seed <int64>`: Random seed passed to test executions via `SEED=<value>`.
+- `-workspace <path>`: Root of the Strand repository (default: current directory).
+- `-artifacts <path>`: Destination directory for logs and `summary.json` (defaults to `<workspace>/reports/code-review-20261117/followup-agy/evidence/remaining-gate`).
+- `-seed <int64>`: Random seed passed to test executions via `SEED=<value>` (default: current time in nanoseconds).
 - `-stress15`: Enables heavy 15-iteration TOAST PK moves and re-read kill tests.
 - `-iterations <int>`: Number of iterations for the stress stage (default: 15).
-- `-load-sec <int>`: Workload duration in seconds for concurrent mover routines.
+- `-load-sec <int>`: Workload duration in seconds for concurrent mover routines in the `e2e-stress` stages (default: 15). The bounded crash/resume stage always uses 15 s.
 - `-fullsuite`: Enables full test suite execution (`go test ./...`).
 - `-timeout <duration>`: Global execution timeout across all stages (default: 45m).
-- `-v`: Live output streaming to stdout.
+- `-v`: Live output streaming to stdout. On by default; use `-v=false` to turn it off.
 
 ---
 
 ## Artifacts Produced
 
-The gate produces structured output files under `reports/code-review-20261117/followup-agy/evidence/remaining-gate/`:
+The gate produces structured output files under the `-artifacts` directory (default above):
 - `summary.json`: Machine-readable run summary containing timestamp, overall status, total duration, Git tree hash, toolchain/DB versions, seed, and per-stage status.
 - `<stage_name>.log`: Complete stdout/stderr trace of each executed stage.
 

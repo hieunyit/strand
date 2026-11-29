@@ -1,59 +1,67 @@
 # Strand Web API `/api/v1`
 
-Đặc tả REST của `strand web` (kế hoạch: `docs/PLAN-WEB-UI.md`, quyết định: `questions/DECISIONS-WEB-UI-2026-11-15.md`). Giao diện web và script dùng chung các route này. Phiên bản M5: các route đọc, đăng nhập/đăng xuất, **thao tác** (§4), **job** (§4.3), **sửa cấu hình** (§3.1) và **tạo pipeline mới** (§3.2).
+Cập nhật: 2026-11-29, ứng với nhánh `main` (commit d681703).
+
+Đặc tả REST của `strand web` (kế hoạch: `docs/PLAN-WEB-UI.md`, quyết định: `questions/DECISIONS-WEB-UI-2026-11-15.md`). Giao diện web và script dùng chung các route này. Gồm các route đọc, đăng nhập/đăng xuất, **thao tác** (§4), **job** (§4.3), **sửa cấu hình**, **tạo pipeline mới**, backup tập trung, người dùng/tài khoản. Kho metadata PostgreSQL là bắt buộc (`database.dsn` hoặc `STRAND_WEB_DATABASE_DSN`); không còn chế độ file: cấu hình pipeline, thông tin đăng nhập (mã hóa), session, job, wizard, audit đều nằm trong DB.
 
 ## 1. Quy ước
 
 - JSON UTF-8. Lỗi: `{"error": "<mô tả>"}` kèm mã HTTP.
-- Mọi route (trừ đăng nhập) đòi xác thực. Không xác thực: **401** (API), **302 → /login** (trang HTML).
-- Header bảo mật trên mọi phản hồi: `Content-Security-Policy: default-src 'self'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`.
-- Tên pipeline trong đường dẫn phải khớp `^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$` và đã được đăng ký; ngược lại **404**.
+- Mọi route (trừ `GET /login`, `POST /login`, `POST /api/v1/login`, `GET /healthz`, `/static/*`) đòi xác thực. Không xác thực: **401** (API, kèm `WWW-Authenticate: Bearer realm="strand"`), **302 → /login** (trang HTML; với GET thêm `?next=<đường dẫn>` khi đường dẫn an toàn, và `expired=1` khi cookie phiên cũ còn gửi lên). `next` chỉ được dùng khi bắt đầu bằng `/`, không bắt đầu bằng `//`, không chứa `\`, ký tự điều khiển (tab, CR, LF...) hay khoảng trắng; ngược lại bị bỏ (về `/`).
+- Header bảo mật trên mọi phản hồi: `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` (trừ `/static/*`), và `Strict-Transport-Security: max-age=31536000` khi cookie có cờ Secure (web tự phục vụ TLS hoặc bật `secure_cookies`).
+- Tên pipeline trong đường dẫn phải khớp `^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$` (không chứa `..`) và đã được đăng ký; ngược lại **404**.
+- Đường dẫn `/api/...` không khớp route nào: **401** khi chưa xác thực, **404** sau khi xác thực.
 
 ## 2. Xác thực và Phân quyền (RBAC)
 
 ### 2.1 Phương thức xác thực
 
-1. **Session** (trình duyệt). `GET /login` đặt cookie `strand_login` (giá trị = token CSRF của lần đăng nhập). `POST /api/v1/login` với header `X-CSRF-Token: <giá trị cookie strand_login>` và body `{"username": "...", "password": "..."}`. Thành công: **200** `{"csrf": "<token>", "idle_timeout_s": 1800, "max_age_s": 43200}` và cookie `strand_session` (`HttpOnly`, `SameSite=Strict`, `Secure` khi có TLS; ID phiên được xoay mới sau khi đăng nhập thành công). Mọi request `POST` sau đó mang header `X-CSRF-Token: <csrf>` (hoặc trường form `csrf`); thiếu/sai: **403**.
-   - **Đổi mật khẩu lần đầu (First login):** Tài khoản có cờ `must_change_password=true` khi đăng nhập thông thường sẽ nhận phản hồi **400** `{"error": "password change required on first login", "must_change_password": true}`. Client gửi thêm trường `"new_password": "..."` trong payload đăng nhập để cập nhật mật khẩu mới và hoàn tất đăng nhập.
+1. **Session** (trình duyệt). `GET /login` đặt cookie `strand_login` (giá trị = token CSRF của lần đăng nhập, sống 1 giờ). `POST /api/v1/login` với body `{"username": "...", "password": "..."}` (`username` rỗng = `admin`; body tối đa 4 KiB) qua kiểm CSRF khi: header `X-CSRF-Token` (hoặc trường form `csrf`) bằng cookie `strand_login`, **hoặc** trình duyệt gửi `Sec-Fetch-Site: same-origin`, **hoặc** header `Origin` cùng host; không thì **403** (audit `login_csrf_rejected`). Thành công: **200** `{"csrf": "<token>", "username", "role", "idle_timeout_s": 1800, "max_age_s": 43200}` và cookie `strand_session` (`HttpOnly`, `SameSite=Strict`, `Secure` khi web phục vụ TLS hoặc `secure_cookies` bật; phiên cũ trong cookie bị hủy và tạo ID phiên mới). Sai mật khẩu/không có user/user bị khóa: **401** `invalid username or password`. Mọi request ghi (`POST`/`PUT`/`DELETE`...) sau đó mang header `X-CSRF-Token: <csrf>` (hoặc trường form `csrf`); thiếu/sai: **403** (audit `csrf_rejected`). Request dùng Bearer token không cần CSRF.
+   - **Đổi mật khẩu lần đầu (First login):** Tài khoản có cờ `must_change_password=true` đăng nhập đúng mật khẩu mà không gửi `new_password` nhận **403** `{"error": "password change required on first login", "must_change_password": true}`. Client gửi thêm trường `"new_password": "..."` trong payload đăng nhập để đặt mật khẩu mới (kiểm theo chính sách mật khẩu, sai: **400**), hủy mọi phiên cũ của user và hoàn tất đăng nhập. Form HTML `POST /login` làm việc này qua trường `must_change=1`, `current_password`, `new_password`, `confirm_password`.
 2. **API Token người dùng (Scoped Bearer Token):** Mỗi người dùng có thể tạo và quản lý token riêng trên trang My account (`/account`) hoặc API `/api/v1/account/tokens`. Gửi header `Authorization: Bearer <token>`. Quyền hạn của token tự động kế thừa theo vai trò của người dùng tạo ra nó. Khi người dùng bị vô hiệu hóa, bị xóa, hoặc token bị thu hồi: trả về **401 Unauthorized**.
-3. **Legacy Global API Token:** Token API toàn cục cũ (`strand web token`) được hỗ trợ kế thừa với quyền `admin`. Mọi phản hồi khi dùng token này có thêm header `Deprecation: true` và `Warning: 299 - "Legacy API token is deprecated; migrate to per-user API tokens"`.
+3. **Legacy Global API Token:** Token API toàn cục cũ (`strand web token`, sha256 lưu trong kho metadata) được hỗ trợ kế thừa với quyền `admin`. Mọi phản hồi khi dùng token này có thêm header `Deprecation: true` và `Warning: 299 - "Legacy API token is deprecated; migrate to per-user API tokens"`.
 
-Giới hạn đăng nhập: Tối đa 5 lần sai/phút/IP hoặc per-user, lần thứ 6 trả **429 Too Many Requests** kèm `Retry-After`; thời gian khóa 15 phút. Phiên hết hạn sau 30 phút không dùng hoặc tối đa 12 giờ. Khi tài khoản bị vô hiệu hóa hoặc đổi mật khẩu, toàn bộ phiên đăng nhập của người dùng đó bị hủy lập tức.
+Giới hạn đăng nhập (hai lớp, đều trả **429 Too Many Requests** kèm `Retry-After` và audit `login` `denied`):
+- **Theo IP** (trong RAM của instance): 5 lần sai trong 1 phút thì IP bị khóa; mỗi lần bị khóa lại, thời gian khóa gấp đôi: 1, 2, 4, 8 phút, tối đa 15 phút (`detail.reason = rate_limited`). Đăng nhập đúng xóa bộ đếm của IP. Bảng theo dõi tối đa 10.000 địa chỉ; khi đầy, địa chỉ có lần sai cũ nhất bị quên (không còn từ chối mọi địa chỉ mới). IP client là địa chỉ TCP, hoặc khi `trust_forwarded_for` bật: địa chỉ **cuối** của `X-Forwarded-For` (do proxy tin cậy thêm vào; phần đầu do client tự đặt nên không dùng).
+- **Theo tài khoản** (trong DB, chung cho mọi instance): sai mật khẩu 5 lần liên tiếp thì tài khoản bị khóa tạm 1 phút (`detail.reason = account_locked`); hết khóa thì bộ đếm bắt đầu lại; đăng nhập đúng đặt lại bộ đếm.
+
+Các lý do khác của audit `login` `denied`: `bad_credentials` (user không tồn tại), `account_disabled`, `bad_password`. Phiên hết hạn sau 30 phút không dùng hoặc tối đa 12 giờ. Khi tài khoản bị vô hiệu hóa hoặc đổi mật khẩu, toàn bộ phiên đăng nhập của người dùng đó bị hủy lập tức.
 
 ### 2.2 Bảng vai trò và quyền hạn (RBAC)
 
-Hệ thống phân quyền trung tâm gồm 3 vai trò:
+Hệ thống phân quyền trung tâm gồm 3 vai trò (`internal/web/rbac.go`). Quy tắc chung: mọi route đọc (GET) mở cho mọi vai trò trừ các route nhạy cảm liệt kê dưới đây; mọi route ghi (POST/PUT/DELETE) **mặc định chỉ admin** (fail closed), trừ các route được liệt kê rõ cho operator hoặc cho mọi người dùng đã đăng nhập.
 
 | Quyền / Route | `viewer` | `operator` | `admin` |
 | --- | :---: | :---: | :---: |
 | Xem trạng thái, dashboard, số liệu, tables, checkpoint | ✅ | ✅ | ✅ |
 | Xem cấu hình pipeline (`/api/v1/pipelines/{name}/config` — bí mật luôn che) | ✅ | ✅ | ✅ |
-| Vận hành pipeline (start, stop, restart, pause, resume, throttle, snapshot add) | ❌ (403) | ✅ | ✅ |
-| Chạy các tác vụ verify, repair, backup run (`/api/v1/backup-jobs/{id}/run`) | ❌ (403) | ✅ | ✅ |
+| Vận hành pipeline: action `start`, `stop`, `restart`, `pause`, `pause-snapshot`, `resume`, `resume-snapshot-only`, `throttle`, `snapshot-add`, `checkpoint-show`, `verify`, `job-cancel` | ❌ (403) | ✅ | ✅ |
+| Mọi action pipeline khác (`enable`/`disable`, `checkpoint-rewind`, `delete`, `plan`, `schema-*`, `objects-*`, `export`, `repair-*`, `promote-*`, `seed-*`, `config-*`, `env-save`, `registry-*`, `conflict-*`), `POST .../doctor`, `POST .../tuning`, `POST /pipelines/{name}/tags` | ❌ (403) | ❌ (403) | ✅ |
+| Backup: chạy ngay, bật/tắt lịch (`/api/v1/backup-jobs/{id}/run`, `start`, `stop`, `pause`, `resume`), verify job (`/{id}/verify`), xem trước retention (`/{id}/retention-preview`), verify một điểm khôi phục (`POST /api/v1/backups/{id}/verify`), hủy lượt chạy (`POST /api/v1/backup-runs/{id}/cancel`) | ❌ (403) | ✅ | ✅ |
 | Xóa điểm khôi phục **chưa hoàn tất** (failed/expired/upload bị bỏ dở) và object dở dang của nó (`DELETE /api/v1/backups/{id}`) | ❌ (403) | ✅ | ✅ |
 | Quản lý tài khoản cá nhân (`/account`, `/api/v1/account/*`) | ✅ | ✅ | ✅ |
 | Sửa cấu hình pipeline, lưu YAML (`/api/v1/pipelines/{name}/config`) | ❌ (403) | ❌ (403) | ✅ |
-| Xem và sửa biến môi trường pipeline (`/api/v1/pipelines/{name}/env`) | ❌ (403) | ❌ (403) | ✅ |
-| Tạo / xóa pipeline mới (`POST /api/v1/pipelines`, `DELETE /api/v1/pipelines/{name}`) | ❌ (403) | ❌ (403) | ✅ |
+| Xem và sửa biến môi trường pipeline (`/api/v1/pipelines/{name}/env`), tải cấu hình (`.../config/download`) | ❌ (403) | ❌ (403) | ✅ |
+| Tạo / xóa pipeline (`GET /pipelines/new`, `POST /api/v1/pipelines`, `POST /api/v1/source/databases`, `DELETE /api/v1/pipelines/{name}`) | ❌ (403) | ❌ (403) | ✅ |
 | Thao tác sao lưu nâng cao (tạo/sửa job, restore, delete backup) | ❌ (403) | ❌ (403) | ✅ |
 | Tạo / sửa / xóa backup connection và policy, xem trước policy (`/api/v1/backup-connections`, `/api/v1/backup-policies`) | ❌ (403) | ❌ (403) | ✅ |
-| Test kết nối backup (`POST /api/v1/backup-connections/test`, `/{id}/test`) | ❌ (403) | ✅ | ✅ |
+| Test kết nối backup (`POST /api/v1/backup-connections/test`, `/{id}/test`); bản nháp có `ssh_tunnel` hoặc `keep_ssh_tunnel` cần admin | ❌ (403) | ✅ | ✅ |
+| Test kết nối source/target của wizard New pipeline (`POST /api/v1/pipeline-connections/test`); có `ssh_tunnel` cần admin | ❌ (403) | ✅ | ✅ |
 | Test repository (`POST /api/v1/backup-repositories/{id}/test`: ghi/đọc/xóa một object nhỏ) | ❌ (403) | ✅ | ✅ |
 | Tạo / sửa / xóa repository, kênh thông báo, luật thông báo (`/api/v1/backup-repositories`, `/api/v1/backup-notify-channels`, `/api/v1/backup-notify-rules`), "Send test" của kênh | ❌ (403) | ❌ (403) | ✅ |
 | Xem khóa mã hóa backup, kênh/luật thông báo, backup activity (`/api/v1/backup-keys`, `/api/v1/backup-notify-*`, `/api/v1/backup-activity`, trang `/backups/keys`, `/backups/notifications`, `/backups/activity`) | ❌ (403) | ❌ (403) | ✅ |
 | Xem công cụ native của backup (`GET /api/v1/backup-tools`, trang `/backups/tools`: đường dẫn, phiên bản) | ❌ (403) | ❌ (403) | ✅ |
-| Cài đặt hệ thống (`/settings`, `/api/v1/settings`) | ❌ (403) | ❌ (403) | ✅ |
+| Cài đặt hệ thống (`/settings`, `/api/v1/settings`), công cụ (`/settings/db`, `/tools/spool-inspect`, `/archive`, `/tunnels` và các route ghi tương ứng), tải artifact của job export (`/api/v1/jobs/{id}/download`) | ❌ (403) | ❌ (403) | ✅ |
 | Quản lý người dùng (`/users`, `/api/v1/users/*`) | ❌ (403) | ❌ (403) | ✅ |
-| Xem / xuất Audit log (`/audit`, `/api/v1/audit/*`) | ❌ (403) | ❌ (403) | ✅ |
+| Trang wizard backup job (`/backups/jobs/new`, `/backups/jobs/{id}/edit`) | ❌ (403) | ❌ (403) | ✅ |
+
+`rbac.go` cũng giữ quy tắc admin cho `/audit`, `/api/v1/audit/*`, nhưng Web hiện **không** đăng ký route nào ở đó (trả 404 sau khi xác thực). Xem audit: bảng `audit_log` trong DB, `audit.log`, hoặc với backup: `GET /api/v1/backup-activity`.
 
 Khi người dùng không đủ quyền truy cập, API trả về JSON nhất quán:
 ```json
-{
-  "error": "forbidden: this action requires <role> role",
-  "code": "FORBIDDEN"
-}
+{"error": "forbidden: requires <read|operator|admin> role"}
 ```
-Trên trình duyệt (HTML route), trả về trang 403 Forbidden với thông báo quyền hạn rõ ràng.
+Trên trình duyệt (HTML route), trả về trang 403 Forbidden ("Forbidden: this action requires <quyền> role."). Mỗi lần bị từ chối ghi audit `forbidden_insufficient_role`.
 
 ### 2.3 Route xác thực & tài khoản
 
@@ -61,11 +69,12 @@ Trên trình duyệt (HTML route), trả về trang 403 Forbidden với thông b
 | --- | --- | --- | --- |
 | `/api/v1/login` | POST | Public | Đăng nhập bằng `username` và `password` (kèm `new_password` nếu đổi lần đầu). |
 | `/api/v1/logout` | POST | Auth | Đăng xuất, hủy phiên hiện tại. |
-| `/healthz` | GET | Public | Healthcheck và trạng thái cluster lease. |
-| `/api/v1/session` | GET | Auth | Thông tin phiên hiện tại, username, role, CSRF token. |
+| `/healthz` | GET | Public | `{"status": "ok"\|"degraded", "version", "role", "lease", "database": {"mode": "postgres", "ok"}}`; **503** khi không ping được DB (chi tiết lỗi chỉ ghi vào log). |
+| `/api/v1/session` | GET | Auth | `{"authenticated", "version", "username", "role", "idle_timeout_s", "max_age_s", "csrf"}` (`csrf` vắng khi dùng Bearer token). |
+| `/api/v1/account` | GET | Auth | `{"user": {...}}` của tài khoản hiện tại. |
 | `/api/v1/account/password` | POST | Auth | Đổi mật khẩu tài khoản hiện tại (`current_password`, `new_password`). |
 | `/api/v1/account/tokens` | GET | Auth | Liệt kê danh sách API token của tài khoản. |
-| `/api/v1/account/tokens` | POST | Auth | Tạo API token mới (`name`). Trả token dạng rõ một lần duy nhất. |
+| `/api/v1/account/tokens` | POST | Auth | Tạo API token mới (`name`, rỗng = "Personal API token"). **201** `{"token": {...}, "secret_token": "strand_..."}`; token dạng rõ chỉ trả một lần. |
 | `/api/v1/account/tokens/{id}` | DELETE | Auth | Thu hồi API token. |
 | `/api/v1/account/sessions` | GET | Auth | Danh sách các phiên đăng nhập đang hoạt động của tài khoản. |
 | `/api/v1/account/sessions/signout-others` | POST | Auth | Đăng xuất toàn bộ các phiên khác của tài khoản này. |
@@ -76,10 +85,11 @@ Trên trình duyệt (HTML route), trả về trang 403 Forbidden với thông b
 | --- | --- | --- | --- |
 | `/api/v1/users` | GET | Admin | Liệt kê tất cả người dùng, vai trò, trạng thái, last login. |
 | `/api/v1/users` | POST | Admin | Tạo người dùng mới (`username`, `role`, `display_name`, `password`, `must_change_password`). |
-| `/api/v1/users/{username}/role` | PUT | Admin | Cập nhật vai trò người dùng (`admin`, `operator`, `viewer`). |
+| `/api/v1/users/{username}` | GET | Admin | Chi tiết một người dùng. |
+| `/api/v1/users/{username}/role` | POST | Admin | Cập nhật vai trò người dùng (body `{"role": "admin\|operator\|viewer"}`). |
 | `/api/v1/users/{username}/disable` | POST | Admin | Vô hiệu hóa người dùng (hủy mọi phiên đăng nhập). |
 | `/api/v1/users/{username}/enable` | POST | Admin | Kích hoạt lại người dùng. |
-| `/api/v1/users/{username}/reset-password` | POST | Admin | Đặt lại mật khẩu (`password`, hoặc sinh ngẫu nhiên). |
+| `/api/v1/users/{username}/reset-password` | POST | Admin | Đặt lại mật khẩu (`password`, hoặc bỏ trống để sinh ngẫu nhiên: trả `generated_password`). User phải đổi mật khẩu ở lần đăng nhập sau; mọi phiên của user bị hủy. |
 | `/api/v1/users/{username}/tokens/revoke` | POST | Admin | Thu hồi toàn bộ API token của người dùng này. |
 | `/api/v1/users/{username}` | DELETE | Admin | Xóa người dùng và toàn bộ phiên/token liên quan. |
 
@@ -101,36 +111,45 @@ Trạng thái (`state`) của pipeline: `synced`, `bootstrapping`, `paused`, `st
 ### `POST /api/v1/pipelines` (Tạo pipeline mới)
 
 Body JSON (hoặc Form URL-encoded):
-`{"name": "...", "from": "mysql|mariadb|postgres", "to": "mysql|postgres", "source_host", "source_port", "target_host", "target_port", "source_user", "target_user", "source_password", "target_password", "source_password_env", "target_password_env", "database", "databases", "target_database", "target_pg_database", "schema", "include", "exclude", "commit_order", "spool_dir", "workers", "server_id", "iops_soft", "iops_hard", "metrics", ...}`. `include`/`exclude`/`databases` là mảng chuỗi (JSON) hoặc chuỗi phân cách dấu phẩy (form). Số nguyên sai ở form: **400** nêu tên trường. `databases` (hoặc `database`, nhiều tên cách dấu phẩy) sinh `tables.include` `<db>.*` cho nguồn MySQL/MariaDB. `target_database` (target MySQL) là database chứa `_strand_*`, mặc định `strand` (khác database dữ liệu; phải `CREATE DATABASE` trước khi sync). `target_pg_database` (target PG) là database PostgreSQL đích để chép vào, mặc định cùng tên database nguồn; bắt buộc khi nguồn MySQL là `*`. Cặp không hỗ trợ (`postgres`→`mysql`, `mariadb`→`postgres`): **400**. `metrics` mặc định là cổng trống đầu tiên từ `127.0.0.1:9464`; trùng cổng pipeline khác: **409**. Admin socket mặc định `<spool>/admin.sock`, tự chuyển sang đường dẫn ngắn hơn khi vượt giới hạn 107 byte.
+`{"name": "...", "from": "mysql|mariadb|postgres|mongodb", "to": "mysql|postgres|mongodb", "overwrite", "source_host", "source_port", "target_host", "target_port", "source_user", "target_user", "source_password", "target_password", "source_password_env", "target_password_env", "source_dsn", "target_dsn", "source_sql_tls", "target_sql_tls", "source_ssh_tunnel", "target_ssh_tunnel", "database", "databases", "target_database", "target_pg_database", "schema", "include", "exclude", "keyless", "zero_date", "start_at", "auto_seed", "commit_order", "spool_dir", "workers", "server_id", "iops_soft", "iops_hard", "metrics", "log_format", ...}` (`pg`/`postgresql` được hiểu là `postgres`). `include`/`exclude`/`databases`/`windows` là mảng chuỗi (JSON) hoặc chuỗi phân cách dấu phẩy (form). Số nguyên sai ở form: **400** nêu tên trường.
 
-Tạo cấu hình YAML và file `.env` (mode `0600`) trong `config_dir` (khai báo trong `web.yaml`, mặc định `/etc/strand` nếu ghi được, nếu không thì `<state_dir>/pipelines`). Mật khẩu chỉ ghi vào `.env`, không bao giờ vào YAML. Chạy `strand validate` và `strand plan`, thêm pipeline vào registry (lưu bền trong `<state_dir>/pipelines.json`, mode `0600`, không sửa `web.yaml`; entry cùng tên trong `web.yaml` thắng), gọi `Registry.Refresh`. File `.env` ghi dạng `KEY=VALUE` (giá trị đặc biệt đặt trong nháy kép, tương thích systemd `EnvironmentFile`); mật khẩu chứa xuống dòng bị từ chối 400.
+- `source_sql_tls`/`target_sql_tls` (MySQL, MariaDB, PostgreSQL): `""` (mặc định của engine: MySQL không TLS, PostgreSQL `sslmode=prefer`), `require` (mã hóa, không kiểm chứng chỉ; MySQL ghi `tls: "skip-verify"`, PostgreSQL `sslmode=require`) hoặc `verify-full` (mã hóa và kiểm chứng chỉ theo CA hệ thống và tên host; MySQL `tls: "true"`, PostgreSQL `sslmode=verify-full`). Giá trị khác: **400**.
+- `source_ssh_tunnel`/`target_ssh_tunnel`: `{"profile": "<id>"}` (host SSH đã lưu ở Tools > SSH Tunnels) hoặc `{"host", "port", "user", "identity_file"}`; không trộn hai kiểu. Profile không tồn tại: **400**.
+- `keyless`: `off` (mặc định) hoặc `full_row` (bảng không có khóa được khớp theo cả dòng; chỉ pipeline SQL), ghi `tables.keyless`. `zero_date` (chỉ MySQL/MariaDB → PostgreSQL): `reject`, `set_null`, `epoch`.
+- `start_at`: vị trí bắt đầu (GTID set/LSN của một bản backup đã khôi phục ở target), ghi `bootstrap.default: start_at`; bỏ trống = snapshot logic. `auto_seed: true` (chỉ MySQL/MariaDB → MySQL, cần `keyless: full_row` và `start_at` trống) ghi `bootstrap.auto_seed: true`: pipeline tự seed các bảng không khóa và nhóm khóa ngoại. Sai điều kiện: **400**.
+- Lỗi 400/409 gắn được với một trường của form trả thêm `"fields": {"<trường>": "<lý do>"}`. `databases` (hoặc `database`, nhiều tên cách dấu phẩy) sinh `tables.include` `<db>.*` cho nguồn MySQL/MariaDB. `target_database` (target MySQL) là database chứa `_strand_*`, mặc định `strand` (khác database dữ liệu; phải `CREATE DATABASE` trước khi sync). `target_pg_database` (target PG) là database PostgreSQL đích để chép vào, mặc định cùng tên database nguồn; bắt buộc khi nguồn MySQL là `*`. Cặp không hỗ trợ (`postgres`→`mysql`, `mariadb`→`postgres`): **400**. `metrics` mặc định là cổng trống đầu tiên từ `127.0.0.1:9464`; trùng cổng pipeline khác: **409**. Admin socket mặc định `<spool>/admin.sock`, tự chuyển sang đường dẫn ngắn hơn khi vượt giới hạn 107 byte.
+
+Sinh cấu hình YAML (đường dẫn `<config_dir>/<name>.yaml`; `config_dir` là cài đặt Settings/`web.yaml`, mặc định `/etc/strand` nếu ghi được, nếu không thì `<state_dir>/pipelines`). YAML và thông tin đăng nhập được lưu vào kho metadata: YAML trong bảng pipeline, thông tin đăng nhập (dạng `KEY=VALUE`: `STRAND_PIPELINE_SOURCE_PASSWORD`/`..._TARGET_PASSWORD` cho MySQL, `STRAND_PIPELINE_SOURCE_DSN`/`..._TARGET_DSN` cho PostgreSQL, `SRC_URI`/`DST_URI` cho MongoDB) **mã hóa** bằng khóa bí mật của Web (gắn với tên pipeline); không có file `.env` dạng rõ nào được ghi. Mật khẩu không bao giờ vào YAML; mật khẩu chứa xuống dòng bị từ chối 400. Web ghi file YAML ra đĩa (0640), thêm pipeline vào registry (`origin: created`), chạy `strand validate` và `strand plan` (mỗi lệnh dừng sau 60 s nếu source/target không trả lời; output đã che mật khẩu, cắt còn 16 KiB). `overwrite: true` cho phép ghi đè pipeline/file cùng tên (không được khi pipeline đang chạy, và không áp dụng cho pipeline systemd).
 Trả về **200** (cả khi validate lỗi; xem `ok`):
 ```json
 {
   "ok": true,
   "pipeline": "orders-sync",
   "config_path": "/etc/strand/orders-sync.yaml",
-  "env_path": "/etc/strand/orders-sync.env",
+  "env_path": "",
   "validate": {"exit_code": 0, "output": "..."},
   "plan": {"exit_code": 0, "output": "..."},
   "message": "Pipeline created successfully"
 }
 ```
-`ok` = `strand validate` thoát 0. Nếu validate lỗi: vẫn **200**, `ok: false`, `message` bắt đầu "Pipeline files were created but validation failed (exit N)...", file YAML/`.env` được giữ lại và pipeline đã đăng ký để sửa ở tab Config; phải sửa cho validate qua rồi mới Start. `plan` chỉ để tham khảo.
-Lỗi: **400** tên sai whitelist hoặc tham số sai, **409** tên pipeline hoặc file đã tồn tại. Audit: `pipeline.create`.
+`env_path` luôn rỗng (thông tin đăng nhập nằm trong DB). `ok` = `strand validate` thoát 0. Nếu validate lỗi: vẫn **200**, `ok: false`, `message` bắt đầu "Pipeline files were created but validation failed (exit N)...", cấu hình được giữ lại và pipeline đã đăng ký để sửa ở tab Config; phải sửa cho validate qua rồi mới Start. `message` có thêm gợi ý khi validate báo bảng không khóa không snapshot logic được (khôi phục backup nhất quán ở target rồi dùng `bootstrap.start_at`) hoặc khi database metadata của target MySQL chưa có (`CREATE DATABASE ...`). `plan` chỉ để tham khảo (`exit_code` -1 khi plan không chạy được); plan liệt kê cả các bảng không khóa chặn bootstrap.
+Lỗi: **400** tên sai whitelist hoặc tham số sai, **409** tên pipeline hoặc file đã tồn tại (thiếu `overwrite`), pipeline đang chạy, hoặc cổng metrics trùng. Audit: `pipeline.create` (`result` `ok` hoặc `validate_failed`, `detail.credentials = "encrypted metadata database"`).
 
 `PipelineView`:
 
 ```json
-{"name": "orders", "pair": "mysql → postgres", "mode": "systemd|background", "origin": "scan|web.yaml",
+{"name": "orders", "pair": "mysql → postgres", "source_kind": "mysql", "target_kind": "postgres", "tags": ["prod"], "mode": "systemd|background", "origin": "created|web.yaml|scan",
  "config_path": "/etc/strand/orders.yaml", "state": "synced", "admin_reachable": true,
  "runtime": {"mode": "systemd", "running": true, "active_state": "active", "sub_state": "running",
              "exit_code": 5, "pid": 1234, "since": "...", "error": "...", "last_error": "..."},
  "top": {"pipeline_id": "orders", "state": "synced", "lag_seconds": 0.25, "throughput": 1234, "zone": "green",
          "progress": 0, "eta_seconds": 0, "tables_done": 0, "tables_total": 0, "breaker_open": false},
  "last_exit": {"code": 5, "meaning": "...", "action": "...", "auto_restart": false},
- "config_error": "", "sampled_at": "2026-11-15T10:00:00Z"}
+ "config_error": "", "sampled_at": "2026-11-15T10:00:00Z",
+ "raw_state": "synced", "stale": false, "last_ok": "...", "poll_error": "", "rates": {...}, "lag_level": ""}
 ```
+
+`tags`: nhãn đặt ở tab Config (form `POST /pipelines/{name}/tags`, admin: tối đa 15 nhãn, mỗi nhãn `^[a-z0-9][a-z0-9_-]{0,31}$`). `raw_state`, `stale`, `last_ok`, `poll_error`, `lag_level` như ở §3.3.
 
 `top.slot_wal` (chỉ source PostgreSQL, khi governor đã có mẫu): `{"retained_bytes": 5368709120, "keep_bytes": -1, "wal_status": "extended"}`, tức WAL mà replication slot đang giữ và `max_slot_wal_keep_size` (`-1` = không giới hạn). Trang pipeline hiện cảnh báo **Source WAL** khi slot đã vượt giới hạn (`unreserved`/`lost`), giữ từ 50% giới hạn, hoặc giữ từ 1 GiB khi không giới hạn (docs/USAGE.md mục 4.2).
 
@@ -144,7 +163,7 @@ Lỗi: **400** tên sai whitelist hoặc tham số sai, **409** tên pipeline ho
 
 ### `GET /api/v1/pipelines/{name}/tables`
 
-`{"tables": [{"table", "state": "done|running|pending", "ranges": {"Done": 2, "Pending": 6}, "rows_estimate", "rows_copied", "progress_pct", "eta_seconds", "pk": ["id"], "generic_pk": false, "inserts", "updates", "deletes", "last_change_at", "last_source_at", "quiet"}], "done", "running", "pending", "active_5m", "active_1h", "with_change", "changes", "quiet", "last_change_at", "sampled_at", "error"}`. `rows_estimate` lấy từ thống kê của source (lệch được); `rows_copied` là xấp xỉ theo tiến độ PK. Bảng đã chép xong (SQL) cũng có `rows_estimate`: pipeline đọc thống kê của mọi bảng ở nền, một truy vấn cho mỗi nhóm schema, làm mới mỗi 5 phút, không bao giờ trong lúc trả lời `tables`.
+`{"tables": [{"table", "scope": "config|added", "state": "done|running|pending", "ranges": {"Done": 2, "Pending": 6}, "rows_estimate", "rows_copied", "progress_pct", "eta_seconds", "pk": ["id"], "key": "PRIMARY (id)", "generic_pk": false, "inserts", "updates", "deletes", "last_change_at", "last_source_at", "schema_changes", "last_schema_change_at", "quiet"}], "done", "running", "pending", "active_5m", "active_1h", "with_change", "changes", "quiet", "last_change_at", "sampled_at", "error"}`. `scope` cho biết vì sao bảng nằm trong pipeline: `config` (khớp `tables.include` của YAML) hoặc `added` (thêm lúc chạy bằng `snapshot-add`; vắng với tiến trình pipeline cũ). `key` là khóa hàng đang dùng (`PRIMARY (id)`, `UNIQUE uk (a)` hoặc `full row (keyless)`). `schema_changes`/`last_schema_change_at`: số thay đổi schema (DDL bổ sung) Strand đã áp lên bảng ở target từ khi tiến trình khởi động và lúc áp lần cuối. `rows_estimate` lấy từ thống kê của source (lệch được); `rows_copied` là xấp xỉ theo tiến độ PK. Bảng đã chép xong (SQL) cũng có `rows_estimate`: pipeline đọc thống kê của mọi bảng ở nền, một truy vấn cho mỗi nhóm schema, làm mới mỗi 5 phút, không bao giờ trong lúc trả lời `tables`.
 
 **Hoạt động CDC theo bảng** (MySQL/MariaDB/PostgreSQL source và MongoDB): `inserts`, `updates`, `deletes` = số thay đổi row (MongoDB: số sự kiện change stream, `replace` tính là update) mà tiến trình pipeline đã apply vào target **kể từ khi pipeline khởi động**, đếm sau khi transaction ở target commit; snapshot/copy ban đầu không được tính. `last_change_at` = lúc thay đổi mới nhất của bảng commit ở target ("Last sync" trên trang), `last_source_at` = thời điểm commit ở source của thay đổi đó (MongoDB: cluster time của batch). Khi tiến trình pipeline khởi động lại, bộ đếm về 0; Web giữ `last_change_at`/`last_source_at` đã thấy cho tới khi chính Web khởi động lại. Tổng của danh sách: `active_5m`/`active_1h` = số bảng có thay đổi trong 5 phút / 1 giờ (tính theo `sampled_at`), `with_change`, `changes`, `last_change_at` (mới nhất), `quiet` = số bảng "im lặng bất thường" (xem dưới); mỗi bảng có `"quiet": true` khi bị đánh dấu.
 
@@ -168,7 +187,7 @@ Chi tiết một bảng (`{table}` = `db.table`, một đoạn path đã mã hó
 
 ### `GET /api/v1/pipelines/{name}/config`
 
-`{"path", "yaml", "unimplemented_keys": [...], "error"}`. `yaml` là văn bản file cấu hình đọc thô (chưa thay `${VAR}`), giữ nguyên định dạng/chú thích/dòng trống (không tuần tự hóa lại), mọi giá trị bí mật bị thay bằng `********` (thay theo dòng; khóa có `password`, `secret`, `token`, `credential`, `private`, `encryption_key`, `access_key`, mật khẩu nhúng trong DSN/URL). Mỗi lần xem được ghi audit `config.view`.
+`{"path", "yaml", "unimplemented_keys": [...], "error"}`. `yaml` là văn bản cấu hình thô (bản trong DB; file trên đĩa chỉ là dự phòng; chưa thay `${VAR}`), giữ nguyên định dạng/chú thích/dòng trống (không tuần tự hóa lại), mọi giá trị bí mật bị thay bằng `********` (thay theo dòng; khóa có `password`, `secret`, `token`, `credential`, `private`, `encryption_key`, `access_key`, mật khẩu nhúng trong DSN/URL). Mỗi lần xem được ghi audit `config.view`.
 
 ### `POST /api/v1/pipelines/{name}/config/validate`
 
@@ -181,20 +200,20 @@ Trả về **200**:
 
 ### `POST /api/v1/pipelines/{name}/doctor`
 
-Chỉ admin. Không có body. Chạy `strand doctor -c <cfg> --json` với cấu hình và môi trường (`.env`) của pipeline: preflight chỉ đọc, liệt kê mọi vấn đề cùng lúc (USAGE.md mục 7.1a). Dừng sau 50 giây.
+Chỉ admin. Không có body. Chạy `strand doctor -c <cfg> --json` với cấu hình và thông tin đăng nhập của pipeline: preflight chỉ đọc, liệt kê mọi vấn đề cùng lúc (USAGE.md mục 7.1a). Dừng sau 50 giây.
 Trả về **200**: `{"pipeline", "ok", "summary": {"errors", "warnings", "info"}, "findings": [{"severity": "error|warning|info", "code", "object", "message", "fix"}], "exit_code", "duration_ms", "timed_out"}`. `ok=false` khi có ít nhất một vấn đề mức `error` (`exit_code` 3). Hết giờ: `timed_out=true` và một vấn đề `doctor_timeout`. Mật khẩu trong `object`/`message`/`fix` bị che.
 **404** pipeline không tồn tại; **502** khi doctor không in ra báo cáo đọc được (output đã che mật khẩu nằm trong `error`). Audit: `pipeline.doctor` (số lỗi, cảnh báo).
 
 ### `POST /api/v1/pipelines/{name}/config`
 
-Body JSON: `{"yaml": "...", "restart": true|false}`.
+Body JSON: `{"yaml": "...", "restart": true|false, "force": false}` (tối đa 1 MiB).
 Lưu cấu hình:
-1. Ghi ra file tạm cùng thư mục.
-2. Chạy `strand validate -c <tmp>`. Nếu thất bại: trả **502** (hoặc **400**) kèm output của validate, xóa file tạm, **không ghi đè**.
-3. Nếu validate thành công: tạo bản sao lưu `<file>.bak.<timestamp>`.
-4. Ghi đè nguyên tử bằng `os.Rename`.
-5. Nạp lại cấu hình và gọi `Registry.Refresh`.
-6. Nếu `restart=true`: khởi động lại pipeline (systemctl restart hoặc stop rồi sync background).
+1. Ghi ra file tạm cùng thư mục (giữ mode của file cũ, mặc định 0640).
+2. Chạy `strand validate -c <tmp>` với thông tin đăng nhập của pipeline. Nếu thất bại và không có `force`: trả **502** kèm output của validate, **không ghi đè** (audit `config.edit` `error`). `force: true` lưu dù validate lỗi (`message` nêu exit code; không restart).
+3. Tạo bản sao lưu `<file>.bak.<timestamp>` của bản cũ.
+4. Ghi đè nguyên tử bằng `os.Rename`, rồi lưu bản mới vào DB. Instance khác đã lưu trước (so sánh bản cũ không khớp): **409**, file được dựng lại theo bản trong DB. Không lưu được vào DB: file được trả về bản cũ, **503**.
+5. Gọi `Registry.Refresh`.
+6. Nếu `restart=true` (và validate qua): khởi động lại pipeline (systemctl restart hoặc stop rồi sync background).
 Trả về **200**: `{"ok": true, "backup": "<path>", "restarted": bool, "message": "..."}`. Audit: `config.edit`.
 
 ### `GET /api/v1/pipelines/{name}/tuning`
@@ -212,12 +231,12 @@ Trả về **200**: `{"ok", "dry_run"?, "changed": [...], "diff", "valid"?, "out
 
 ### `GET /api/v1/pipelines/{name}/env`
 
-Trả về các biến môi trường từ file `.env` của pipeline: `{"path": "...", "exists": bool, "entries": {"KEY": "val", "SRC_PW": "********"}}`. Giá trị bí mật luôn được che bằng `********`.
+Trả về thông tin đăng nhập của pipeline: `{"path": "", "database": true, "exists": bool, "entries": {"STRAND_PIPELINE_SOURCE_PASSWORD": "********"}, "error"?}`. Bản lưu trong DB (mã hóa): **mọi** giá trị đều che `********` và `path` rỗng. Pipeline chưa có bản trong DB (đọc file `.env` của nó): chỉ khóa bí mật bị che, `path` là đường dẫn file.
 
 ### `POST /api/v1/pipelines/{name}/env`
 
 Body JSON: `{"entries": {"KEY": "val", "SRC_PW": "newpassword"}}`.
-Cập nhật file `.env`: nếu giá trị gửi lên là `********` thì giữ nguyên giá trị cũ; nếu là giá trị mới thì cập nhật. Tạo file sao lưu `<env>.bak.<timestamp>`, ghi đè nguyên tử, quyền file luôn là **0600**. Audit: `env.edit`.
+Gộp với giá trị hiện có: giá trị `********` hoặc rỗng giữ nguyên giá trị cũ; giá trị mới thì cập nhật; khóa không gửi giữ nguyên. Bản trong DB: mã hóa lại và chỉ ghi cột thông tin đăng nhập (không ghi file, `backup` rỗng); không lưu được: **503**; pipeline đã bị xóa hoặc đổi kiểu lưu: **409**. Pipeline dùng file `.env`: đọc file hiện tại trước (file có mà không đọc được: lỗi, không ghi gì, để không làm mất các giá trị đang che), tạo `<env>.bak.<timestamp>`, ghi đè nguyên tử, quyền file tối đa **0600**. → `{"ok": true, "backup", "message"}`. Audit: `env.edit`.
 
 ### `GET /api/v1/pipelines/{name}/logs?lines=N`
 
@@ -227,8 +246,8 @@ Cập nhật file `.env`: nếu giá trị gửi lên là `********` thì giữ 
 
 Tham số `?range=1h|6h|24h|7d` (mặc định `1h`). `{"range", "interval_seconds", "samples": [{"t", "state", "lag_seconds", "throughput", "apply_rows_per_s", "rows_per_s", "snapshot_rows_per_s", "holes", "writeset_entries", "spool_bytes", "stale"}], "error"}`. `rows_per_s`/`snapshot_rows_per_s` là tốc độ đã làm mượt (xem §3.3); `stale: true` khi lần lấy mẫu đó thất bại (giá trị là của lần tốt gần nhất).
 
-- `1h`: tối đa 720 mẫu từ ring buffer trong RAM (cả hai chế độ; chế độ PostgreSQL nạp lại ring từ DB khi web khởi động lại).
-- `6h`, `24h`, `7d`: chỉ chế độ PostgreSQL, đọc từ bảng `metric_samples` (raw, giữ 24 giờ) và `metric_samples_1m` (trung bình 1 phút, giữ 7 ngày), gộp theo bucket 30 s / 2 phút / 15 phút (`interval_seconds` = độ rộng bucket, khoảng 700 điểm). Mỗi bucket là trung bình, riêng `lag_seconds` là **giá trị lớn nhất** của bucket. Chế độ file: trả dữ liệu 1 giờ, `"range": "1h"` và `error` giải thích. Tab Graph có nút 6 h / 24 h / 7 d ở chế độ PostgreSQL (biểu đồ vẽ từ API này, điểm mới vẫn nối trực tiếp từ SSE).
+- `1h`: tối đa 720 mẫu từ ring buffer trong RAM (nạp lại từ DB khi web khởi động lại).
+- `6h`, `24h`, `7d`: đọc từ bảng `metric_samples` (raw, giữ 24 giờ) và `metric_samples_1m` (trung bình 1 phút, giữ 7 ngày), gộp theo bucket 30 s / 2 phút / 15 phút (`interval_seconds` = độ rộng bucket, khoảng 700 điểm). Mỗi bucket là trung bình, riêng `lag_seconds` là **giá trị lớn nhất** của bucket. Tab Graph có nút 6 h / 24 h / 7 d (biểu đồ vẽ từ API này, điểm mới vẫn nối trực tiếp từ SSE).
 
 Ghi: mẫu được gom và ghi theo lô mỗi 30 giây (một INSERT cho mọi pipeline), bảo trì mỗi giờ (gộp 1 phút, xóa dữ liệu hết hạn). Khối lượng: N pipeline x 12 dòng/phút ở `metric_samples` (khoảng 17 nghìn dòng/ngày/pipeline, xóa sau 24 giờ) + 1 dòng/phút/pipeline ở `metric_samples_1m`.
 
@@ -283,13 +302,13 @@ Ví dụ: `curl -N -H "Authorization: Bearer $TOKEN" 'https://web:8443/api/v1/st
 
 ### `GET /api/v1/settings`, `POST /api/v1/settings` (trang `/settings`)
 
-`GET` → `{"database_mode": bool, "settings": [{"key", "label", "help", "kind": "bool|int|string|list", "value", "source": "env|database|web.yaml|default", "file_value", "env", "editable", "restart_required", "pending_restart"}]}`.
+`GET` → `{"database_mode": true, "settings": [{"key", "label", "help", "kind": "bool|int|string|list|text|choice", "value", "source": "env|database|web.yaml|default", "file_value", "env", "editable", "restart_required", "pending_restart", "section": "general|security|audit", "choices"}]}` (`database_mode` luôn `true`).
 
-Khóa: `scan` (danh sách glob tuyệt đối, áp dụng ở lần quét kế tiếp), `config_dir` (đường dẫn tuyệt đối hoặc rỗng), `secure_cookies` (env `STRAND_WEB_SECURE_COOKIES`), `trust_forwarded_for` (env `STRAND_WEB_TRUST_FORWARDED_FOR`), `shutdown_stop_pipelines`, `sample_interval_sec` (1 đến 300, **cần khởi động lại web**), `audit_retention_days` (0..36500, mặc định 365, 0 = giữ mãi), `audit_archive_auto` (mặc định tắt), `audit_archive_dir` (rỗng = `<state_dir>/audit-archive`), `audit_rotate_mb` (0..102400, mặc định 100, 0 = không xoay), `audit_rotate_days` (0..36500, mặc định 0 = tắt) (§5). Khóa `int` có thêm `min`, `max`. Cài đặt khởi động (`listen`, TLS, `allow_plain_http`, `state_dir`, `database`, `strand_binary`, mật khẩu/token) chỉ ở `web.yaml`/env và không sửa được ở đây.
+Khóa: `environment_name` (chip môi trường trên thanh trên cùng; rỗng = tên host), `environment_tone` (`neutral|info|success|warning|danger`, mặc định `neutral`), `default_language` (`en|vi`, ngôn ngữ mặc định trước khi đăng nhập; mỗi user chọn riêng ở My account), `scan` (danh sách glob tuyệt đối, áp dụng ở lần quét kế tiếp), `config_dir` (đường dẫn tuyệt đối hoặc rỗng), `secure_cookies` (env `STRAND_WEB_SECURE_COOKIES`), `trust_forwarded_for` (env `STRAND_WEB_TRUST_FORWARDED_FOR`), `shutdown_stop_pipelines`, `sample_interval_sec` (1 đến 300, **cần khởi động lại web**), `audit_retention_days` (0..36500, mặc định 365, 0 = giữ mãi), `audit_archive_auto` (mặc định tắt), `audit_archive_dir` (rỗng = `<state_dir>/audit-archive`), `audit_rotate_mb` (0..102400, mặc định 100, 0 = không xoay), `audit_rotate_days` (0..36500, mặc định 0 = tắt) (§5). Khóa `int` có thêm `min`, `max`; khóa `choice` có `choices`. Cài đặt khởi động (`listen`, TLS, `allow_plain_http`, `state_dir`, `database`, `strand_binary`, mật khẩu/token) chỉ ở `web.yaml`/env và không sửa được ở đây.
 
 Thứ tự ưu tiên của giá trị hiệu lực: **biến môi trường** (khác rỗng) > **database** (bảng `web_settings`, đã lưu trên trang Settings) > **web.yaml** > mặc định. Khóa do env đặt thì không sửa được (409).
 
-`POST` body `{"khóa": giá_trị, ...}`; `null` = reset (xóa dòng DB, trở về web.yaml/mặc định). Kiểm hợp lệ trước khi ghi (400 kèm lý do), mỗi khóa đổi ghi audit `settings.edit` (`started` trước, rồi `ok`/`error`, `detail.key/old/new/old_source`; không ghi được audit thì không đổi). → `{"ok": true, "changed": [...], "settings": [...]}`. Chế độ file: **409** (sửa `web.yaml` rồi khởi động lại).
+`POST` body `{"khóa": giá_trị, ...}`; `null` = reset (xóa dòng DB, trở về web.yaml/mặc định). Kiểm hợp lệ trước khi ghi (400 kèm lý do), mỗi khóa đổi ghi audit `settings.edit` (`started` trước, rồi `ok`/`error`, `detail.key/old/new/old_source`; không ghi được audit thì không đổi). → `{"ok": true, "changed": [...], "settings": [...]}`.
 
 ### `GET /api/v1/backups`, `GET /api/v1/backups/{id}`, `GET /api/v1/backups/{id}/status` (trang `/backups`)
 
@@ -306,8 +325,10 @@ trang đầy). Xem `docs/CENTRAL-BACKUPS.md`.
 - `PUT /api/v1/backup-jobs/{id}`: Cập nhật cấu hình job (`admin`). Lần chạy kế tiếp (`next_run_at`) giữ nguyên nếu lịch không đổi (đổi tên, retention... không kích hoạt hay lùi backup). Lịch đổi thì tính theo lịch mới: job `interval` tính từ lần chạy trước (đã quá hạn thì chạy ngay), các loại lịch khác tính từ bây giờ. Bật lại job tắt thì như job mới. Lượt đang chạy của chính job đó vẫn bị hủy để áp cấu hình mới, nhưng lịch không bị lùi.
 - `DELETE /api/v1/backup-jobs/{id}`: Xóa job (`admin`).
 - `POST /api/v1/backup-jobs/{id}/run`: Chạy job ngay lập tức (`operator` / `admin`).
-- `POST /api/v1/backup-jobs/{id}/pause`: Tạm dừng lịch chạy của job (`operator` / `admin`).
-- `POST /api/v1/backup-jobs/{id}/resume`: Kích hoạt lại lịch chạy của job (`operator` / `admin`).
+- `POST /api/v1/backup-jobs/{id}/stop` (bí danh `.../pause`): Tắt job và dừng lịch chạy (`operator` / `admin`).
+- `POST /api/v1/backup-jobs/{id}/start` (bí danh `.../resume`): Bật job và chạy lại lịch (`operator` / `admin`; **409** khi thiếu công cụ native hoặc khóa mã hóa).
+- `POST /api/v1/backup-jobs/{id}/verify` (`operator` / `admin`), `POST /api/v1/backup-jobs/{id}/prune` (`admin`): chạy `strand backup verify|prune --job-id <id>` thành tiến trình nền → **202** `{"process_id"}`; **409** khi đã có tiến trình cùng loại đang chạy cho job. Audit `backup_job.verify|prune`.
+- `POST /api/v1/backup-jobs/{id}/retention-preview` (`operator` / `admin`): body tùy chọn là một retention policy (xem trước bản chưa lưu) → `{"policy", "decisions", "expire", "keep"}` trên các điểm khôi phục complete của job; không xóa gì.
 - `GET /api/v1/backup-jobs/{id}/runs?cursor=&limit=`: Lịch sử các lần chạy phân trang bằng cursor. Trả về mảng các `Run` kèm `remediation_hint` cho các mã lỗi chuẩn hóa (`auth_failed`, `network`, `permission`, `disk_full`, `repo_unreachable`, `tool_missing`, `tool_failed`, `timeout`, `cancelled`).
 - `POST /api/v1/backup-runs/{id}/cancel`: Hủy một lượt chạy đang diễn ra (`operator` / `admin`). Chỉ cho phép hủy các tiến trình thuộc sở hữu của instance web hiện tại.
 
@@ -315,17 +336,17 @@ Lịch chạy bám đúng lịch đã đặt: khi một lượt bắt đầu, k�
 
 ### Backup connections, policies, schedules (`/backups`; xem `docs/CENTRAL-BACKUPS.md`)
 
-Chỉ thêm, không đổi API job cũ. Đọc: mọi vai trò. Ghi: admin, riêng test kết nối: operator. Mọi thao tác ghi vào audit
+Chỉ thêm, không đổi API job cũ. Đọc: mọi vai trò. Ghi: admin, riêng test kết nối: operator (bản nháp có `ssh_tunnel` hoặc `keep_ssh_tunnel`: admin, và tunnel nhập tay phải có `known_hosts_ref`). Mọi thao tác ghi vào audit
 kèm các trường đổi (secret không bao giờ xuất hiện: chỉ `"password": "set|changed|cleared"`).
 
 | Route | Ghi chú |
 | --- | --- |
 | `GET /api/v1/backup-connections` → `{"connections": [...]}` | Có `password_set`, `uri_set`; **không bao giờ** trả secret. |
-| `POST /api/v1/backup-connections` → 201 `{"connection"}` | Body: `name, engine (mysql\|mariadb\|postgres\|mongodb), host, port, user, secret_mode (env\|stored), password_env, uri_env, tls_mode, ca_cert_pem, ssh_tunnel{host,port,user,identity_ref,known_hosts_ref}, labels`; chỉ khi `secret_mode=stored`: `password`, `uri` (ghi-một-chiều, mã hóa bằng `STRAND_WEB_SECRET_KEY`, AAD = id). 400 nếu gửi `password` với `env`; 409 trùng tên/id. | `secret_mode` defaults to `stored`; creating (or switching to) `env` is refused (400): legacy env connections keep working and convert when a password is saved.
+| `POST /api/v1/backup-connections` → 201 `{"connection"}` | Body: `name, engine (mysql\|mariadb\|postgres\|mongodb), host, port, user, secret_mode (env\|stored), password_env, uri_env, tls_mode, ca_cert_pem, ssh_tunnel{profile \| host,port,user,identity_ref,known_hosts_ref}, labels`; chỉ khi `secret_mode=stored`: `password`, `uri` (ghi-một-chiều, mã hóa bằng `STRAND_WEB_SECRET_KEY`, AAD = id). 400 nếu gửi `password` với `env`; 409 trùng tên/id. | `secret_mode` defaults to `stored`; creating (or switching to) `env` is refused (400): legacy env connections keep working and convert when a password is saved.
 | `GET /api/v1/backup-connections/{id}` → `{"connection", "used_by": [jobId]}` | |
 | `PUT /api/v1/backup-connections/{id}` → `{"connection", "affected_jobs", "refreshed_jobs", "refresh_failed"}` | Thiếu `password`/`uri` = giữ nguyên secret đã lưu. Cập nhật lại các job dùng nó; 409 nếu đổi engine không còn khớp một job. Lượt backup đang chạy **không** bị hủy: nó chạy xong với cấu hình cũ, cấu hình mới áp dụng từ lượt sau (scheduler tự khởi động lại sau lượt đó). Lịch kế tiếp của job giữ nguyên. |
 | `DELETE /api/v1/backup-connections/{id}` → 204 | **409** `{"error", "jobs": [id...]}` khi còn job dùng. |
-| `POST /api/v1/backup-connections/test` (operator) | Body như tạo (chưa lưu); thêm `id` của connection đang sửa để dùng lại secret đã lưu. |
+| `POST /api/v1/backup-connections/test` (operator) | Body như tạo (chưa lưu); thêm `id` của connection đang sửa để dùng lại secret đã lưu (`reuse_password`, `keep_ssh_tunnel` để dùng lại mật khẩu/tunnel đã lưu). Có `ssh_tunnel` hoặc `keep_ssh_tunnel`: chỉ admin (**403**). |
 | `POST /api/v1/backup-connections/{id}/test` (operator) | Kiểm tra bản đã lưu, ghi `last_test_at/status/detail`. |
 
 Kết quả test (200, kể cả khi đăng nhập bị từ chối: `ok=false`, `error`): `ok, engine, version, latency_ms, granted_privileges, missing_privileges,
@@ -338,7 +359,7 @@ pitr_allowed, pitr_reason, pitr_methods`. `pitr_*` tính bằng đúng luật `V
 | `POST /api/v1/backup-policies`, `GET/PUT/DELETE /api/v1/backup-policies/{id}` | Body: `name, description, schedule, window_minutes, jitter_seconds, retention, log_archive, log_flush_seconds, rpo_minutes, rto_minutes, repository, replicate_to, compress, compress_level, encrypt, verify_every_seconds, verify_sample_percent, test_restore, retry_max, retry_backoff_seconds`. `PUT` → `{"policy", "affects_jobs": N, "affected_jobs", "refreshed_jobs", "refresh_failed"}`; như connection, lượt đang chạy không bị hủy và lịch kế tiếp chỉ đổi khi chính lịch của policy đổi. `DELETE` **409** `{"jobs": [...]}` khi còn job dùng. |
 | `POST /api/v1/backup-policies/{id}/preview` (dry run) | Body = policy đề xuất → `{"affects_jobs": N, "jobs": [{job, name, changes[], warnings[]}], "changes", "next_runs"}`; không ghi gì. |
 | `POST /api/v1/backup-schedules/preview` | Body: schedule `{kind, at, days, cron, timezone, every_seconds}` (+ `count` 1..20, mặc định 5; `after` RFC3339) → `{"timezone", "human", "runs": [{"utc", "local"}]}`. |
-| `POST /api/v1/backup-jobs/{id}/convert-connection` (admin) | Chuyển `conn` inline của job built-in thành connection chế độ `env` (dùng lại connection trùng host/port/user/biến) và gắn `connection_id` vào job. Body tùy chọn `{"name"}`. → `{"job_id", "connection", "reused"}`; 409 nếu job đã có connection; 400 với job `custom`. Ghi audit `backup_job.convert_connection`; không đọc/trả secret. |
+| `POST /api/v1/backup-jobs/{id}/convert-connection` (admin) | Chuyển `conn` inline của job built-in thành connection chế độ `env` và gắn `connection_id` vào job. Chỉ dùng lại connection `env` có sẵn khi trùng engine, host, port, user, biến `password_env`/`uri_env` **và** `tls_mode`, `ca_cert_pem`; connection mới mang theo `tls_mode` và `ca_cert_pem` của job (job không mất TLS). Tên mặc định là `source` của job (thêm `-2`, `-3`... khi trùng). Body tùy chọn `{"name"}`. → `{"job_id", "connection", "reused"}`; 409 nếu job đã có connection; 400 với job `custom`. Ghi audit `backup_job.convert_connection`; không đọc/trả secret. |
 
 Trang console tương ứng: `/backups/connections[/{id}]`, `/backups/policies[/{id}]`, `/backups/jobs/new`, `/backups/jobs/{id}/edit` (hai trang cuối chỉ admin).
 Phản hồi job (`GET /api/v1/backup-jobs`) có thêm trường hiển thị `warnings`, `schedule_text`, `policy_name`, `connection_name`, `legacy_connection`.
@@ -382,6 +403,21 @@ phản hồi chỉ có `access_key_set`, `secret_key_set`, `secret_set`; không 
 | `GET /api/v1/backup-activity?cursor=&limit=&action=&user=&from=&to=` (admin) | Audit lọc theo tiền tố `backup` (mọi action `backup.*`, `backup_job.*`, `backup_connection.*`, `backup_policy.*`, `backup_repository.*`, `backup_notify_*`, `backup_run.*`), mới nhất trước. `limit` 1..200 (mặc định 50); `action` phải bắt đầu bằng `backup`. → `{"activity":[{id,time,user,ip,action,target,result,detail}],"next_cursor"}`; cursor = `id` của dòng cuối; trang cuối `""`. `detail.changes` = `{field: {from, to}}` (secret chỉ là `set\|cleared\|changed`). |
 
 Metric `strand_backup_rpo_seconds{source}` (cùng `strand_backup_rpo_target_seconds`, `strand_backup_rpo_breach`) có trong `GET /metrics`.
+
+**Catalog và thao tác trên điểm khôi phục**
+
+| Route | Ghi chú |
+| --- | --- |
+| `GET /api/v1/backups/summary` | `{"sources": [...], "checks": [...]}`: tình trạng backup theo nguồn (bản tốt gần nhất, tuổi, `stale`, cửa sổ khôi phục) và 50 lần kiểm tra gần nhất. |
+| `GET /api/v1/backups/{id}/checks` | `{"checks": [...]}`: tối đa 100 lần verify/test restore của điểm khôi phục. |
+| `GET /api/v1/backups/{id}/manifest` | Bản ghi catalog dạng JSON, `Content-Disposition: attachment; filename="manifest-<id>.json"`. |
+| `POST /api/v1/backups/{id}/legal-hold` (admin) | Body `{"hold": bool}` → bản ghi đã cập nhật. Audit `backup.legal_hold`. |
+| `POST /api/v1/backups/{id}/verify` (operator) | → **202** `{"process_id"}` (`strand backup verify --id`). Audit `backup.verify`. |
+| `POST /api/v1/backups/{id}/copy` (admin) | Body `{"repository": "<id>"}` → **202** `{"process_id"}` (`strand backup copy --id --to-repository`). Repository không tồn tại: **400**. Audit `backup.copy`. |
+| `POST /api/v1/backup-restores` (admin) | Body `{backup_id \| source + target_time, connection_id \| target{...}, target_database \| target_dir \| target_deployment, threads, objects, confirm}`; `confirm` phải bằng database/thư mục đích; đích luôn là database mới (chưa tồn tại) hoặc thư mục rỗng. → **202** `{"process_id"}`. |
+| `GET /metrics` (đăng nhập) | Metric Prometheus của backup: `strand_backup_last_success_timestamp_seconds`, `..._last_size_bytes`, `..._last_duration_seconds`, `..._stored_bytes`, `..._recovery_window_end_timestamp_seconds`, `strand_backup_job_consecutive_failures`, `strand_backup_job_last_run_success`, `strand_backup_recent_check_failures` và metric RPO. |
+
+Các tiến trình nền trên chạy tách khỏi request, chỉ trên instance active; theo dõi ở `/jobs/{process_id}`. Đã có tiến trình cùng loại đang chạy cho cùng đối tượng, hoặc instance là standby: **409**.
 
 **Công cụ native (preflight).** Method dựng sẵn chạy công cụ native trên host Web (mysqldump, mariadb-dump, mydumper, pg_dump,
 pg_basebackup, mongodump; restore: mysql, mysqlbinlog khi PITR, pg_restore, mongorestore; binlog/WAL/oplog viết bằng Go, không cần
@@ -504,24 +540,24 @@ retention policy (prune), not deleted by hand"), đang legal hold, còn Object L
 instance này đang chạy; bản ghi không có job/copy để kiểm: chỉ xóa được sau 24 giờ). Bản ghi dở dang được coi là bỏ dở thì web
 truyền `--abandoned`: tiến trình chuyển nó sang `failed` trước khi xóa.
 
-### Registry trong DB (chế độ PostgreSQL)
+### Registry trong DB
 
-`PipelineView` có thêm `origin` (`created` | `web.yaml` | `scan`), `missing` (lý do, khi entry web.yaml/file scan đã mất) và `disk_conflicts` (`[{"file": "config|env", "path": "<bản cất>", "at"}]`). Action liên quan (§4): `registry-restore`, `registry-forget` (cần `confirm_name`; 409 khi pipeline đang chạy), `conflict-adopt` và `conflict-dismiss` (tham số `path` phải là một bản cất của pipeline đó). Chế độ file: 409.
+`PipelineView` có thêm `origin` (`created` | `web.yaml` | `scan`), `missing` (lý do, khi entry web.yaml/file scan đã mất) và `disk_conflicts` (`[{"file": "config|env", "path": "<bản cất>", "at"}]`). Action liên quan (§4): `registry-restore`, `registry-forget` (cần `confirm_name`; 409 khi pipeline đang chạy), `conflict-adopt` và `conflict-dismiss` (tham số `path` phải là một bản cất của pipeline đó).
 
 ## 4. Thao tác
 
 `POST /api/v1/pipelines/{name}/actions/{action}` — body JSON `{"khóa": "giá trị chuỗi"}` (có thể rỗng). Với mọi action server: kiểm session + CSRF (hoặc Bearer), kiểm tên pipeline (404), kiểm tên action (404 `unknown action`), kiểm `confirm_name` khi action yêu cầu (400 nếu không bằng đúng tên pipeline), ghi audit `started` (không ghi được thì **không chạy**), chạy, rồi ghi audit kết quả (`ok`/`error`, `exit_code`). Thao tác chạy tách khỏi kết nối của client (client ngắt giữa `stop` không làm hỏng việc đang dở), giới hạn 170 giây.
 
-Phản hồi **200**: `{"message", "job_id", "exit_code", "data"}`. Lỗi: **400** tham số sai (whitelist), **404** không có pipeline/action/job, **409** xung đột (đã có job đang chạy), **502** lệnh/ socket báo lỗi (`error` có nội dung đã che mật khẩu), **500** lỗi nội bộ (không ghi được audit, env_file hỏng).
+Phản hồi **200**: `{"message", "job_id", "exit_code", "data"}`. Lỗi: **400** tham số sai (whitelist), **403** vai trò không đủ (§2.2), **404** không có pipeline/action/job, **409** xung đột (đã có job đang chạy), **502** lệnh/ socket báo lỗi (`error` có nội dung đã che mật khẩu), **500** lỗi nội bộ (không ghi được audit, không đọc được thông tin đăng nhập), **501** action seed (xem §4.4).
 
 ### 4.1 Vòng đời và điều khiển
 
 | Action | Tham số | Cách chạy | Ghi chú |
 | --- | --- | --- | --- |
-| `start` | - | systemd: `systemctl start <unit>`. Nền: `<strand_binary> sync -c <cfg> --background [--log-file= --pid-file=]` | môi trường tiến trình con = môi trường của web + `env_file` |
+| `start` | `start_at` (tùy chọn, chỉ chế độ nền) | systemd: `systemctl start <unit>` (file cấu hình được dựng lại từ DB trước). Nền: `<strand_binary> sync -c <cfg> --background [--start-at=] [--log-file= --pid-file=]` | môi trường tiến trình con = môi trường của web + thông tin đăng nhập của pipeline (giải mã từ DB); trạng thái mong muốn chuyển `running` |
 | `stop` | - | systemd: `systemctl stop <unit>`. Nền: `<strand_binary> stop -c <cfg> [--pid-file=]` | UI hỏi xác nhận; chờ ghi checkpoint (tối đa 150 s) |
-| `restart` | - | systemd: `systemctl restart <unit>`. Nền: `stop` rồi `sync --background` (dừng nếu `stop` lỗi) | UI hỏi xác nhận |
-| `enable`, `disable` | - | `systemctl enable|disable <unit>` | chỉ chế độ systemd; chế độ nền: **400** |
+| `restart` | `start_at` (tùy chọn, chỉ chế độ nền) | systemd: `systemctl restart <unit>`. Nền: `stop` rồi `sync --background` (dừng nếu `stop` lỗi) | UI hỏi xác nhận |
+| `enable`, `disable` | - | `systemctl enable\|disable <unit>` | chỉ chế độ systemd; chế độ nền: **400**; admin |
 | `pause` | - | admin socket `pause` | |
 | `pause-snapshot` | - | admin socket `pause_snapshot` | chỉ dừng snapshot, stream vẫn chạy |
 | `resume` | - | admin socket `resume` | |
@@ -532,10 +568,11 @@ Phản hồi **200**: `{"message", "job_id", "exit_code", "data"}`. Lỗi: **400
 | `checkpoint-rewind` | `to` (GTID set hoặc LSN), **`confirm_name`** | admin socket `checkpoint_rewind` | MySQL → MySQL; pipeline tự kiểm `gtid_purged`. Cần pipeline đang chạy |
 | `config-validate` | `yaml` | `<strand_binary> validate -c <tmp>` với env của pipeline; tính diff | kiểm tra cú pháp và sinh diff |
 | `config-save` | `yaml`, `restart` (tùy chọn) | validate tmp -> sao lưu `.bak.<ts>` -> ghi đè nguyên tử -> refresh -> restart | không ghi đè nếu validate lỗi |
-| `env-save` | `entries` (hoặc các cặp key/val) | cập nhật file `.env` (mode 0600) -> sao lưu `.bak.<ts>` -> refresh | giá trị `********` giữ nguyên giá trị cũ |
+| `env-save` | `entries` (chuỗi JSON, hoặc các cặp key/val) | như `POST .../env` | giá trị `********` giữ nguyên giá trị cũ |
 | `job-cancel` | `job_id` | SIGTERM tới process group của job (SIGKILL sau 10 s) | job phải thuộc pipeline này; đã xong: **409** |
+| `delete` | **`confirm_name`** | dừng pipeline (như `stop`, không phụ thuộc kết nối client), rồi xóa file cấu hình và các `.bak.*`, file `.env` nếu có, log/pid file, admin socket, `<state_dir>/pipelines/<name>` và entry registry | admin. **409** và không xóa gì khi dừng thất bại, pid file còn trỏ tới tiến trình `strand sync` sống, hoặc còn tiến trình `strand sync -c <cfg>` dùng file cấu hình đó. `DELETE /api/v1/pipelines/{name}` chạy đúng action này (tự điền `confirm_name`, không ghi dòng audit `started`/kết quả) và trả **200** `{"message"}` |
 
-`systemctl start/stop` chạy bằng user của `strand web` (không sudo/polkit): hệ thống phải cho phép user đó (quyết định W4). Thiếu quyền thì **502** kèm thông báo của systemctl.
+`systemctl` chạy bằng user của `strand web` (không sudo). Gói cài có quy tắc polkit `packaging/polkit/50-strand.rules` chỉ cho user `strand` `start`/`stop`/`restart` các unit `strand@*.service`; `enable`/`disable` cố ý không được ủy quyền (chạy `sudo systemctl enable|disable <unit>` trên máy chủ). Thiếu quyền thì **502** kèm thông báo của systemctl và gợi ý (cài quy tắc polkit, INSTALL.md 5.3).
 
 ### 4.2 `verify` (job)
 
@@ -543,7 +580,7 @@ Phản hồi **200**: `{"message", "job_id", "exit_code", "data"}`. Lỗi: **400
 
 ### 4.2b Plan, schema evolution, database objects (job)
 
-Cùng cách chạy như `verify` (một job mỗi pipeline, output trực tiếp ở `/jobs/{id}`, lịch sử trong DB; file cấu hình/.env được dựng lại từ DB trước khi chạy). Nút ở tab **Jobs** của pipeline.
+Cùng cách chạy như `verify` (một job mỗi pipeline, output trực tiếp ở `/jobs/{id}`, lịch sử trong DB; file cấu hình được dựng lại từ DB trước khi chạy). Nút ở tab **Jobs** của pipeline. Đều chỉ admin.
 
 | Action | Tham số | Lệnh |
 | --- | --- | --- |
@@ -554,6 +591,7 @@ Cùng cách chạy như `verify` (một job mỗi pipeline, output trực tiếp
 | `schema-init-dry` | | `schema init -c <cfg> --dry-run` (DDL của bảng còn thiếu ở target) |
 | `objects-list` | | `objects list -c <cfg>` (nguồn MySQL/MariaDB; khác: **400**) |
 | `objects-apply` | `phase` (`pre`\|`users`\|`post`), `confirm_name` | `objects apply -c <cfg> --phase <p>` (cần target MySQL; khác: **400**) |
+| `export` | `out` (tùy chọn; phải nằm trong `<state_dir>/exports`, mặc định `<state_dir>/exports/<pipeline>`) | `export -c <cfg> --out <dir>`. Tải kết quả: `GET /api/v1/jobs/{id}/download` (admin; chỉ job `export` đã thoát 0, thư mục được đóng gói `export-<id>.tar.gz`; **409** khi job còn chạy hoặc lỗi; audit `job.download`) |
 
 ### Tải về / tải lên cấu hình, MCP
 
@@ -562,13 +600,13 @@ Cùng cách chạy như `verify` (một job mỗi pipeline, output trực tiếp
 
 ### Pipeline MongoDB
 
-`POST /api/v1/pipelines` với `from` = `to` = `mongodb` (MongoDB 4.4–8.0, replica set): kết nối mỗi phía bằng `source_host`/`target_host` (một host hoặc nhiều `host:port` cách nhau dấu phẩy: các member của replica set), `source_port`/`target_port` (mặc định 27017 cho host không ghi cổng), `source_user`/`target_user`, `source_password`/`target_password`, `source_replica_set`/`target_replica_set` (tùy chọn), `source_auth_db`/`target_auth_db` (`authSource`, mặc định `admin` khi có user), `source_tls`/`target_tls` (bool). Server dựng URI (user/mật khẩu được escape); vẫn nhận `source_uri`/`target_uri` (ưu tiên nếu có) cho client API cũ. URI là bí mật: chỉ vào `.env` mã hóa dưới tên `SRC_URI`/`DST_URI`, YAML ghi `uri: "${SRC_URI}"`. `source_database` bắt buộc (không có mặc định): một database, hoặc nhiều database cách nhau dấu phẩy (`"app, billing"`, YAML ghi `source.databases`, mỗi database một change stream và checkpoint riêng); `target_mongo_database` chỉ dùng với một database nguồn (rỗng = cùng tên), nhiều database thì giữ nguyên tên ở đích; `include` khi có phải chọn được mọi database đã chọn; `include`/`exclude` dạng `db.collection`, tùy chọn `max_parallel` (1..32, số collection/khoảng `_id` snapshot cùng lúc, một nhóm worker dùng chung cho mọi database; form điền sẵn 4), `snapshot_batch`, `stream_batch` (1..100000), `lease_ttl` (5s..1h), `overwrite_target`. Tab Config > Tuning của pipeline MongoDB có `max_parallel` (`bootstrap.logical.max_parallel`), `split_min_docs` (collection có từ 2 lần số này document được chia thành các khoảng `_id` cho nhiều worker; -1 = không chia), `snapshot_batch`, `stream_batch`, `lease_ttl` (mục `mongodb:`); khóa SQL bị từ chối (**400** "not a setting of this pipeline kind") và ngược lại.
+`POST /api/v1/pipelines` với `from` = `to` = `mongodb` (MongoDB 4.4–8.0, replica set): kết nối mỗi phía bằng `source_host`/`target_host` (một host hoặc nhiều `host:port` cách nhau dấu phẩy: các member của replica set), `source_port`/`target_port` (mặc định 27017 cho host không ghi cổng), `source_user`/`target_user`, `source_password`/`target_password`, `source_replica_set`/`target_replica_set` (tùy chọn), `source_auth_db`/`target_auth_db` (`authSource`, mặc định `admin` khi có user), `source_tls`/`target_tls` (bool). Server dựng URI (user/mật khẩu được escape); vẫn nhận `source_uri`/`target_uri` (ưu tiên nếu có) cho client API cũ. URI là bí mật: chỉ vào bản thông tin đăng nhập mã hóa trong DB dưới tên `SRC_URI`/`DST_URI`, YAML ghi `uri: "${SRC_URI}"`. `source_database` bắt buộc (không có mặc định): một database, hoặc nhiều database cách nhau dấu phẩy (`"app, billing"`, YAML ghi `source.databases`, mỗi database một change stream và checkpoint riêng); `target_mongo_database` chỉ dùng với một database nguồn (rỗng = cùng tên), nhiều database thì giữ nguyên tên ở đích; `include` khi có phải chọn được mọi database đã chọn; `include`/`exclude` dạng `db.collection`, tùy chọn `max_parallel` (1..32, số collection/khoảng `_id` snapshot cùng lúc, một nhóm worker dùng chung cho mọi database; form điền sẵn 4), `snapshot_batch`, `stream_batch` (1..100000), `lease_ttl` (5s..1h), `overwrite_target`. Tab Config > Tuning của pipeline MongoDB có `max_parallel` (`bootstrap.logical.max_parallel`), `split_min_docs` (collection có từ 2 lần số này document được chia thành các khoảng `_id` cho nhiều worker; -1 = không chia), `snapshot_batch`, `stream_batch`, `lease_ttl` (mục `mongodb:`); khóa SQL bị từ chối (**400** "not a setting of this pipeline kind") và ngược lại.
 
 ### 4.4 Wizard Repair và Promote (M4)
 
 Với chuyển ghi có kế hoạch, dừng ghi ứng dụng và đợi `pipeline.top.cdc_state` báo `caught_up` trước khi chạy `strand verify -c <cfg> --mode full --require-complete`. Chỉ tiếp tục `promote-run` khi verify trả exit 0. Giữ ghi ở nguồn dừng cho đến khi chuyển. `pipeline.top.verification` trong `GET /api/v1/pipelines/{name}` ghi phạm vi đối soát sau seed, phương pháp, thời điểm và checkpoint. Kết quả full verify được trả qua tiến trình chạy lệnh.
 
-Trạng thái wizard ở `<state_dir>/wizards/<repair|promote>-<pipeline>.json` (0600, ghi nguyên tử, đọc lại từ đĩa mỗi request nên web khởi động lại vẫn tiếp tục). Thứ tự bước được ép ở server: gọi sai bước trả **409** kèm bước hiện tại. Kết quả job (mã thoát) được đồng bộ vào state khi đọc. Mọi bước chạy tiến trình con `strand` (argv mảng, `env_file`), một job mỗi pipeline.
+Trạng thái wizard lưu trong DB (một bản ghi cho mỗi `<repair|promote>` + pipeline, đọc lại mỗi request nên web khởi động lại hoặc instance khác tiếp quản vẫn tiếp tục). Thứ tự bước được ép ở server: gọi sai bước trả **409** kèm bước hiện tại. Kết quả job (mã thoát) được đồng bộ vào state khi đọc. Mọi bước chạy tiến trình con `strand` (argv mảng, thông tin đăng nhập của pipeline), một job mỗi pipeline. Repair và promote đều chỉ admin.
 
 `GET /api/v1/pipelines/{name}/repair` và `.../promote` → `{"kind", "pipeline", "step", "active", "state": {step, job_id, job_done, last_exit, failover, opts, history[]} | null, "steps": [{n, title, status}], "job", "output_tail", "pipeline_running", "lag_seconds", "lag_ok", "lag_threshold", "decision", "decision_detail", "promote_state", "can": {action: bool}}`. `step`: repair `wait`→`verify`→`start`→`done` (hoặc `aborted`); promote `plan`→`planning`→`ready`→`running`→`done`, `decision` (exit 10), `failed` (khác 0 và 10), `aborted`. Trang HTML: `/pipelines/{name}/repair` và `/promote`.
 
@@ -584,11 +622,13 @@ Trạng thái wizard ở `<state_dir>/wizards/<repair|promote>-<pipeline>.json` 
 | `promote-failover` | `confirm_name` **và** `confirm_name2` (cùng bằng tên pipeline); chỉ ở bước `decision`; `fence_dsn` tùy chọn | Job `promote-failover`: như `promote-run` thêm `--source-fenced-externally` |
 | `promote-abort` | như `repair-abort` | Đóng wizard (tiến độ promote vẫn nằm trong `_strand_promote`) |
 
+**Seed** không còn chạy từ Web: wizard cũ chỉ đổi bước đã lưu và báo thành công mà không chạy gì. `seed-begin`, `seed-plan`, `seed-apply`, `seed-start` trả **501** ("seeding is not available in the Web console; nothing was run...") và không chạy gì; dùng `strand seed plan` / `strand seed apply` trên máy tới được target (USAGE.md). `seed-abort` vẫn đóng trạng thái wizard seed còn lại từ bản cũ. `GET /api/v1/pipelines/{name}/seed` vẫn trả trạng thái đó; trang `/pipelines/{name}/seed` chuyển về trang pipeline (303).
+
 Tùy chọn promote (đều qua whitelist): `catchup_timeout`, `fence_timeout` (`30s`, `5m`, `1h`), `peak_rate`, `sync_interval` (số), `app_role`, `schemas` (chỉ target PG), `source_app_roles`, `objects_post` (`true`, chỉ target MySQL), `override_sequences` (JSON `{"seq": số}`). `--engine` lấy từ `target.kind` của cấu hình, `--pipeline` từ `name` của cấu hình. `target_dsn` và `fence_dsn` không bao giờ được lưu; dòng audit ghi `<hidden>` và `Job.args` ghi `--target=<hidden>`. `decision` là đoạn CLI in sau dòng `=== PROMOTE NEEDS OPERATOR DECISION ===` (nguyên văn, gồm phần dữ liệu sẽ mất). `decision_detail` (khi CLI in dòng `STRAND_PROMOTE_DECISION {json}`) là bản có cấu trúc: `{"reason", "title", "explain", "options": [..], "fenced", "failover_summary", "message", "suggested_sequences": [{name, value}], "override_json", "failover_offered", "completed_steps"}`; `reason` là `fence_failed` (không fence được source), `source_lost_after_fence` (source mất sau fence, chưa kiểm được catch-up) hoặc `independent_sequences` (chỉ thiếu giá trị sequence độc lập). `override_json` dùng thẳng cho `override_sequences`. Dòng JSON hỏng hoặc thiếu thì chỉ có `decision`.
 
 ### 4.3 Job
 
-Job lưu ở `<state_dir>/jobs/<id>.json` (trạng thái) và `<id>.log` (stdout+stderr, ghi thẳng vào file). `id` dạng `20261115T100000Z-1a2b3c4d`. Mỗi pipeline giữ 100 job đã xong gần nhất.
+Trạng thái job lưu trong DB; stdout+stderr của tiến trình con ghi thẳng vào `<state_dir>/jobs/<id>.log` rồi được chuyển vào DB (tối đa 10 MiB đầu mỗi job, phần sau bị bỏ kèm một dòng ghi chú), nên instance khác cũng đọc được. `id` dạng `20261115T100000Z-1a2b3c4d`. Mỗi pipeline giữ 100 job đã xong gần nhất. Instance standby chỉ đọc lịch sử, không chạy job.
 
 | Route | Mô tả |
 | --- | --- |
@@ -604,17 +644,21 @@ Khi web chết hoặc khởi động lại: tiến trình con có process group 
 
 ## 5. Audit log
 
-Chế độ file: `<state_dir>/audit.log`. Chế độ PostgreSQL (`database.dsn`): bảng `audit_log` chỉ-thêm (cột `ts, ip, action, pipeline, result, data`); `database.audit: both` (mặc định) vẫn ghi file làm bản sao (USAGE.md 7.15). Mỗi dòng/bản ghi là một JSON: `{"time", "ip", "action", "pipeline", "args", "result": "ok|denied|error|started", "exit_code", "detail"}`. Hành động: `login` (ok/denied, `detail.reason` = `bad_password`/`rate_limited`), `login_csrf_rejected`, `csrf_rejected`, `logout`, `config.view`, `config.edit`, `env.edit`, `pipeline.create`, `autostart` (web tự chạy lại pipeline có trạng thái mong muốn `running` khi khởi động), `desired.observed_stop` (pipeline nền dừng êm **không do web**, ví dụ `strand stop` từ CLI: trạng thái mong muốn chuyển `stopped`, không tự chạy lại; `detail.stopped_at`), `web.lease.acquired` (instance này thành active; `detail.epoch`, `previous_holder`), `audit.archive` (lưu trữ audit cũ: `detail.rows`, `min_id`, `max_id`, `from`, `to`, `before`, `file`, `sha256`, `by`), `audit.rotate` (dòng đầu của `audit.log` mới sau khi xoay: `detail.previous`, `sha256`, `bytes`, `reason`), `state.import` (lần nhập file vào DB đầu tiên), `settings.edit`, và mọi action ở §4 (hai dòng: `started`, rồi `ok`/`error` kèm `exit_code` khi có). Job kết thúc ghi thêm `job.end` (`result` `ok` khi exit 0, `error` nếu khác hoặc không quan sát được; `exit_code`; `detail.job_id`, `cancelled`).
+Bảng `audit_log` chỉ-thêm trong DB (cột `ts, ip, action, pipeline, result, data`). `database.audit` (`web.yaml`): `db`, `file` hoặc `both` (mặc định); `file`/`both` ghi thêm bản sao `<state_dir>/audit.log` (USAGE.md 7.15). Mỗi dòng/bản ghi là một JSON: `{"time", "ip", "user", "action", "pipeline", "args", "result": "ok|denied|error|started", "exit_code", "detail"}`. Hành động: `login` (ok/denied, `detail.reason` = `bad_credentials`/`bad_password`/`account_disabled`/`account_locked`/`rate_limited`), `login_csrf_rejected`, `csrf_rejected`, `forbidden_insufficient_role`, `logout`, `config.view`, `config.download`, `config.edit`, `config.tuning`, `config.conflict`, `env.edit`, `pipeline.create`, `pipeline.doctor`, `pipeline.test_connection`, `pipeline.list_source_databases` (qua SSH tunnel), `job.download`, `tunnel.start`/`tunnel.stop`, `spool.inspect`, `archive.start`/`archive.stop`, `db.migrate`, `user.*` và `account.*` (quản lý người dùng/tài khoản), các action `backup*` (§3), `autostart` (web tự chạy lại pipeline có trạng thái mong muốn `running` khi khởi động), `desired.observed_stop` (pipeline nền dừng êm **không do web**, ví dụ `strand stop` từ CLI: trạng thái mong muốn chuyển `stopped`, không tự chạy lại; `detail.stopped_at`), `web.lease.acquired` (instance này thành active; `detail.epoch`, `previous_holder`), `audit.archive` (lưu trữ audit cũ: `detail.rows`, `min_id`, `max_id`, `from`, `to`, `before`, `file`, `sha256`, `by`), `audit.rotate` (dòng đầu của `audit.log` mới sau khi xoay: `detail.previous`, `sha256`, `bytes`, `reason`), `state.import` (lần nhập file vào DB đầu tiên), `settings.edit`, và mọi action ở §4 (hai dòng: `started`, rồi `ok`/`error` kèm `exit_code` khi có). Job kết thúc ghi thêm `job.end` (`result` `ok` khi exit 0, `error` nếu khác hoặc không quan sát được; `exit_code`; `detail.job_id`, `cancelled`).
 
 ### 5.1 Lưu giữ (retention)
 
 `audit_log` vẫn chỉ-thêm: UPDATE và TRUNCATE luôn bị từ chối; DELETE chỉ đi qua hàm `strand_audit_archive()` (migration 009). Quy trình (`strand web db audit-archive`, hoặc tự động mỗi ngày trên instance active khi `audit_archive_auto` bật): (1) chọn các dòng `ts` < mốc (mặc định `now - audit_retention_days`, ít nhất 1 ngày trước), trừ các dòng `audit.archive`; (2) xuất theo `id` ra `audit-<from>-<to>.jsonl.gz` (gzip, một dòng JSON `{"id","ts","ip","action","pipeline","result","data"}` mỗi bản ghi, 0600, ghi file tạm + fsync + rename); (3) đọc lại để kiểm chứng (số dòng, id đầu/cuối, sha256); (4) ghi `<file>.sha256` (định dạng `sha256sum`) và `<file>.manifest.json`; (5) hàm DB ghi một dòng manifest vào `audit_archives` (cũng chỉ-thêm), xóa **đúng** các dòng đó (số lượng phải khớp số dòng trong file, không thì không xóa gì) và thêm dòng `audit.archive`, trong một transaction. Trigger chỉ cho DELETE đi qua với dòng nằm trong một manifest tạo **trong cùng transaction** (đặt cờ phiên bằng tay không đủ) và không bao giờ cho xóa dòng `audit.archive`: mọi lần xóa audit đều để lại bản ghi vĩnh viễn trỏ tới sha256 của file. File lưu trữ không bao giờ bị Strand xóa. Tăng cứng: để bảng thuộc một role quản trị, cấp cho role của web INSERT/SELECT trên `audit_log` và EXECUTE trên `strand_audit_archive` (hàm là SECURITY DEFINER).
 
-Chế độ file (và bản sao file ở chế độ DB `database.audit: both|file`): `audit.log` được xoay khi vượt `audit_rotate_mb` MiB (kiểm mỗi lần ghi) hoặc dòng đầu cũ hơn `audit_rotate_days` ngày (kiểm hằng ngày) thành `audit-<thời điểm>.log.gz` + `.log.gz.sha256`; `audit.log` mới bắt đầu bằng dòng `audit.rotate` ghi tên và sha256 của file vừa xoay (chuỗi băm). `strand web db migrate` chỉ nhập `audit.log` hiện tại, không nhập các file đã xoay.
+Bản sao file (`database.audit: both|file`): `audit.log` được xoay khi vượt `audit_rotate_mb` MiB (kiểm mỗi lần ghi) hoặc dòng đầu cũ hơn `audit_rotate_days` ngày (kiểm hằng ngày) thành `audit-<thời điểm>.log.gz` + `.log.gz.sha256`; `audit.log` mới bắt đầu bằng dòng `audit.rotate` ghi tên và sha256 của file vừa xoay (chuỗi băm). `strand web db migrate` chỉ nhập `audit.log` hiện tại, không nhập các file đã xoay.
 
 ## 6. Trang HTML
 
-`/` (Overview), `/pipelines`, `/pipelines/new` (Tạo pipeline mới), `/pipelines/{name}` (Graph), `/pipelines/{name}/{tables|checkpoint|errors|config|logs|jobs|schema|objects|repair|promote|seed}` (chỉ tab hợp với cặp nguồn → đích của pipeline: MongoDB không có schema/objects/repair/promote/seed, objects chỉ MySQL → MySQL, repair cần cùng engine; URL của tab không hợp trả **303** về `/pipelines/{name}`), `/jobs` (mọi job), `/jobs/{id}` (output trực tiếp), `/settings` (GET; POST form có `csrf`), `/login`, `POST /login`, `POST /logout`, `/static/*` (công khai). Trang backup bổ sung: `/backups/repositories`, `/backups/repositories/{id}` (mọi vai trò xem; nút ghi chỉ cho admin, nút Test cho operator), `/backups/notifications`, `/backups/keys`, `/backups/activity` (admin). Overview, Pipelines và mọi tab của trang pipeline nhận số liệu qua SSE (§3.3) và cập nhật **tại chỗ** (phần tử có `data-bind*`: số, huy hiệu, thanh tiến độ, sparkline, biểu đồ, danh sách bảng đang chép, Errors, đuôi Logs), không tải lại cả trang; trang chỉ tải lại khi cấu trúc đổi (danh sách pipeline, tập "Needs attention", trạng thái của pipeline đang xem, bảng mới) và không bao giờ khi người dùng đang gõ, đang mở hộp thoại hoặc đang bôi đen chữ. Logs: bám đuôi trực tiếp (mặc định bật, `?follow=0` để tắt; cuộn lên thì tạm dừng và hiện số dòng mới). Trang Jobs vẫn tự làm mới 5 giây.
+`/` (Overview), `/pipelines`, `/pipelines/new` (Tạo pipeline mới, admin; form `POST /pipelines/new` cùng xử lý với `POST /api/v1/pipelines`), `/pipelines/{name}` (Graph), `/pipelines/{name}/{tables|checkpoint|errors|config|logs|jobs|schema|objects|repair|promote}` (chỉ tab hợp với cặp nguồn → đích của pipeline: MongoDB không có schema/objects/repair/promote, objects chỉ MySQL → MySQL, repair cần cùng engine; URL của tab không hợp, kể cả `/seed`, trả **303** về `/pipelines/{name}`), `POST /pipelines/{name}/tags` (admin), `/pipelines/{name}/config.yaml` (admin), `/jobs` (mọi job), `/jobs/{id}` (output trực tiếp), `/settings` (GET; POST form có `csrf`), `/settings/db` (admin: nhập trạng thái file cũ vào DB `POST /settings/db/migrate`, xuất DB ra file `POST /settings/db/export`), `/help/schema`, `/mcp`, `/users` và các form `POST /users/{create|disable|enable|reset-password|tokens/revoke|delete}` (admin), `/account` và các form `POST /account/{preferences|password|tokens/create|tokens/revoke|sessions/signout-others}`, `/login`, `POST /login`, `POST /logout`, `/static/*` (công khai).
+
+Công cụ (admin, có API tương đương): `/tools/spool-inspect` (`POST /api/v1/tools/spool-inspect` `{"pipeline"}` → `{"report"}`; audit `spool.inspect`), `/archive` (lưu trữ binlog của pipeline nguồn MySQL, MariaDB không hỗ trợ: `POST /api/v1/archive/start` `{"pipeline", "to"}` → **202** `{"running", "job_id", "pipeline"}`, `to` phải nằm trong `<state_dir>/archive`, mỗi lúc một job; `POST /api/v1/archive/stop` `{"job_id"?}`), `/tunnels` (SSH: `POST /api/v1/tunnels` `{"ssh": "host:port", "user", "remote": "host:port", "listen", "identity_file", "known_hosts", "profile"}` → `{"tunnel"}`, `listen` chỉ loopback, mặc định `127.0.0.1:0`; `POST /api/v1/tunnels/{id}/stop` → `{"stopped": true}`; audit `tunnel.start`/`tunnel.stop`). Host SSH đã lưu (profile, có xác nhận fingerprint) và tài khoản SSH dùng chung chỉ quản lý qua form của trang `/tunnels` (không có REST API).
+
+Trang backup: `/backups`, `/backups/jobs`, `/backups/jobs/{id}`, `/backups/catalog`, `/backups/catalog/{id}`, `/backups/restore`, `/backups/reports`, `/backups/connections[/{id}]`, `/backups/policies[/{id}]`, `/backups/jobs/new`, `/backups/jobs/{id}/edit` (hai trang cuối chỉ admin), `/backups/repositories`, `/backups/repositories/{id}` (mọi vai trò xem; nút ghi chỉ cho admin, nút Test cho operator), `/backups/notifications`, `/backups/keys`, `/backups/activity`, `/backups/tools` (admin). Overview, Pipelines và mọi tab của trang pipeline nhận số liệu qua SSE (§3.3) và cập nhật **tại chỗ** (phần tử có `data-bind*`: số, huy hiệu, thanh tiến độ, sparkline, biểu đồ, danh sách bảng đang chép, Errors, đuôi Logs), không tải lại cả trang; trang chỉ tải lại khi cấu trúc đổi (danh sách pipeline, tập "Needs attention", trạng thái của pipeline đang xem, bảng mới) và không bao giờ khi người dùng đang gõ, đang mở hộp thoại hoặc đang bôi đen chữ. Logs: bám đuôi trực tiếp (mặc định bật, `?follow=0` để tắt; cuộn lên thì tạm dừng và hiện số dòng mới). Trang Jobs vẫn tự làm mới 5 giây.
 
 Tab Tables với hơn 200 bảng được **phân trang ở server** (100 dòng/trang): tìm kiếm (`?tq=`), lọc trạng thái (`tstate=running|pending|done`, các chip là liên kết), lọc theo Last sync (`tsince=`, giá trị như `since` của API), theo số row (`trows=`, như `rows`), sắp xếp (`tsort=name|pct|rows|eta|last|changes`, chiều `tdir=asc|desc`), trang (`tpage=`); phần tổng hợp, bộ đếm và "Copying now" (tối đa 50 bảng đang chép) luôn hiện. Dòng của trang được cập nhật tại chỗ; trang dựng lại khi một dòng đang hiện đổi trạng thái hoặc danh sách bảng đổi. 2.000 bảng: ~120 KiB, 10.000 bảng: ~130 KiB mỗi trang. Tối đa 200 bảng: như cũ (mọi dòng, lọc/sắp xếp ở trình duyệt, kể cả hai bộ lọc Last sync và Rows). Cột **Last sync** (thời điểm thay đổi CDC mới nhất được apply, chữ "x s ago" tự cập nhật; di chuột để xem giờ commit ở source và độ trễ) và **Changes** (tổng insert/update/delete từ khi pipeline khởi động; di chuột để xem từng loại) được cập nhật trực tiếp; với danh sách lớn, dòng chỉ đổi hoạt động CDC được cập nhật tại chỗ (tối đa 200 bảng mới thay đổi nhất mỗi lần lấy mẫu) mà không dựng lại trang. Bấm vào tiêu đề cột (Table, Status, Progress, Rows, Last sync, Changes, ETA) để sắp xếp theo cột đó, bấm lần nữa để đảo chiều; mũi tên ▲/▼ cho biết cột và chiều đang dùng (danh sách phân trang: tiêu đề là liên kết, chiều được giữ khi tìm kiếm/lọc/chuyển trang). Ô **Changes** hiện tổng số dòng CDC đã apply cho bảng và ngay dưới là phần tách theo loại, ví dụ `120 ins · 3.4K upd · 2 del` (loại bằng 0 thì ẩn; số đầy đủ ở tooltip); lần chép đầu (snapshot) không được tính. Phía trên bảng có dòng tóm tắt: số bảng có thay đổi trong 5 phút / 1 giờ, tổng số thay đổi, số bảng **quiet** (di chuột để xem luật, §3 `GET .../tables`) và thay đổi mới nhất. Bảng quiet có huy hiệu `quiet` ở cột Last sync; bộ lọc Last sync có thêm lựa chọn **Quiet (unusually idle)** (`tsince=quiet`, ở trình duyệt hoặc ở server tùy cỡ danh sách).
 
@@ -626,6 +670,8 @@ Pipeline nền đã dừng êm ngoài web có `"stopped_outside_web": true` tron
 
 ## 7. Nhiều instance web trên một database (active / standby)
 
-Chế độ PostgreSQL: chỉ **một** instance là **active**, giữ lease trong bảng `web_lease` (migration 008; gia hạn mỗi TTL/3, TTL mặc định 30 s, `STRAND_WEB_LEASE_TTL=<giây>` 3..600; hết hạn tính bằng đồng hồ của DB; `epoch` tăng mỗi lần đổi chủ). Chỉ instance active: tự chạy lại pipeline theo trạng thái mong muốn, nhận ra pipeline dừng ngoài web, ghi và bảo trì lịch sử số liệu, xử lý job còn `running` của lần trước, ghi registry từ `web.yaml`/scan, lưu trữ audit tự động, và nhận **mọi request ghi**. Các instance khác là **standby** (chỉ đọc): trang, API đọc, SSE và đăng nhập vẫn chạy (session nằm trong DB nên đăng nhập dùng được ở mọi instance); request ghi (trừ logout) trả **503** `{"error": "This web instance is a standby (read-only) ... (<host> <listen>) ..."}` với `X-Strand-Role: standby` và `Retry-After`; trang có banner. Standby tiếp quản khi lease hết hạn (active chết hoặc mất DB lâu hơn TTL) hoặc **ngay** khi active dừng êm (nhả lease); khi tiếp quản nó ghi `web.lease.acquired`, xử lý lại job và chạy autostart. Active không gia hạn được thì tự thôi làm active khi tới hạn cục bộ (trước khi standby có thể lấy lease). Bảng `web_instances` giữ nhịp tim từng instance.
+Chỉ **một** instance là **active**, giữ lease trong bảng `web_lease` (migration 008; gia hạn mỗi TTL/3, TTL mặc định 30 s, `STRAND_WEB_LEASE_TTL=<giây>` 3..600; hết hạn tính bằng đồng hồ của DB; `epoch` tăng mỗi lần đổi chủ). Chỉ instance active: tự chạy lại pipeline theo trạng thái mong muốn, nhận ra pipeline dừng ngoài web, ghi và bảo trì lịch sử số liệu, xử lý job còn `running` của lần trước, ghi registry từ `web.yaml`/scan, lưu trữ audit tự động, và nhận **mọi request ghi**. Các instance khác là **standby** (chỉ đọc): trang, API đọc, SSE và đăng nhập vẫn chạy (session nằm trong DB nên đăng nhập dùng được ở mọi instance); request ghi (trừ logout) trả **503** `{"error": "This web instance is a standby (read-only) ... (<host> <listen>) ..."}` với `X-Strand-Role: standby` và `Retry-After`; trang có banner. Standby tiếp quản khi lease hết hạn (active chết hoặc mất DB lâu hơn TTL) hoặc **ngay** khi active dừng êm (nhả lease); khi tiếp quản nó ghi `web.lease.acquired`, xử lý lại job và chạy autostart. Active không gia hạn được thì tự thôi làm active khi tới hạn cục bộ (trước khi standby có thể lấy lease). Bảng `web_instances` giữ nhịp tim từng instance.
 
-`POST /api/v1/source/databases` (admin; form New pipeline, nút "List source databases"): body `{from, host, port, user, password}` (+ `auth_db`, `replica_set`, `tls` cho MongoDB) → `{"databases": [...]}`. MySQL/MariaDB: `SHOW DATABASES`; PostgreSQL và MongoDB (mới): qua bộ kiểm tra kết nối, bỏ database hệ thống. Kết nối thất bại → **502**. `POST /api/v1/pipeline-connections/test` với `engine` = `mongodb` nhận cùng các trường host/port/user/password/`auth_db`/`replica_set`/`tls` (hoặc `uri`).
+`POST /api/v1/source/databases` (admin; form New pipeline, nút "List source databases"): body `{from, host, port, user, password, tls_mode, ssh_tunnel}` (+ `auth_db`, `replica_set`, `tls` cho MongoDB) → `{"databases": [...]}`. `tls_mode` (MySQL/MariaDB/PostgreSQL): `""`, `require` hoặc `verify-full`, như `source_sql_tls`; khác: **400**. `ssh_tunnel` như `source_ssh_tunnel` (ghi audit `pipeline.list_source_databases` trước khi mở tunnel). MySQL/MariaDB: `SHOW DATABASES`; PostgreSQL và MongoDB: qua bộ kiểm tra kết nối, bỏ database hệ thống. Kết nối thất bại → **502**.
+
+`POST /api/v1/pipeline-connections/test` (operator; nút "Test connection" của wizard New pipeline): body `{role: "source"|"target", engine: "mysql"|"mariadb"|"postgres"|"mongodb", host, port, user, password, tls_mode, ssh_tunnel}`; MongoDB nhận thêm `auth_db`/`replica_set`/`tls` (hoặc `uri`). Trường lạ: **400**. `tls_mode` như trên (không dùng với MongoDB). Có `ssh_tunnel`: chỉ admin (**403** với operator). Không lưu gì; ghi audit `pipeline.test_connection` trước khi chạy (không ghi được: **500**); mật khẩu/URI không bao giờ được ghi lại. → **200** với kết quả của bộ kiểm tra kết nối (như test kết nối backup: `ok`, `version`, `latency_ms`, quyền, điều kiện replication, `checks`...); không mở được SSH tunnel: **502**.

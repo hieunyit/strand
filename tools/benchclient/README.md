@@ -1,5 +1,9 @@
 # External client evidence, preparation
 
+Updated: 2026-11-29, matches `main` (commit d681703).
+
+Current state: this tool and its JSON output are unchanged since 2026-11-08 and still say `official_ready: false`. The orchestration listed as pending below (patch build, overhead pilot, fixture restore, three runs per governor, plots, decision) was built separately in `tools/g2bench` (2026-11-13 onward). `g2bench` builds sysbench with the patch in `patches/` (`tools/g2bench/toolchain/build-sysbench.sh`) and has its own raw-log parsers (`tools/g2bench/rawlog.go`). The official Gate 2 MySQL 8.4 run used `g2bench` (2026-11-15, commit `90bef85`; see `reports/GATE2-REPORT.md`, runbook `reports/GATE2-BENCH-RUNBOOK.md`). G2-12 on PostgreSQL is still open. The text below describes `benchclient` as written on 2026-11-08.
+
 `benchclient` prepares read-only command plans and parses raw `pgbench -l` transaction logs. It does **not** run a benchmark or choose a governor. It is separate from the current MySQL-only `tools/bench` dev runner.
 
 ```bash

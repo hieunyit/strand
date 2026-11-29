@@ -1,5 +1,9 @@
 # Báo cáo Audit thư viện pglogrepl
 
+Cập nhật: 2026-11-29, ứng với nhánh `main` (commit d681703).
+
+Phần 1–6 là kết quả audit ngày 31/10/2026 (commit d791cc1), giữ nguyên. Trạng thái hiện tại ở mục 7.
+
 - **Thư viện**: `github.com/jackc/pglogrepl`
 - **Commit SHA đã ghim**: `662581bb6bb6de4da82805879643f1dc39e41fad` (v0.0.0-20261003132456-662581bb6bb6)
 - **Tác giả audit**: Implementer Agent (Strand CDC)
@@ -143,3 +147,13 @@
   2. Đối với Two-Phase Commit (2PC): Strand CDC ở giai đoạn Phase 1 chưa yêu cầu đọc các transaction prepared chưa commit từ nguồn PostgreSQL (nguồn chạy mặc định không cần `two_phase 'on'`). Nếu trong tương lai (Phase 4 hoặc Phase 5) cần xử lý 2PC, việc bổ sung chỉ cần thêm khoảng 4 struct giải mã (khoảng 50 dòng Go) có thể gửi pull request upstream hoặc fork tại thời điểm đó.
   3. Không fork ở giai đoạn này giúp tránh gánh nặng duy trì bản fork riêng và đồng bộ định kỳ với upstream.
 - **Quyết định cuối cùng**: Thuộc về người dùng (Owner) theo quy tắc GEMINI.md.
+
+---
+
+## 7. Trạng thái hiện tại (2026-11-29)
+
+- **Phiên bản đang ghim**: `go.mod` vẫn là `github.com/jackc/pglogrepl v0.0.0-20261003132456-662581bb6bb6`, đúng commit đã audit; `github.com/jackc/pgx/v5 v5.12.0`. Chưa fork.
+- **Option thương lượng** (`internal/reader/pg/reader.go`, `startReplication`): bắt đầu với `proto_version '4'`, `streaming 'on'`, `two_phase 'on'`, `messages 'true'`, rồi lùi bậc khi server từ chối (proto < 3 tắt two_phase, proto < 2 tắt streaming; option không được nhận thì bỏ; PG17 từ chối two-phase trên failover slot thì bỏ two_phase).
+- **Two-phase**: khác khuyến nghị ở mục 5.2/6, Strand đã bật 2PC nhưng **không** sửa pglogrepl: tự giải mã các message `'b'` Begin Prepare, `'P'` Prepare, `'p'` Stream Prepare, `'K'` Commit Prepared, `'r'` Rollback Prepared trong `internal/reader/pg/messages.go`. Phần thân Txn streaming / two-phase được giữ tới khi biết kết cục (`eventlog.go`), tràn ra đĩa theo `SpillDir` / `MaxBufferedBytes`.
+- pglogrepl ghi feedback thẳng vào socket và bỏ qua Context, nên reader đóng socket khi context hủy (`replicationContext`).
+- Test audit ở `tests/audit/pg/audit_test.go` vẫn còn và cần Docker.

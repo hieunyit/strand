@@ -1,5 +1,9 @@
 # Báo cáo Audit thư viện go-mysql
 
+Cập nhật: 2026-11-29, ứng với nhánh `main` (commit d681703).
+
+Phần 1–4 là kết quả audit ngày 31/10/2026 (commit 1820744), giữ nguyên. Trạng thái hiện tại ở mục 5.
+
 - **Thư viện**: `github.com/go-mysql-org/go-mysql`
 - **Commit SHA đã ghim**: `25d16412ce8e38a35fab7d81988e28974ba14a20` (nhánh `master`, ngày 31/10/2026)
 - **Tác giả audit**: Implementer Agent (Strand CDC)
@@ -64,3 +68,15 @@
   3. Mã hóa và gửi `COM_BINLOG_DUMP_GTID` với GTID set có lỗ hoạt động chuẩn xác theo giao thức MySQL.
   4. Việc duy trì fork riêng sẽ tạo thêm chi phí bảo trì upstream merge; do bản upstream hiện tại đáp ứng đầy đủ yêu cầu của Strand CDC Phase 0 & Phase 1, khuyến nghị tiếp tục ghim bản commit này.
 - **Quyết định cuối cùng**: Thuộc về người dùng (Owner) theo quy tắc GEMINI.md.
+
+---
+
+## 5. Trạng thái hiện tại (2026-11-29)
+
+- **Phiên bản đang ghim**: `go.mod` vẫn là `github.com/go-mysql-org/go-mysql v1.16.1-0.20261031125047-25d16412ce8e`, đúng commit đã audit; chưa nâng từ 31/10/2026. Driver SQL riêng là `github.com/go-sql-driver/mysql v1.8.1`.
+- **Chưa fork**. Các phần go-mysql không xử lý được nằm trong `internal/reader/mysql` của Strand:
+  - MariaDB: `Flavor: "mariadb"`, đọc `MariadbGTIDEvent` và chỉ chạy ở chế độ vị trí binlog (file:position; GTID MariaDB không so được với GTID MySQL). Cột `COMPRESSED` của MariaDB dùng kiểu TABLE_MAP mà go-mysql không biết, nên Strand thay `RowsEventDecodeFunc` bằng `MariaDBRowsDecode` (`mariadb_tablemap.go`, `mariadb_compress.go`).
+  - MySQL 5.6/5.7 (không có `binlog_row_metadata`): đọc tên cột từ schema và giải mã kiểu thời gian cũ (`legacy_status.go`, `legacy_temporal.go`, test `compat_m56_*`, `mysql57_*`).
+  - Tagged GTID của MySQL 8.4 (`GtidTaggedLogEvent`) được reader dùng như mục 1 mô tả.
+- **Bộ nhớ**: `EventCacheCount` của `BinlogSyncerConfig` đặt 256 (mặc định của go-mysql là 10240); từ b1e4f03 event đã phát giữ byte của hàng trong ngân sách 32 MiB tới khi assembler nhận.
+- Test audit ở `tests/audit/mysql/audit_test.go` vẫn còn và cần Docker.

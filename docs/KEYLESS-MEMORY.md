@@ -1,5 +1,7 @@
 # Bộ nhớ khi đích PostgreSQL chậm
 
+Cập nhật: 2026-11-29, ứng với nhánh `main` (commit d681703).
+
 `TestPGKeylessSlowTargetMemory` chạy hai máy chủ PostgreSQL, một process `strand sync` riêng và một bảng không khóa ở chế độ `full_row`. Nguồn dùng `REPLICA IDENTITY FULL`. Cả hai DB bật `fsync` và `synchronous_commit`. Pipeline chạy `commit_order: relaxed`, tối đa tám worker, batch 2.000 hàng / 4 MiB / 50 ms. Các transaction cùng bảng keyless vẫn phụ thuộc theo thứ tự commit.
 
 ## Phép đo
@@ -19,6 +21,8 @@ GOMAXPROCS=2 STRAND_KEYLESS_RAM_BENCH=1 \
 
 ## Kết quả đối chứng
 
+Đo trước 2026-11-23, trên mã của commit 87f06f7 (commit đưa tài liệu này vào). Từ b1e4f03 (2026-11-28) scheduler tính mọi transaction đã admit vào ngân sách byte tới khi Done (trước đây transaction đã sẵn sàng không bị tính), reader và hàng đợi router cũng bị giới hạn theo byte, nên `strand_scheduler_pending_bytes`, heap và RSS dưới đây không còn so trực tiếp được với mã hiện tại; cần đo lại.
+
 PostgreSQL 18.7, giới hạn 4 CPU, `GOMAXPROCS=2`. Chạy ba cặp AB/BA/AB bằng cùng mã và cấu hình. Binary tham chiếu giữ thao tác ghi mục cleanup theo từng lần xuất hiện của khóa. Binary ứng viên giữ một mục cho mỗi khóa do cùng transaction sở hữu. Cả hai có cùng metric pending bytes. Bộ đo dùng `STRAND_KEYLESS_RAM_REFERENCE_SCHEDULER` với đường dẫn tuyệt đối tới `scheduler.go` tham chiếu để overlay đúng một file khi build CLI.
 
 | Chỉ số | Tham chiếu, trung vị (min–max) | Ứng viên, trung vị (min–max) |
@@ -34,13 +38,13 @@ PostgreSQL 18.7, giới hạn 4 CPU, `GOMAXPROCS=2`. Chạy ba cặp AB/BA/AB b�
 
 Heap còn sống giảm khoảng 13% và RSS trung vị tăng khoảng 4,5%. Profile của baseline giữ 0,9–2,8 MiB mẫu tại `Scheduler.Admit`. Ứng viên còn khoảng 0,5 MiB ở một lượt và dưới ngưỡng hiển thị ở hai lượt. Sáu lượt đều trong ngân sách lab và khớp toàn bộ 28.097 hàng sau khi nhả khóa, cộng 12.000 hàng ghi khi Strand dừng. Giữ thay đổi cục bộ ở scheduler vì test xác nhận số mục cleanup giảm theo thiết kế, mức giữ heap lặp lại qua ba cặp và thứ tự giao dịch được giữ. Tiêu chí RSS production cần ngân sách từ môi trường triển khai.
 
-Tạo file tham chiếu khi cần tái lập cặp đối chứng từ checkout này. Bản tham chiếu lấy scheduler ở mốc kế hoạch và bổ sung đúng phương thức đọc metric.
+Tạo file tham chiếu khi cần tái lập cặp đối chứng. Bản tham chiếu lấy scheduler ở mốc kế hoạch và bổ sung đúng phương thức đọc metric. Lệnh dưới lấy `PendingBytes` từ 87f06f7: bản hiện tại của phương thức đọc trường `heldTotal` (thêm ở b1e4f03) mà scheduler ở a64c98d không có, nên lấy từ checkout hiện tại sẽ không biên dịch.
 
 ```sh
 reference_scheduler=$(mktemp /tmp/strand-scheduler-reference.XXXXXX.go)
 {
   git show a64c98d:internal/sched/scheduler.go
-  sed -n '/^\/\/ PendingBytes is /,/^}/p' internal/sched/scheduler.go
+  git show 87f06f7:internal/sched/scheduler.go | sed -n '/^\/\/ PendingBytes is /,/^}/p'
 } > "$reference_scheduler"
 GOMAXPROCS=2 STRAND_KEYLESS_RAM_REFERENCE_SCHEDULER="$reference_scheduler" \
   STRAND_KEYLESS_RAM_BENCH=1 go test -p 1 -count=1 -timeout=5m -v ./tests/e2e -run '^TestPGKeylessSlowTargetMemory$'

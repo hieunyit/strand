@@ -1,12 +1,14 @@
 # Cài đặt và vận hành Strand (CLI + Web UI)
 
+Cập nhật: 2026-11-29, ứng với nhánh `main` (commit d681703).
+
 Hướng dẫn từng bước cho người vận hành cài Strand lên một máy Linux mới, tạo pipeline đầu tiên và bật Web UI. Đây là bản "làm theo", không lặp lại tham chiếu: mọi khóa cấu hình, lệnh, metric, exit code nằm ở [USAGE.md](USAGE.md); REST API ở [WEB-API.md](WEB-API.md).
 
 Mục lục: Cài nhanh, 1 Yêu cầu và thành phần, 2 Cài đặt, 3 DB nguồn/đích, 4 Pipeline đầu tiên bằng CLI, 5 Cài Web UI, 6 Dùng Web UI, 7 Giám sát, 8 Nâng cấp, gỡ, sao lưu, 9 Sự cố thường gặp, 10 Chạy bằng docker compose (Web UI + PostgreSQL metadata).
 
 ## Cài nhanh
 
-**Web UI chỉ chạy với PostgreSQL** (kho metadata, bắt buộc; không còn "chế độ file"). Mọi trạng thái của web (tài khoản admin, phiên đăng nhập, danh sách pipeline, nội dung cấu hình và `.env` mã hóa, trạng thái mong muốn, lịch sử và output job, wizard, cài đặt trên trang Settings, lịch sử số liệu 7 ngày, audit log chỉ-thêm) nằm trong DB: khởi động lại hay dựng lại máy không mất gì, sao lưu bằng `pg_dump` + khóa. File cấu hình pipeline trên đĩa chỉ là **bản vật chất hóa** cho tiến trình `strand` (web dựng lại từ DB lúc khởi động và trước mỗi lần chạy). Hai điều kiện bắt buộc: DSN (`database.dsn` trong `web.yaml` hoặc `STRAND_WEB_DATABASE_DSN`) và `STRAND_WEB_SECRET_KEY` (`openssl rand -hex 32`; bí mật của pipeline được mã hóa bằng khóa này). Thiếu một trong hai thì `strand web` từ chối khởi động và nói rõ phải làm gì. `web.yaml` chỉ còn giữ cấu hình khởi động: `listen`/TLS, `database`, `state_dir` (và `scan`/`pipelines:` như nguồn NHẬP một lần các file có sẵn vào DB).
+**Web UI chỉ chạy với PostgreSQL** (kho metadata, bắt buộc; không còn "chế độ file"). Mọi trạng thái của web (người dùng, vai trò và token, phiên đăng nhập, danh sách pipeline, nội dung cấu hình và `.env` mã hóa, trạng thái mong muốn, lịch sử và output job, wizard, cài đặt trên trang Settings, lịch sử số liệu 7 ngày, audit log chỉ-thêm) nằm trong DB: khởi động lại hay dựng lại máy không mất gì, sao lưu bằng `pg_dump` + khóa. File cấu hình pipeline trên đĩa chỉ là **bản vật chất hóa** cho tiến trình `strand` (web dựng lại từ DB lúc khởi động và trước mỗi lần chạy). Hai điều kiện bắt buộc: DSN (`database.dsn` trong `web.yaml` hoặc `STRAND_WEB_DATABASE_DSN`) và `STRAND_WEB_SECRET_KEY` (`openssl rand -hex 32`; bí mật của pipeline được mã hóa bằng khóa này). Thiếu một trong hai thì `strand web` từ chối khởi động và nói rõ phải làm gì. `web.yaml` chỉ còn giữ cấu hình khởi động: `listen`/TLS, `database`, `state_dir` (và `scan`/`pipelines:` như nguồn NHẬP một lần các file có sẵn vào DB).
 
 ```bash
 # Container (PostgreSQL đi kèm), xem mục 10
@@ -22,7 +24,7 @@ Bản cài cũ đang chạy chế độ file (không có DB): bản này không 
 
 Tạo DB bằng tay (nếu không dùng `--with-postgres`): `sudo -u postgres psql -c "CREATE ROLE strand_web LOGIN PASSWORD '<pw>'" -c "CREATE DATABASE strand_web OWNER strand_web"`.
 
-`strand web init` mặc định nghe `127.0.0.1:8080` (chỉ máy chủ); `scripts/install.sh --with-web` mặc định mở `0.0.0.0:8080` bằng HTTP thường cho cả mạng (xem dưới):
+`strand web init` mặc định nghe `127.0.0.1:8080` (chỉ máy chủ); `scripts/install.sh --with-web` mặc định mở `0.0.0.0:8080` bằng HTTP thường cho cả mạng và in cảnh báo `WARNING: the Web UI listens on 0.0.0.0:8080 over plain HTTP ...` ở cuối (xem dưới):
 
 ```bash
 # Gói .deb / .rpm
@@ -33,13 +35,13 @@ sudo strand web init --database-dsn 'postgres://strand_web:PASS@127.0.0.1:5432/s
 sudo scripts/install.sh --binary ./strand --with-web --with-postgres --generate-password
 ```
 
-- `strand web init` tạo `/etc/strand/web.yaml` (root:strand 0640) và `/var/lib/strand-web` (strand:strand 0750), đặt tài khoản admin (`--admin-user <tên>`, mặc định `admin`) và mật khẩu admin, rồi với `--enable` chạy `systemctl enable --now strand-web`. Mật khẩu: hỏi trên terminal, `--password-stdin` (một dòng), hoặc `--generate-password` (in MỘT lần ra stdout, ghi lại ngay; yêu cầu đổi mật khẩu ở lần đăng nhập đầu). `--token` tạo thêm token API (cũng in một lần).
+- `strand web init` tạo `/etc/strand/web.yaml` (root:strand 0640 khi chạy bằng root và có group `strand`; không thì 0600) và `/var/lib/strand-web` (strand:strand 0750), ghi `database.dsn` khi có `--database-dsn`, đặt tài khoản admin (`--admin-user <tên>`, mặc định `admin`) và mật khẩu admin trong DB, rồi với `--enable` chạy `systemctl enable --now strand-web` và chờ `/login` trả 200 (tối đa 30 giây). Mật khẩu (8 đến 72 ký tự): hỏi hai lần trên terminal (DB đã có admin thì không hỏi), `--password-stdin` (một dòng), hoặc `--generate-password` (in MỘT lần ra stdout, ghi lại ngay; không bị buộc đổi ở lần đăng nhập đầu). `--token` tạo thêm token API toàn cục kiểu cũ (cũng in một lần). `--if-no-admin`: chỉ đặt mật khẩu/token khi DB chưa có admin (entrypoint container dùng).
 - Chạy lại an toàn: `web.yaml` có sẵn giữ nguyên `listen`/`state_dir`/`scan` (lệnh nói rõ điều này; thêm `--force` để ghi đè), chỉ mật khẩu/token được đặt lại; không đưa mật khẩu thì giữ hash cũ. Đổi mật khẩu sau này: `strand web passwd`.
-- Các cờ khác: `--listen`, `--state-dir`, `--scan` (lặp lại được; mặc định `/etc/strand/*.yaml`), `--tls-cert`/`--tls-key`, `--secure-cookies`, `--trust-forwarded-for`. `--listen` không phải loopback mà thiếu TLS thì lệnh báo lỗi và không ghi gì.
-- `scripts/install.sh` (chạy bằng root, idempotent) cài binary vào `--prefix` (mặc định `/usr/local/bin`), tạo user/group `strand`, `/etc/strand`, unit systemd (ExecStart trỏ đúng binary), quy tắc polkit và ví dụ; `--with-web` gọi tiếp `strand web init --enable` và chuyển nguyên `--listen`, `--generate-password`, `--token`, `--tls-cert`... Thêm `--no-start` để không bật dịch vụ.
-- `scripts/install.sh --with-web` mặc định: `--listen 0.0.0.0:8080 --allow-plain-http` (có `--tls-cert`/`--tls-key` thì HTTPS, không `--allow-plain-http`). Máy đã có `web.yaml` nghe loopback thì script tự chuyển sang `0.0.0.0:8080` (in dòng `listen ... -> 0.0.0.0:8080`). Chỉ cho máy chủ: `--listen 127.0.0.1:8080 --force`. Nhớ mở cổng 8080 trên tường lửa.
+- Các cờ khác: `--database-dsn`, `--listen`, `--state-dir`, `--scan` (lặp lại được; mặc định `/etc/strand/*.yaml`), `--tls-cert`/`--tls-key`, `--allow-plain-http`, `--secure-cookies`, `--trust-forwarded-for`, `--quiet`. `--listen` không phải loopback mà thiếu TLS (và không có `--allow-plain-http`) thì lệnh báo lỗi và không ghi gì.
+- `scripts/install.sh` (chạy bằng root, idempotent) cài binary vào `--prefix` (mặc định `/usr/local/bin`), tạo user/group `strand`, `/etc/strand`, unit systemd vào `/etc/systemd/system` (ExecStart trỏ đúng binary), quy tắc polkit (nếu có `/etc/polkit-1/rules.d`) và ví dụ vào `/usr/local/share/doc/strand/examples`; `--with-web` cần `--database-dsn` hoặc `--with-postgres` (hoặc `database.dsn` có sẵn trong `web.yaml`, hoặc `STRAND_WEB_DATABASE_DSN`), sinh `STRAND_WEB_SECRET_KEY` một lần vào `/etc/strand/web.env` (root:strand 0640) rồi gọi tiếp `strand web init --enable` và chuyển nguyên `--listen`, `--state-dir`, `--scan`, `--database-dsn`, `--tls-cert`/`--tls-key`, `--secure-cookies`, `--trust-forwarded-for`, `--allow-plain-http`, `--generate-password`, `--password-stdin`, `--token`, `--force` (không có `--admin-user`). Thêm `--no-start` để không bật dịch vụ.
+- `scripts/install.sh --with-web` mặc định: `--listen 0.0.0.0:8080 --allow-plain-http` (có `--tls-cert`/`--tls-key` thì HTTPS, không `--allow-plain-http`). Máy đã có `web.yaml` nghe loopback thì script tự chuyển sang `0.0.0.0:8080` (in dòng `listen ... -> 0.0.0.0:8080`, thêm `allow_plain_http: true` khi không có TLS). Khi không đưa `--listen` và không có TLS, script in cảnh báo cuối cùng: mật khẩu, cookie phiên và thông tin đăng nhập DB gõ vào web đi dạng rõ trên mạng; chỉ dùng trong mạng tin cậy, hoặc chạy lại với `--tls-cert`/`--tls-key`, hoặc `--listen 127.0.0.1:8080` sau proxy HTTPS. Chỉ cho máy chủ: `--listen 127.0.0.1:8080 --force`. Nhớ mở cổng 8080 trên tường lửa.
 - Truy cập từ máy khác (khi nghe loopback): `ssh -L 8080:127.0.0.1:8080 user@strand-host`, mở `http://127.0.0.1:8080` (hoặc reverse proxy/TLS: mục 5.4).
-- Mở thẳng cho mọi máy trong mạng nội bộ, không TLS: `sudo strand web init --listen 0.0.0.0:8080 --allow-plain-http --enable` (web.yaml có sẵn thì thêm `--force`; cài tay: `scripts/install.sh ... --with-web --listen 0.0.0.0:8080 --allow-plain-http`), rồi mở `http://<IP-máy-chủ>:8080` và mở cổng 8080 trên tường lửa. Mật khẩu, cookie phiên và token đi dạng rõ trên mạng: chỉ dùng trong mạng tin cậy; web in cảnh báo mỗi lần khởi động. Có TLS thì dùng `--tls-cert`/`--tls-key` thay cho `--allow-plain-http`.
+- Mở thẳng cho mọi máy trong mạng nội bộ, không TLS: `sudo strand web init --listen 0.0.0.0:8080 --allow-plain-http --enable` (web.yaml có sẵn thì thêm `--force`; cài tay: `scripts/install.sh ... --with-web --listen 0.0.0.0:8080 --allow-plain-http`), rồi mở `http://<IP-máy-chủ>:8080` và mở cổng 8080 trên tường lửa. Mật khẩu, cookie phiên và token đi dạng rõ trên mạng: chỉ dùng trong mạng tin cậy; web in cảnh báo mỗi lần khởi động và trang đăng nhập cũng cảnh báo khi được mở qua HTTP thường. Có TLS thì dùng `--tls-cert`/`--tls-key` thay cho `--allow-plain-http`.
 
 Triển khai bằng container (Web UI lưu trạng thái trong PostgreSQL, tự chạy lại pipeline khi container khởi động lại): mục 10, `cp .env.example .env && docker compose up -d --build`.
 
@@ -60,7 +62,7 @@ Phần dưới là cài từng bước (khi cần kiểm soát từng việc).
 | Cấu hình | `/etc/strand/` | `<name>.yaml`, `<name>.env`, `web.yaml` |
 | State pipeline | `/var/lib/strand/<name>/` | systemd tạo (`StateDirectory`); spool, log chế độ nền |
 | Socket quản trị | `/run/strand/<name>/admin.sock` | systemd tạo (`RuntimeDirectory`) |
-| State Web UI | `/var/lib/strand-web/` | bản sao `audit.log`, file tạm của job đang chạy, `pipelines/` (bản vật chất hóa của pipeline tạo từ web nếu không ghi được `/etc/strand`). Trạng thái thật nằm trong PostgreSQL |
+| State Web UI | `/var/lib/strand-web/` | bản sao `audit.log`, file tạm của job đang chạy, `pipelines/` (spool của pipeline tạo từ web, và YAML của chúng nếu không ghi được `/etc/strand`). Trạng thái thật nằm trong PostgreSQL |
 | Khóa Web UI | `/etc/strand/web.env` | `STRAND_WEB_SECRET_KEY` (root:strand 0640), nạp qua `EnvironmentFile` của `strand-web.service`; sao lưu riêng |
 
 Checkpoint của pipeline nằm ở **target** (bảng `_strand_*`), nên mất `/var/lib/strand/<name>` không mất vị trí đồng bộ nhưng buộc snapshot lại phần local (xem mục 8).
@@ -80,7 +82,7 @@ strand version
 Gói làm các việc sau (đối chiếu `packaging/scripts/*.sh`, `packaging/nfpm.yaml`):
 
 - Tạo group và user hệ thống `strand` (home `/var/lib/strand`, shell `/usr/sbin/nologin`), không đổi user đã có.
-- Tạo `/etc/strand` (root:strand, 0750).
+- Tạo `/etc/strand` (root:strand, 0750) và, nếu chưa có, `/etc/strand/web.env` (root:strand 0640) chứa `STRAND_WEB_SECRET_KEY` sinh ngẫu nhiên; nâng cấp giữ nguyên file có sẵn. Gói in nhắc `sudo strand web init --database-dsn ... --enable`.
 - Cài `/usr/bin/strand`, `strand@.service`, `strand-web.service` vào `/usr/lib/systemd/system/` rồi `systemctl daemon-reload`.
 - Cài quy tắc polkit `/usr/share/polkit-1/rules.d/50-strand.rules`: user `strand` (Web UI) được start/stop/restart đúng các unit `strand@<name>.service`, không gì khác (mục 5.3).
 - Chép tài liệu và ví dụ vào `/usr/share/doc/strand/`: `INSTALL.md`, `USAGE.md`, `examples/pipeline.yaml`, `examples/pipeline.env`, `examples/web.yaml`.
@@ -220,27 +222,34 @@ Các khóa hay dùng (đầy đủ: [USAGE.md](USAGE.md) 7.15; file nhận khóa
 
 | Khóa | Mặc định | Ý nghĩa |
 | --- | --- | --- |
+| `database` | (không; bắt buộc) | `dsn: postgres://...` của kho metadata (`STRAND_WEB_DATABASE_DSN` thắng); `audit: db\|file\|both` (mặc định `both`: DB và bản sao `audit.log`) |
 | `listen` | `127.0.0.1:8080` | Không phải loopback (ví dụ `0.0.0.0:8080`) thì cần `tls_cert` + `tls_key`, hoặc `allow_plain_http: true` |
 | `allow_plain_http` | `false` | Cho phép bind ngoài loopback bằng HTTP thường (không mã hoá; chỉ mạng tin cậy) |
-| `state_dir` | `/var/lib/strand-web` | `audit.log`, `jobs/`, `wizards/` |
-| `scan` | (không) | Glob các file pipeline, ví dụ `/etc/strand/*.yaml`; tên pipeline = tên file bỏ `.yaml`; `<name>.env` cùng thư mục được nhận làm `env_file`; bản thân `web.yaml` bị bỏ qua |
+| `state_dir` | `/var/lib/strand-web` | Bản sao `audit.log`, output tạm của job đang chạy (`jobs/`), spool của pipeline tạo từ web (`pipelines/`). Job, wizard, phiên... nằm trong DB |
+| `scan` | (không) | Glob các file pipeline, ví dụ `/etc/strand/*.yaml`; tên pipeline = tên file bỏ `.yaml`; `<name>.env` cùng thư mục được nhận làm `env_file`; bản thân `web.yaml` bị bỏ qua. File thấy lần đầu được **nhập vào DB**; sau đó bản DB là nguồn sự thật |
 | `pipelines` | (không) | Khai báo tường minh `name`, `config`, `env_file`, `systemd_unit`, `log_file`, `pid_file`; thắng `scan` cùng tên |
-| `config_dir` | `/etc/strand` nếu ghi được, không thì `<state_dir>/pipelines` | Nơi ghi pipeline tạo từ web |
+| `config_dir` | `/etc/strand` nếu ghi được, không thì `<state_dir>/pipelines` | Nơi ghi YAML của pipeline tạo từ web |
 | `secure_cookies`, `trust_forwarded_for` | `false` | Dùng khi đứng sau reverse proxy TLS (mục 5.4) |
+
+`scan`, `config_dir`, `secure_cookies`, `trust_forwarded_for`, `shutdown_stop_pipelines`, `sample_interval_sec`, các khóa `audit_*`, `environment_name`/`environment_tone`, `default_language` còn sửa được trên trang **Settings** (giá trị lưu trong DB thắng `web.yaml`; biến môi trường `STRAND_WEB_SECURE_COOKIES`/`STRAND_WEB_TRUST_FORWARDED_FOR` thắng cả hai). `listen`, TLS, `allow_plain_http`, `state_dir`, `database` chỉ đổi trong `web.yaml` rồi restart.
 
 Cách quản lý một pipeline: có `systemd_unit` (hoặc, với `scan`, unit `strand@<name>` tồn tại: gói luôn cài template nên điều này thường đúng) thì dùng systemctl/journalctl; còn lại là chế độ nền (`strand sync --background`, pid/log trong spool).
 
-### 5.2 Đặt mật khẩu và token
+### 5.2 Đặt mật khẩu, người dùng và token
+
+Mật khẩu, người dùng và token nằm trong kho metadata PostgreSQL (không nằm trong `web.yaml`). Các lệnh dưới đọc DSN từ `web.yaml` (hoặc `STRAND_WEB_DATABASE_DSN`), nên chạy bằng user đọc được `web.yaml`:
 
 ```bash
-sudo strand web passwd --config /etc/strand/web.yaml        # hỏi hai lần; 8 đến 72 ký tự
-sudo strand web token  --config /etc/strand/web.yaml        # tùy chọn: in token MỘT lần, lưu sha256
+sudo strand web passwd --config /etc/strand/web.yaml                 # admin; hỏi hai lần; 12 đến 72 ký tự, khác tên đăng nhập
+sudo strand web passwd --config /etc/strand/web.yaml --user alice    # người dùng khác
+sudo strand web user list --config /etc/strand/web.yaml              # add, list, disable, enable, set-role, reset-password
+sudo strand web token  --config /etc/strand/web.yaml                 # tùy chọn: token API toàn cục kiểu cũ, in MỘT lần, lưu sha256
 ```
 
 - Không có TTY: `echo 'mật-khẩu' | sudo strand web passwd --config /etc/strand/web.yaml`.
-- Một tài khoản admin duy nhất, không có mật khẩu mặc định. Chưa đặt mật khẩu thì `strand web` thoát exit 2.
-- Cả hai lệnh ghi lại `web.yaml` nguyên tử (file tạm cùng thư mục rồi đổi tên), giữ chú thích và khóa khác, và **giữ nguyên chủ sở hữu và mode** của file cũ: root:strand 0640 vẫn là root:strand 0640, nên user `strand` vẫn đọc được. Vì file chứa hash, bit "other" và quyền ghi của group luôn bị bỏ (0644 thành 0640, có in một dòng ghi chú). File chưa có thì tạo 0600. `/etc/strand` là thư mục của root nên chạy bằng `sudo`; chạy không đủ quyền để giữ chủ sở hữu thì lệnh báo lỗi và không sửa file.
-- Token chỉ hiện một lần (chạy lại `token` thì token cũ mất hiệu lực). Giữ như mật khẩu.
+- Có nhiều người dùng với vai trò `admin`, `operator`, `viewer` (lệnh `strand web user ...` hoặc trang **Users**; quyền từng vai trò: [WEB-API.md](WEB-API.md) mục 2.2). Không có mật khẩu mặc định: DB chưa có mật khẩu admin thì `strand web` thoát exit 2 (`no admin password in the database ...`).
+- `passwd` có hiệu lực ngay, đăng xuất mọi phiên của người dùng đó; không cần restart web. Mọi lỗi (đọc người dùng, ghi hash, hủy phiên) đều được báo và lệnh thoát khác 0.
+- Token của `strand web token` có quyền admin, chỉ hiện một lần (chạy lại thì token cũ mất hiệu lực) và đã lỗi thời: phản hồi kèm header `Deprecation: true`. Nên dùng token theo người dùng tạo ở trang **My account** (`/account`), kế thừa vai trò của người tạo.
 
 ### 5.3 Quyền để web quản lý được pipeline
 
@@ -249,7 +258,7 @@ sudo strand web token  --config /etc/strand/web.yaml        # tùy chọn: in to
 | Cần | Cách |
 | --- | --- |
 | Đọc YAML pipeline | `/etc/strand/<name>.yaml` root:strand 0640 |
-| Đọc `.env` (xem/sửa trên tab Config, nạp env cho `validate`, `verify`, chế độ nền) | Đổi `.env` thành root:strand `0640` |
+| Đọc `.env` của pipeline khai tay/quét (nhập vào DB dạng mã hóa, xem/sửa trên tab Config, nạp env cho `validate`, `verify`, chế độ nền) | Đổi `.env` thành root:strand `0640`. Pipeline tạo từ web không có `.env` trên đĩa: mật khẩu chỉ nằm mã hóa trong DB |
 | Gọi admin socket | Pipeline phải chạy bằng user `strand` (unit mẫu đã vậy); socket 0700 của user khác thì web báo `unreachable`/`stopped` |
 | Xem log systemd | `sudo usermod -aG systemd-journal strand`, rồi restart `strand-web` |
 | Start/Stop/Restart pipeline systemd từ web | Quy tắc polkit `50-strand.rules` (gói cài sẵn; cài tay: mục 2b) cho user `strand` đúng ba động từ start/stop/restart trên `strand@<name>.service`. Unit khác, `daemon-reload` vẫn bị từ chối |
@@ -257,7 +266,7 @@ sudo strand web token  --config /etc/strand/web.yaml        # tùy chọn: in to
 
 Unit web đặt `ProtectSystem=strict`: web (và tiến trình con của nó) **chỉ ghi được** `/var/lib/strand-web` (và `/dev`, `/tmp`...), không ghi được `/etc`. Hệ quả:
 
-- Tạo pipeline từ web: `config_dir` mặc định rơi về `/var/lib/strand-web/pipelines`; YAML và `.env` nằm ở đó, spool ở `/var/lib/strand-web/pipelines/<name>/spool`. Danh sách pipeline tạo từ web lưu ở `/var/lib/strand-web/pipelines.json` (0600), nên còn nguyên sau khi `strand-web` restart; không cần ghi được `web.yaml`. Khai báo cùng tên trong `web.yaml` (`pipelines:`) thắng, kèm cảnh báo.
+- Tạo pipeline từ web: `config_dir` mặc định rơi về `/var/lib/strand-web/pipelines`; YAML (0640) nằm ở đó, spool ở `/var/lib/strand-web/pipelines/<name>/spool`. Mật khẩu/DSN không ghi ra file: chúng được mã hóa bằng `STRAND_WEB_SECRET_KEY` trong DB và đưa vào môi trường của tiến trình `strand` mỗi lần chạy. Danh sách pipeline nằm trong DB, nên còn nguyên sau khi `strand-web` restart; không cần ghi được `web.yaml`.
 - Pipeline chế độ nền do web khởi động cũng chỉ ghi được dưới `/var/lib/strand-web`: spool/state của nó phải nằm ở đó (pipeline tạo từ web đã vậy). Pipeline khai tay mà spool ở chỗ khác (ví dụ `/var/lib/strand/<name>`) thì thêm drop-in `ReadWritePaths=` (dưới đây) hoặc chạy bằng `strand@<name>`.
 - Sửa cấu hình trên tab Config (ghi `.bak.<timestamp>` và đổi tên file tạm trong cùng thư mục) với file ở `/etc/strand` sẽ thất bại. Muốn cho phép: tạo drop-in `sudo systemctl edit strand-web` với `[Service]` / `ReadWritePaths=/etc/strand`, và cho nhóm strand quyền ghi thư mục (`sudo chmod 0770 /etc/strand`). Đây là lựa chọn bảo mật của bạn: user `strand` khi đó sửa được mọi cấu hình pipeline. Khi lưu, file giữ mode và (nếu được) chủ sở hữu cũ; bản `.bak` không bao giờ thoáng quyền hơn bản gốc.
 
@@ -270,7 +279,7 @@ sudo systemctl enable --now strand-web
 journalctl -u strand-web -n 20      # "strand web listening on http://127.0.0.1:8080 (audit log: ...)"
 ```
 
-Mặc định chỉ nghe loopback. Ba cách truy cập từ xa:
+`strand web init` mặc định chỉ nghe loopback (`scripts/install.sh --with-web` thì mặc định cách d dưới đây). Các cách truy cập từ xa:
 
 **a) SSH tunnel (đơn giản nhất, không cần TLS):**
 
@@ -281,7 +290,7 @@ ssh -L 8080:127.0.0.1:8080 user@strand-host      # rồi mở http://127.0.0.1:8
 **b) Reverse proxy TLS (khuyến nghị):** giữ `listen: 127.0.0.1:8080`, thêm vào `web.yaml`:
 
 ```yaml
-secure_cookies: true        # cookie có cờ Secure
+secure_cookies: true        # cookie có cờ Secure, và web gửi Strict-Transport-Security (max-age 1 năm)
 trust_forwarded_for: true   # lấy IP client là địa chỉ CUỐI của X-Forwarded-For, do proxy thêm vào (chỉ khi một proxy tin cậy đứng trước web)
 ```
 
@@ -302,21 +311,21 @@ server {
 }
 ```
 
-`trust_forwarded_for` chỉ đúng khi nginx **ghi đè** `X-Forwarded-For` như trên (không nối thêm giá trị client gửi). Nếu không, kẻ tấn công giả IP để né khóa đăng nhập.
+Với `trust_forwarded_for`, web lấy IP client là địa chỉ **cuối cùng** của `X-Forwarded-For` (các header lặp lại được nối lại): ghi đè bằng `$remote_addr` như trên hay nối thêm bằng `$proxy_add_x_forwarded_for` đều đúng, vì địa chỉ cuối do proxy thêm vào, client không chọn được. Điều kiện: proxy tin cậy đứng **ngay trước** web và web không nhận kết nối trực tiếp từ nơi khác (`listen` loopback); qua nhiều tầng proxy thì địa chỉ cuối là của tầng trước, mọi người dùng chung một IP khi tính giới hạn đăng nhập.
 
 **c) TLS trực tiếp:** đặt `listen: 0.0.0.0:8443`, `tls_cert`, `tls_key` (cả hai, đọc được bởi user `strand`). Bind khác loopback mà thiếu TLS thì web từ chối khởi động (exit 2), trừ khi bật `allow_plain_http`.
 
-**d) HTTP thường trên mọi interface (mạng nội bộ tin cậy):** `listen: 0.0.0.0:8080` và `allow_plain_http: true` (hoặc `strand web init --listen 0.0.0.0:8080 --allow-plain-http --force`). Mở `http://<IP-máy-chủ>:8080`. Không có mã hoá: mật khẩu admin, cookie phiên và token đi dạng rõ; web in cảnh báo khi khởi động. Giới hạn bằng tường lửa chỉ cho các máy cần vào.
+**d) HTTP thường trên mọi interface (mạng nội bộ tin cậy):** `listen: 0.0.0.0:8080` và `allow_plain_http: true` (hoặc `strand web init --listen 0.0.0.0:8080 --allow-plain-http --force`). Mở `http://<IP-máy-chủ>:8080`. Không có mã hoá: mật khẩu admin, cookie phiên và token đi dạng rõ; web in cảnh báo khi khởi động và trang đăng nhập hiện cảnh báo. Giới hạn bằng tường lửa chỉ cho các máy cần vào.
 
 ## 6. Dùng Web UI
 
-Mở URL, đăng nhập bằng mật khẩu admin. Phiên hết hạn sau 30 phút không thao tác hoặc 12 giờ; restart `strand-web` thì đăng nhập lại. Giao diện bằng tiếng Anh.
+Mở URL, đăng nhập bằng tên và mật khẩu (tài khoản admin, hoặc người dùng do admin tạo). Phiên hết hạn sau 30 phút không thao tác hoặc 12 giờ; phiên nằm trong DB nên restart `strand-web` không đăng xuất ai. Giao diện tiếng Anh, chọn được tiếng Việt ở trang đăng nhập hoặc trang **My account**.
 
 ### 6.1 Điều hướng
 
 - **Overview**: số pipeline theo trạng thái (`synced`, `bootstrapping`, `paused`, `starting`, `stopped`, `failed`, `unreachable`, `unknown`), lag lớn nhất, tổng rows/s; cảnh báo (tên pipeline không hợp lệ...) ở đầu trang.
 - **Pipelines**: danh sách; **+ New pipeline**; **Jobs**: mọi job verify/repair/promote.
-- Trang chi tiết một pipeline có các tab: **Graph** (Source, Assembler, Scheduler, Writer, Target kèm số liệu và biểu đồ 1 giờ, chọn 5 phút / 15 phút / 1 giờ, điểm mới thêm trực tiếp; nút Start/Stop/Restart/Pause/Resume, Throttle), **Tables** (snapshot từng bảng, khung "Copying now" liệt kê mọi bảng đang chép song song; Snapshot add), **Checkpoint**, **Errors**, **Config**, **Logs** (bám đuôi trực tiếp, mặc định bật), **Jobs**, **Repair**, **Promote**.
+- Trang chi tiết một pipeline có các tab: **Graph** (Source, Assembler, Scheduler, Writer, Target kèm số liệu và biểu đồ, chọn 5 phút / 15 phút / 1 giờ, thêm 6 giờ / 24 giờ / 7 ngày từ lịch sử trong DB, điểm mới thêm trực tiếp; nút Start/Stop/Restart/Pause/Resume, Throttle), **Tables** (snapshot từng bảng, khung "Copying now" liệt kê mọi bảng đang chép song song; Snapshot add), **Checkpoint**, **Errors**, **Config**, **Logs** (bám đuôi trực tiếp, mặc định bật), **Jobs**, **Schema**, **Objects**, **Repair**, **Promote** (chỉ hiện tab hợp với cặp nguồn → đích, xem 6.4).
 - Các thẻ trạng thái ở Overview bấm được (mở `/pipelines?state=failed`...). Danh sách Pipelines xếp pipeline cần chú ý lên đầu (failed, unreachable, paused...), có ô lọc theo tên/trạng thái và bấm tiêu đề cột (Name, State, Lag, Rows/s) để sắp xếp. Đầu mỗi trang có dòng cho biết chu kỳ lấy mẫu và giờ render trang (trang tĩnh: `Data as of HH:MM:SS <múi giờ>`); đầu trang pipeline có huy hiệu trạng thái, lý do (failed/paused/breaker), lag, và các nút xếp theo nhóm (Start/Resume, Pause/Restart, Stop màu đỏ); nút không áp dụng được ở trạng thái hiện tại bị mờ và có chú thích lý do. Tên tab trình duyệt: `<pipeline> · <Tab> · Strand`. Phím mũi tên chuyển giữa các tab; màn hình hẹp thì thanh điều hướng chuyển lên đầu trang.
 - **Số liệu sống**: chỉ bộ lấy mẫu chạy nền của `strand web` hỏi admin socket và `/metrics` (mỗi 5 giây, mỗi pipeline một lần, có hạn giờ, lưu 1 giờ trong RAM, mất khi restart web); trang không bao giờ gọi socket nên luôn mở nhanh. Trình duyệt nhận mẫu mới qua Server-Sent Events (`/api/v1/stream`) và cập nhật số tại chỗ: không nhảy trang, không mất vị trí cuộn, ô đang gõ hay chữ đang bôi đen. Ô góc trên phải cho biết kết nối: **Live**, **Live (polling)** (SSE bị chặn, ví dụ proxy có buffering: hỏi JSON mỗi chu kỳ), **Reconnecting**, **No new data** (không có tin nào từ server quá 3 chu kỳ).
 - Số ổn định: Rows/s là trung bình 30 giây (không phải tốc độ tức thời); lag hiển thị đơn vị cố định (`0.25 s`, `12.3 s`, `4m 05s`), đổi màu ở 30 s / 300 s và chỉ hết màu khi xuống dưới 80% ngưỡng; huy hiệu trạng thái chỉ đổi khi hai mẫu liên tiếp đồng ý (riêng `failed`, `stopped` đổi ngay). Khi một lần hỏi pipeline thất bại hoặc quá hạn (pipeline treo, socket bận), số cũ vẫn hiện nhưng mờ đi, kèm biểu tượng cảnh báo và "updated N s ago"; hai lần liên tiếp thì trạng thái thành `unreachable`.
@@ -324,26 +333,27 @@ Mở URL, đăng nhập bằng mật khẩu admin. Phiên hết hạn sau 30 ph�
 
 ### 6.2 Tạo pipeline mới từ web
 
-`+ New pipeline` (`/pipelines/new`) hoặc `POST /api/v1/pipelines` bằng JSON (trường: `name`, `from`, `to`, `source_host`, `target_host`, `source_user`, `target_user`, `source_password`, `target_password`, `database`/`databases`, `target_dsn`, `metrics`... xem [WEB-API.md](WEB-API.md)). Web:
+`+ New pipeline` (`/pipelines/new`, chỉ admin) hoặc `POST /api/v1/pipelines` bằng JSON (trường: `name`, `from`, `to`, `source_host`, `target_host`, `source_user`, `target_user`, `source_password`, `target_password`, `source_sql_tls`, `target_sql_tls`, `database`/`databases`, `target_dsn`, `metrics`... xem [WEB-API.md](WEB-API.md)). Web:
 
 1. Kiểm tên (`[A-Za-z0-9][A-Za-z0-9_.-]{0,62}`, không trùng) và cổng `/metrics` (tự chọn cổng trống đầu tiên từ `127.0.0.1:9464`; cổng bạn đặt mà trùng pipeline khác bị từ chối 409).
-2. Ghi `<config_dir>/<name>.yaml` (0640) và `<config_dir>/<name>.env` (0600, chứa mật khẩu; YAML chỉ tham chiếu `password_env`). Spool ở `<state_dir>/pipelines/<name>/spool`. File đã tồn tại thì từ chối.
-3. Chạy `strand validate` và `strand plan`. Validate đạt thì trình duyệt **tự chuyển sang trang pipeline vừa tạo**. Validate lỗi thì pipeline vẫn được tạo (để sửa ở tab Config) nhưng kết quả là `ok: false`: trình duyệt ở lại trang tạo, hiện output validate/plan và nút **Fix in Config tab**, không có nút Start.
-4. Nút **Start** ở đầu trang pipeline khởi động ở chế độ nền (`strand sync --background`). Muốn chạy bằng systemd: chép file về `/etc/strand/<name>.{yaml,env}` (`.env` web ghi đã ở dạng `KEY=VALUE` mà systemd `EnvironmentFile` đọc được; mật khẩu có ký tự đặc biệt được đặt trong nháy kép), sửa `resources.spool.path`/`observability.admin_socket` về `/var/lib/strand/<name>` và `/run/strand/<name>/admin.sock`, rồi `systemctl enable --now strand@<name>`. Mật khẩu chứa ký tự xuống dòng bị từ chối (400).
+2. Lưu YAML vào DB và ghi `<config_dir>/<name>.yaml` (0640; YAML chỉ tham chiếu `password_env`, ví dụ `STRAND_PIPELINE_SOURCE_PASSWORD`). Mật khẩu (nguồn/đích PostgreSQL: cả DSN; MongoDB: URI) được mã hóa bằng `STRAND_WEB_SECRET_KEY` và chỉ lưu trong DB, **không** ghi file `.env` dạng rõ. Spool ở `<state_dir>/pipelines/<name>/spool`. Pipeline hoặc file đã tồn tại thì từ chối 409, trừ khi chọn **Overwrite** (pipeline đang chạy, hoặc pipeline systemd, vẫn bị từ chối).
+3. Chạy `strand validate` và `strand plan` (mỗi lệnh có hạn giờ, nguồn/đích không trả lời thì output ghi rõ). Validate đạt thì trình duyệt **tự chuyển sang trang pipeline vừa tạo**. Validate lỗi thì pipeline vẫn được tạo (để sửa ở tab Config) nhưng kết quả là `ok: false`: trình duyệt ở lại trang tạo, hiện output validate/plan và nút **Fix in Config tab**, không có nút Start.
+4. Nút **Start** ở đầu trang pipeline khởi động ở chế độ nền (`strand sync --background`), mật khẩu được giải mã từ DB vào môi trường của tiến trình. Muốn chạy bằng systemd: chép YAML về `/etc/strand/<name>.yaml`, tự tạo `/etc/strand/<name>.env` (dạng `KEY=VALUE` với đúng tên biến mà YAML tham chiếu; `strand web db export` ghi bản giải mã `pipelines/<name>.env` khi có `STRAND_WEB_SECRET_KEY`, mục 11), sửa `resources.spool.path`/`observability.admin_socket` về `/var/lib/strand/<name>` và `/run/strand/<name>/admin.sock`, rồi `systemctl enable --now strand@<name>`. Mật khẩu chứa ký tự xuống dòng bị từ chối (400).
 
-Form chỉ hiện ô hợp với cặp engine đã chọn (PG chỉ sang PG, MariaDB chỉ sang MySQL; cổng tự đổi 3306/5432) và có dòng **Will copy** xem trước phạm vi:
+Form có bốn bước (**Source**, **Target**, **Tables & options**, **Review**), chỉ hiện ô hợp với cặp engine đã chọn (PG chỉ sang PG, MariaDB chỉ sang MySQL; cổng tự đổi 3306/5432) và có dòng **Will copy** xem trước phạm vi:
 
-- Bước 2 (nguồn PG): **Database** và **Schema** (thường `public`).
-- Bước 3: đích PG có **Target database** (database PostgreSQL để chép vào; trống = cùng tên database nguồn; bắt buộc khi nguồn MySQL là `*`), phải tạo trước bằng `CREATE DATABASE`. Đích MySQL có **Strand metadata database** (`strand`, chỉ chứa checkpoint `_strand_*`, không phải dữ liệu), cũng phải tạo trước.
-- Bước 4 (nguồn MySQL/MariaDB): **Databases** cần chép, cách nhau dấu phẩy, `*` = tất cả (bỏ database hệ thống). Mục "Only some tables?" (tùy chọn): **Include only** / **Skip** theo mẫu `db.bảng` (PG: `schema.bảng`), ví dụ `shop.orders` hay `shop.log_*`; để trống là lấy hết.
-- Bước 5 (Advanced, tùy chọn): commit order, số worker, thư mục spool, tên biến mật khẩu.
-- Bước 6 (**Snapshot speed & safety**, tùy chọn, gập sẵn): giới hạn đọc source soft/hard (mặc định soft 600), chunk rows (mặc định tự chỉnh, 5000), **Tables in parallel** (`bootstrap.logical.max_parallel`, số bảng snapshot cùng lúc, mặc định 1; các bảng chia chung giới hạn đọc source, cần thêm RAM ≈ N × cỡ chunk và N kết nối target), khung giờ snapshot (`22:00-06:00`), governor algorithm (`static|onoff|grace-v2`), lag SLO, ngưỡng breaker (tỉ lệ độ trễ query, replica lag max). Để trống là dùng mặc định. Snapshot chậm hoặc breaker mở trên source MariaDB/MySQL thì chỉnh ở đây (hoặc sau này ở tab Config).
+- Bước 1 và 2 (nguồn, đích): host, cổng, user, mật khẩu, tùy chọn SSH tunnel, nút **Test source connection** / **Test target connection** (operator trở lên; qua SSH tunnel thì cần admin) và nút **List source databases**. Nguồn/đích MySQL, MariaDB, PostgreSQL có ô **TLS**: *Default* (MySQL không TLS, PostgreSQL `sslmode=prefer`), *Encrypt, don't check the certificate* (`require`), *Encrypt and check the certificate* (`verify-full`: chứng chỉ phải do CA mà máy này tin ký và khớp tên host). Lựa chọn này dùng cho cấu hình sinh ra, cho Test connection và List source databases. Nguồn PG có **Database** và **Schema** (thường `public`).
+- Bước 2 (đích): đích PG có **Target database** (database PostgreSQL để chép vào; trống = cùng tên database nguồn; bắt buộc khi nguồn MySQL là `*`), phải tạo trước bằng `CREATE DATABASE`. Đích MySQL có **Strand metadata database** (`strand`, chỉ chứa checkpoint `_strand_*`, không phải dữ liệu), cũng phải tạo trước.
+- Bước 3 (nguồn MySQL/MariaDB): **Databases** cần chép, cách nhau dấu phẩy, `*` = tất cả (bỏ database hệ thống). Mục "Only some tables?" (tùy chọn): **Include only** / **Skip** theo mẫu `db.bảng` (PG: `schema.bảng`), ví dụ `shop.orders` hay `shop.log_*`; để trống là lấy hết. **Tables without a usable row key**: đòi khóa hàng (mặc định) hoặc cho phép so khớp cả dòng (`keyless: full_row`); bảng không khóa cần bản chép ban đầu trên đích. Với MariaDB/MySQL → MySQL, chọn full-row và để trống **Start position** thì có thể bật tự chép bảng không khóa cùng nhóm khóa ngoại của chúng (`auto_seed`; cần bảng đích rỗng và vị trí binlog dạng file; nguồn MySQL cần thêm quyền `RELOAD`). **Start position of the restored copy** (tùy chọn): vị trí ghi trong bản backup đã khôi phục lên đích, Strand bắt đầu CDC ở đó và bỏ snapshot. MySQL → PostgreSQL có **MySQL zero dates** (dừng, ghi NULL, hoặc ghi 1970-01-01).
+- Advanced (tùy chọn): commit order, số worker ở đích, thư mục spool.
+- **Snapshot speed & safety** (tùy chọn, gập sẵn): giới hạn đọc source soft/hard (mặc định soft 600), chunk rows (mặc định tự chỉnh, 5000), **Tables in parallel** (`bootstrap.logical.max_parallel`, số bảng snapshot cùng lúc, mặc định 1; các bảng chia chung giới hạn đọc source, cần thêm RAM ≈ N × cỡ chunk và N kết nối target; bỏ qua với nguồn PostgreSQL), khung giờ snapshot (`22:00-06:00`), governor algorithm (`static|onoff|grace-v2`), lag SLO, ngưỡng breaker (tỉ lệ độ trễ query, replica lag max). Để trống là dùng mặc định. Snapshot chậm hoặc breaker mở trên source MariaDB/MySQL thì chỉnh ở đây (hoặc sau này ở tab Config).
+- Bước 4 (**Review**): tóm tắt, ô **Overwrite if the pipeline already exists**, nút **Create and validate**.
 
-Validate sẽ gợi ý `CREATE DATABASE` nếu database đích hoặc metadata chưa có. Nơi lưu file và quyền ghi: mục 5.3.
+Validate sẽ gợi ý `CREATE DATABASE` nếu database đích hoặc metadata chưa có, và với bảng không khóa thì gợi ý khôi phục bản backup rồi đặt `bootstrap.start_at`. Nơi lưu file và quyền ghi: mục 5.3.
 
 ### 6.3 Xem và sửa cấu hình
 
-Tab **Config**: hiện đúng văn bản file (giữ chú thích), mật khẩu/bí mật che bằng `********`, kèm cảnh báo khóa chưa có tác dụng. Chế độ sửa: ghi file tạm, chạy `strand validate` với env của pipeline, hiện kết quả và **diff**, rồi mới ghi đè nguyên tử và giữ bản sao lưu `<file>.bak.<timestamp>`; có tùy chọn Restart sau khi lưu. Validate lỗi thì không ghi đè. Giá trị `.env` là write-only: để nguyên `********` thì giữ giá trị cũ. Mọi lần xem/sửa đều vào audit log. Đa số khóa chỉ có hiệu lực sau restart ([USAGE.md](USAGE.md) 8.1).
+Tab **Config**: hiện đúng văn bản file (giữ chú thích), mật khẩu/bí mật che bằng `********`, kèm cảnh báo khóa chưa có tác dụng. Chế độ sửa: ghi file tạm, chạy `strand validate` với env của pipeline, hiện kết quả và **diff**, rồi mới ghi đè nguyên tử và giữ bản sao lưu `<file>.bak.<timestamp>`; có tùy chọn Restart sau khi lưu. Validate lỗi thì không ghi đè. Giá trị `.env` là write-only: để nguyên `********` thì giữ giá trị cũ (file `.env` có trên đĩa mà web không đọc được thì lưu bị từ chối, không ghi lại file thiếu giá trị cũ). Mọi lần xem/sửa đều vào audit log. Đa số khóa chỉ có hiệu lực sau restart ([USAGE.md](USAGE.md) 8.1).
 
 Thẻ **Tuning** (tab Config) cho chỉnh các khóa tốc độ/an toàn snapshot bằng form thay vì sửa YAML: `resources.source.iops.soft/hard`, `bootstrap.logical.chunk_rows`, `bootstrap.logical.max_parallel`, `bootstrap.logical.windows`, `governor.algorithm`, `governor.lag_slo`, `governor.breaker.strand_query_p99.max_ratio`, `governor.breaker.strand_query_p99.min_latency`, `governor.breaker.replica_lag.max`, `resources.workers.max`. Form hiện giá trị hiện có trong file (khóa vắng ghi "default: ..."); ô để trống thì khóa bị xóa (về mặc định). Lưu đi qua đúng đường ở trên (validate, diff, sao lưu `.bak`, ghi nguyên tử, Restart tùy chọn) và vẫn giữ chú thích cùng các khóa khác; bấm **Validate & Preview Diff** để xem trước. API: `GET/POST /api/v1/pipelines/{name}/tuning` ([WEB-API.md](WEB-API.md)). Giá trị mới có hiệu lực sau restart; muốn đổi tốc độ đọc ngay thì dùng **Throttle** ở tab Graph (không ghi vào file; chỉ pipeline SQL, pipeline MongoDB không có Throttle: tốc độ copy chỉnh bằng `max_parallel` và `split_min_docs` rồi Restart, xem USAGE.md mục "Snapshot MongoDB chậm hoặc chạy ít luồng hơn `max_parallel`").
 
@@ -359,9 +369,9 @@ Thẻ **Tuning** (tab Config) cho chỉnh các khóa tốc độ/an toàn snapsh
 | Checkpoint Rewind | tab Checkpoint | Chỉ MySQL → MySQL, đang chạy; gõ lại tên pipeline |
 | Verify sample/full/delta | tab Jobs | Tiến trình con `strand verify ... --repair report`; mỗi pipeline tối đa **một** job (409 nếu bấm thêm); output trực tiếp ở `/jobs/<id>`, có Cancel. Pipeline MongoDB: chỉ full/sample, ô `database.collection` (trống = mọi collection) và số document mẫu |
 
-Trang pipeline chỉ hiện tab dùng được cho cặp nguồn → đích: pipeline MongoDB chỉ có Graph, Tables, Checkpoint, Errors, Config, Logs, Jobs; **Objects** chỉ có ở MySQL → MySQL; **Repair** cần nguồn và đích cùng engine; Schema, Promote, Seed có ở mọi pipeline SQL (bảng đầy đủ: [USAGE.md](USAGE.md), "Tab theo loại pipeline"). Tab Jobs gồm Verify, Plan và lịch sử job.
+Trang pipeline chỉ hiện tab dùng được cho cặp nguồn → đích: pipeline MongoDB chỉ có Graph, Tables, Checkpoint, Errors, Config, Logs, Jobs; **Objects** chỉ có ở MySQL → MySQL; **Repair** cần nguồn và đích cùng engine; Schema, Promote có ở mọi pipeline SQL (không còn wizard Seed: chạy `strand seed plan` / `strand seed apply` bằng CLI) (bảng đầy đủ: [USAGE.md](USAGE.md), "Tab theo loại pipeline"). Tab Jobs gồm Verify, Plan và lịch sử job.
 
-Wizard **Repair** (bốn bước: chờ lag gần 0, Stop, Run repair, Start) và **Promote** (Check state, Promote, quyết định nếu exit 10, chuyển ứng dụng) chỉ gọi CLI `verify --repair fix` và `promote`; trạng thái lưu ở `<state_dir>/wizards/` nên đóng trình duyệt hay restart web vẫn tiếp tục đúng bước. DSN target/fence của Promote nhập mỗi lần, không lưu, không vào audit. Đọc [USAGE.md](USAGE.md) 7.10 và 7.15 trước khi dùng trên production.
+Wizard **Repair** (bốn bước: chờ lag gần 0, Stop, Run repair, Start) và **Promote** (Check state, Promote, quyết định nếu exit 10, chuyển ứng dụng) chỉ gọi CLI `verify --repair fix` và `promote`; trạng thái lưu trong DB nên đóng trình duyệt hay restart web vẫn tiếp tục đúng bước. DSN target/fence của Promote nhập mỗi lần, không lưu, không vào audit. Đọc [USAGE.md](USAGE.md) 7.10 và 7.15 trước khi dùng trên production.
 
 ### 6.5 Tìm lỗi: Errors, Logs, trạng thái `failed`
 
@@ -372,7 +382,7 @@ Wizard **Repair** (bốn bước: chờ lag gần 0, Stop, Run repair, Start) v�
 
 ### 6.6 Audit log
 
-`<state_dir>/audit.log` (JSON lines, 0600): đăng nhập (ok/denied, lý do `bad_password` hoặc `rate_limited`), đăng xuất, xem/sửa config, tạo pipeline và mọi thao tác ghi (dòng `started` trước khi chạy, rồi dòng kết quả kèm exit code). Không ghi được audit thì thao tác không chạy.
+Audit nằm trong bảng chỉ-thêm `audit_log` của DB, kèm bản sao `<state_dir>/audit.log` (JSON lines, 0600) khi `database.audit` là `both` (mặc định) hoặc `file`: đăng nhập (ok/denied, lý do như `bad_credentials`, `bad_password`, `rate_limited`, `account_locked`), đăng xuất, xem/sửa config, tạo pipeline và mọi thao tác ghi (dòng `started` trước khi chạy, rồi dòng kết quả kèm exit code). Không ghi được audit thì thao tác không chạy. Lưu giữ và lưu trữ: mục 12.1.
 
 ```bash
 sudo tail -f /var/lib/strand-web/audit.log
@@ -381,7 +391,7 @@ sudo tail -f /var/lib/strand-web/audit.log
 ### 6.7 Gọi API bằng token
 
 ```bash
-TOKEN=...   # in một lần bởi strand web token
+TOKEN=...   # token tạo ở trang My account (hoặc token cũ in một lần bởi strand web token)
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/v1/overview
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/v1/pipelines
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/v1/pipelines/orders-sync/status
@@ -389,7 +399,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d
      http://127.0.0.1:8080/api/v1/pipelines/orders-sync/actions/start
 ```
 
-Token tĩnh không cần cookie hay CSRF. Đăng nhập bằng session (`GET /login` lấy cookie `strand_login`, rồi `POST /api/v1/login` với header `X-CSRF-Token` bằng giá trị cookie đó) và đầy đủ endpoint: [WEB-API.md](WEB-API.md).
+Token không cần cookie hay CSRF; token theo người dùng mang quyền của vai trò người tạo (viewer không Start được: 403). Đăng nhập bằng session (`GET /login` lấy cookie `strand_login`, rồi `POST /api/v1/login` với header `X-CSRF-Token` bằng giá trị cookie đó) và đầy đủ endpoint: [WEB-API.md](WEB-API.md).
 
 ## 7. Giám sát
 
@@ -430,17 +440,19 @@ Trước đó nên dừng pipeline êm (`systemctl stop strand@x`, tự ghi chec
 
 | Đường dẫn | Vì sao |
 | --- | --- |
-| `/etc/strand/*.yaml`, `*.env`, `web.yaml` | Cấu hình, mật khẩu DB, hash mật khẩu web và token (`*.env` là bí mật) |
-| `/var/lib/strand-web/` | `audit.log`, lịch sử job, trạng thái wizard, pipeline tạo từ web |
+| Database metadata của web (`pg_dump`) | Người dùng, hash mật khẩu, token, pipeline (YAML và mật khẩu mã hóa), job, wizard, cài đặt, audit |
+| `/etc/strand/web.env` | `STRAND_WEB_SECRET_KEY`: mất khóa thì mật khẩu pipeline trong DB không giải mã được; giữ ngoài bản sao lưu DB |
+| `/etc/strand/*.yaml`, `*.env`, `web.yaml` | Cấu hình pipeline khai tay, mật khẩu DB (`*.env` là bí mật), cấu hình khởi động và DSN của web |
+| `/var/lib/strand-web/` | Bản sao `audit.log`, spool của pipeline tạo từ web |
 | `/var/lib/strand/<name>/` | State và spool cục bộ; mất thì pipeline phải snapshot lại phần local (checkpoint chính vẫn ở target) |
 
 ## 9. Xử lý sự cố thường gặp với web
 
 | Triệu chứng | Nguyên nhân và cách xử lý |
 | --- | --- |
-| `strand-web` thoát ngay, log `no admin password set` (exit 2) | Chưa đặt mật khẩu: `sudo strand web passwd --config /etc/strand/web.yaml` |
-| Log `read web config ... permission denied` | User `strand` không đọc được `web.yaml`: `sudo chown root:strand /etc/strand/web.yaml; sudo chmod 0640 /etc/strand/web.yaml` (làm một lần; `passwd`/`token` giữ nguyên quyền này) |
-| `passwd`/`token` báo `preserve owner ...` | Chạy không đủ quyền để giữ chủ sở hữu file: chạy lại bằng `sudo` |
+| `strand-web` thoát ngay, log `no admin password in the database` (exit 2) | Chưa đặt mật khẩu: `sudo strand web passwd --config /etc/strand/web.yaml` (hoặc `strand web init`) |
+| `strand-web` thoát ngay, log `strand web needs a PostgreSQL metadata database` | Thiếu `database.dsn`/`STRAND_WEB_DATABASE_DSN`: mục "Cài nhanh"; bản cài cũ: mục 11 |
+| Log `read web config ... permission denied` | User `strand` không đọc được `web.yaml`: `sudo chown root:strand /etc/strand/web.yaml; sudo chmod 0640 /etc/strand/web.yaml` |
 | `listen "0.0.0.0:..." is not a loopback address: TLS (tls_cert, tls_key) is required` | Bind khác loopback cần TLS: đặt cả `tls_cert` và `tls_key`; hoặc trong mạng tin cậy thêm `allow_plain_http: true` (`strand web init --listen 0.0.0.0:8080 --allow-plain-http --force`); hoặc dùng `127.0.0.1` + reverse proxy/SSH tunnel |
 | `tls_cert and tls_key must be set together` | Thiếu một trong hai khóa |
 | Pipeline hiện `unreachable` hoặc `stopped` dù đang chạy | Web (user `strand`) không đọc được YAML/`.env` hoặc không vào được admin socket vì pipeline chạy bằng user khác (ví dụ root). Chạy pipeline bằng user `strand`, kiểm quyền file; xem mục 5.3 |
@@ -451,11 +463,11 @@ Trước đó nên dừng pipeline êm (`systemctl stop strand@x`, tự ghi chec
 | Lưu cấu hình lỗi `read-only file system`, hoặc pipeline nền do web khởi động lỗi ghi spool | `ProtectSystem=strict` của unit web: xem mục 5.3 (drop-in `ReadWritePaths`, hoặc đặt spool dưới `/var/lib/strand-web`) |
 | `observability.admin_socket is too long: N bytes (Unix socket path limit is 107)` | Đường dẫn socket tối đa 107 byte. Đặt đường dẫn ngắn, ví dụ `/run/strand/<name>/admin.sock`. Pipeline tạo từ web tự chọn `<state_dir>/sock/<tên>.sock`, rồi `/run/strand/<tên>.sock`, rồi `<tmp>/strand-<tên>.sock` |
 | Pipeline thứ hai thoát ngay với `start metrics server: listen on ...: address already in use` | Trùng cổng `observability.metrics` (lỗi này làm `sync` dừng hẳn). Mỗi pipeline một cổng; trên web, cổng trùng bị từ chối 409 |
-| Đăng nhập sai nhiều lần ra `429` | Quá 5 lần sai/phút từ một IP thì khóa 1 phút, tái phạm gấp đôi, tối đa 15 phút. Đợi hết `retry_after_s` (xem `audit.log`). Sau reverse proxy mà ai cũng bị khóa chung một IP: bật `trust_forwarded_for` (và để proxy đặt đúng `X-Forwarded-For`) |
+| Đăng nhập sai nhiều lần ra `429` | Theo IP: 5 lần sai trong 1 phút thì khóa IP 1 phút, tái phạm gấp đôi (2, 4, ...), tối đa 15 phút (`too many failed attempts`; bộ đếm trong RAM, theo dõi tối đa 10.000 địa chỉ, đầy thì quên địa chỉ có lần sai cũ nhất). Theo tài khoản: 5 lần sai mật khẩu (đếm tới lần đăng nhập đúng) thì khóa tài khoản 1 phút (`account is temporarily locked`, lưu trong DB, có hiệu lực ở mọi IP). Đợi hết `Retry-After` / `retry_after_s` (xem audit). Sau reverse proxy mà ai cũng bị khóa chung một IP: bật `trust_forwarded_for` (web lấy địa chỉ cuối của `X-Forwarded-For`, mục 5.4) |
 | `403` khi đăng nhập/POST bằng curl | Thiếu token CSRF (mục 6.7); script nên dùng Bearer token |
 | Trình duyệt báo `missing or invalid CSRF token` khi đăng nhập | Bản mới chấp nhận form đăng nhập khi trình duyệt xác nhận cùng origin (`Origin`/`Sec-Fetch-Site`), kể cả cookie `strand_login` thiếu hoặc cũ; vẫn gặp thì: tải lại trang, kiểm tra proxy giữ nguyên header `Host` (`proxy_set_header Host $host`), xem lý do trong `audit.log` (`login_csrf_rejected`, `reason`) |
-| Quên mật khẩu | Chạy lại `sudo strand web passwd --config /etc/strand/web.yaml`, sửa quyền file, restart `strand-web` (session cũ mất). Không có cách khôi phục mật khẩu cũ (chỉ lưu bcrypt hash) |
-| Quên/lộ token | Chạy lại `strand web token`: token mới thay token cũ |
+| Quên mật khẩu | `sudo strand web passwd --config /etc/strand/web.yaml [--user <tên>]` (có hiệu lực ngay, mọi phiên của người dùng đó bị hủy), hoặc admin đặt lại trên trang Users / `strand web user reset-password`. Không có cách khôi phục mật khẩu cũ (chỉ lưu bcrypt hash) |
+| Quên/lộ token | Token theo người dùng: thu hồi ở My account (admin: Users, "revoke tokens"). Token cũ của `strand web token`: chạy lại lệnh, token mới thay token cũ |
 | Pipeline `failed` ở chế độ nền và không tự chạy lại | Đúng thiết kế: chế độ nền không có supervisor (`auto_restart=false`). Đọc `last_exit`/tab Errors, sửa nguyên nhân, bấm Start. Muốn tự restart khi lỗi tạm: dùng `strand@<name>` (`Restart=on-failure`) |
 | `systemctl stop strand-web` nhưng pipeline nền vẫn chạy | Đúng thiết kế (`KillMode=process`): dừng bằng nút Stop hoặc `strand stop -c <cfg>` |
 
@@ -468,7 +480,7 @@ Triển khai thật bằng container: `compose.yaml` ở gốc repo chạy hai d
 ### 10.1 Chạy nhanh (3 lệnh)
 
 ```bash
-cp .env.example .env                       # đặt POSTGRES_PASSWORD (openssl rand -hex 24) và, nên có, STRAND_WEB_SECRET_KEY (openssl rand -hex 32)
+cp .env.example .env                       # đặt POSTGRES_PASSWORD (openssl rand -hex 24) và STRAND_WEB_SECRET_KEY (bắt buộc, openssl rand -hex 32)
 docker compose up -d --build               # build image, db khỏe rồi mới chạy web
 docker compose logs web | grep -A1 "GENERATED ADMIN PASSWORD"   # chỉ cần khi KHÔNG đặt STRAND_WEB_ADMIN_PASSWORD
 ```
@@ -486,17 +498,18 @@ Mọi biến nằm trong `.env.example` (kèm giải thích). Các biến chính
 | `STRAND_WEB_SECRET_KEY` | **Bắt buộc.** Khóa AES-256-GCM (64 ký tự hex, hoặc base64 32 byte, hoặc passphrase từ 16 ký tự) để lưu `.env` của pipeline (mật khẩu nguồn/đích) **mã hóa** trong DB. Không đặt: compose báo lỗi ngay, web từ chối khởi động. Mất khóa thì `.env` trong DB không giải mã được: giữ khóa ngoài bản sao lưu DB. Khởi động với khóa **khác** khóa đã mã hóa các `.env` trong DB: web từ chối khởi động với lỗi nói rõ (không chạy tiếp với bản sao không giải mã được). |
 | `STRAND_WEB_SECRET_KEY_PREVIOUS` | Chỉ khi **đổi khóa**: đặt khóa mới vào `STRAND_WEB_SECRET_KEY`, khóa cũ vào biến này, khởi động lại; web mã hóa lại mọi `.env` trong DB bằng khóa mới (log `re-encrypted ...`), sau đó xóa biến này. |
 | `STRAND_WEB_ADMIN_USER` | Tên tài khoản admin khởi tạo (mặc định `admin`). |
-| `STRAND_WEB_ADMIN_PASSWORD` hoặc `STRAND_WEB_ADMIN_PASSWORD_FILE` | Mật khẩu admin, chỉ dùng khi database chưa có admin (tối thiểu 12 ký tự, khác username). `_FILE` dành cho docker secrets (`/run/secrets/...`), tránh để mật khẩu lộ qua `docker inspect`. Đổi sau này: `docker compose exec web strand web passwd --user admin`; quản lý người dùng: `docker compose exec web strand web user add|list|disable|enable|set-role|reset-password`; token script: trang My account hoặc `strand web token`. |
-| `STRAND_WEB_BIND`, `STRAND_WEB_PORT` | Địa chỉ/cổng publish trên host (mặc định `127.0.0.1:8080`). |
-| `STRAND_WEB_ALLOW_PLAIN_HTTP`, `STRAND_WEB_TLS_CERT`, `STRAND_WEB_TLS_KEY`, `STRAND_WEB_SECURE_COOKIES`, `STRAND_WEB_TRUST_FORWARDED_FOR` | Mạng và TLS, xem 10.5. |
+| `STRAND_WEB_ADMIN_PASSWORD` hoặc `STRAND_WEB_ADMIN_PASSWORD_FILE` | Mật khẩu admin, chỉ dùng khi database chưa có admin (8 đến 72 ký tự). `_FILE` dành cho docker secrets (`/run/secrets/...`), tránh để mật khẩu lộ qua `docker inspect`. Đổi sau này: `docker compose exec web strand web passwd --user admin`; quản lý người dùng: `docker compose exec web strand web user add|list|disable|enable|set-role|reset-password`; token script: trang My account hoặc `strand web token`. |
+| `STRAND_WEB_BIND`, `STRAND_WEB_PORT` | Địa chỉ/cổng publish trên host (mặc định `127.0.0.1:8080`). Bind ngoài loopback cần TLS hoặc `STRAND_WEB_ALLOW_PLAIN_HTTP=true` (10.5). |
+| `STRAND_WEB_ALLOW_PLAIN_HTTP`, `STRAND_WEB_TLS_CERT`, `STRAND_WEB_TLS_KEY`, `STRAND_WEB_SECURE_COOKIES`, `STRAND_WEB_TRUST_FORWARDED_FOR` | Mạng và TLS, xem 10.5. `STRAND_WEB_SECURE_COOKIES`/`STRAND_WEB_TRUST_FORWARDED_FOR` để trống thì chỉnh trên trang Settings; đặt `true`/`false` thì biến thắng và ô trên Settings bị khóa. |
+| `STRAND_WEB_SSH_KNOWN_HOSTS`, `STRAND_WEB_SSH_KEY_DIR` | SSH tunnel: file known_hosts (đường dẫn tuyệt đối; trống = `~/.ssh/known_hosts` của tài khoản chạy web) và thư mục được phép chứa khóa riêng (bắt buộc khi dùng `identity_file`), đường dẫn trong container; mount ví dụ `./ssh:/run/strand/ssh:ro`. |
 | `WEB_CPUS`, `WEB_MEMORY`, `DB_CPUS`, `DB_MEMORY` | Giới hạn tài nguyên (mặc định web 2 CPU/2 GB, db 1 CPU/1 GB). Log container giới hạn 10 MB x 5 file. `WEB_MEMORY` dùng chung cho `strand web` và mọi pipeline chạy nền trong container; mỗi tiến trình tự đặt giới hạn bộ nhớ của Go bằng 70% mức này (hoặc theo `resources.memory` của pipeline), nên với nhiều pipeline có Txn cỡ MiB hãy tăng `WEB_MEMORY` (khoảng 1,2 GiB mỗi pipeline) hoặc đặt `resources.memory.soft` cho từng pipeline (USAGE 8.1). |
 
 ### 10.3 Dữ liệu nằm ở đâu (volume)
 
 | Volume | Chứa | Ghi chú |
 | --- | --- | --- |
-| `pg_data` | PostgreSQL metadata: tài khoản admin (hash), phiên đăng nhập (chỉ sha256 id), danh sách pipeline do web tạo + YAML cấu hình (+ `.env` mã hóa nếu có khóa) + **trạng thái mong muốn** (running/stopped), lịch sử job, trạng thái wizard, audit log (bảng chỉ-thêm) | nguồn sự thật |
-| `strand_config` (`/etc/strand`) | File cấu hình pipeline `<name>.yaml` (0640) và `<name>.env` (0600), được **dựng lại từ DB** trước khi validate/start nếu thiếu hoặc khác | thả thêm file YAML vào đây thì web tự quét (`scan`) và **đăng ký vào DB** ở lần quét đầu |
+| `pg_data` | PostgreSQL metadata: tài khoản admin (hash), phiên đăng nhập (chỉ sha256 id), danh sách pipeline + YAML cấu hình + mật khẩu/`.env` mã hóa + **trạng thái mong muốn** (running/stopped), lịch sử job, trạng thái wizard, audit log (bảng chỉ-thêm) | nguồn sự thật |
+| `strand_config` (`/etc/strand`) | File cấu hình pipeline `<name>.yaml` (0640) và, với pipeline nhập từ file có `.env`, `<name>.env` (0600), được **dựng lại từ DB** trước khi validate/start nếu thiếu hoặc khác. Pipeline tạo từ web không có `.env` trên volume (mật khẩu chỉ nằm mã hóa trong DB) | thả thêm file YAML vào đây thì web tự quét (`scan`) và **đăng ký vào DB** ở lần quét đầu |
 | `strand_state` (`/var/lib/strand-web`) | Spool, state, checkpoint cục bộ của pipeline, spool output job đang chạy (`jobs/<id>.log`, chuyển vào bảng `job_output` của DB rồi xóa khi job xong), bản sao `audit.log` | mất thì pipeline phải dựng lại phần local (checkpoint chính ở target) |
 
 Pipeline chạy **trong container web** ở chế độ nền (không có systemd). Container dừng (`docker compose stop/restart`, `down`): web dừng êm các pipeline đang chạy (chờ ghi checkpoint, tối đa ~100 giây; `stop_grace_period: 120s`) mà **không đổi trạng thái mong muốn**; khi container chạy lại, web tự chạy lại mọi pipeline chế độ nền có trạng thái mong muốn `running` mà chưa chạy (audit `autostart`). Bấm Stop trên web đặt trạng thái `stopped` nên sẽ không tự chạy lại. Dừng **ngoài web** cũng vậy: `strand stop` (hoặc SIGTERM) từ CLI làm pipeline thoát êm ("pipeline stopped cleanly"), web active nhận ra (kể cả khi lúc đó web không chạy: kiểm lúc khởi động), đặt trạng thái mong muốn `stopped` (audit `desired.observed_stop`, trang ghi "stopped outside the web") và không tự chạy lại. Pipeline **chết** (thoát lỗi, bị kill/OOM) vẫn giữ `running` và được chạy lại. Phiên đăng nhập nằm trong DB nên khởi động lại web không đăng xuất ai (hạn idle 30 phút / tối đa 12 giờ như cũ).
@@ -569,7 +582,8 @@ Không xóa hay sửa file nào của bản cài file; chạy lại an toàn (d�
 # 0. Tạo database và user (trên máy PostgreSQL)
 sudo -u postgres psql -c "CREATE USER strand_web PASSWORD '...'" -c "CREATE DATABASE strand_web OWNER strand_web"
 export STRAND_WEB_DATABASE_DSN='postgres://strand_web:...@db-host:5432/strand_web'   # tránh để DSN lộ qua ps
-export STRAND_WEB_SECRET_KEY=$(openssl rand -hex 32)   # để .env của pipeline được lưu (mã hóa) trong DB; giữ khóa này
+export STRAND_WEB_SECRET_KEY=$(openssl rand -hex 32)   # để .env của pipeline được lưu (mã hóa) trong DB; giữ khóa này và dùng ĐÚNG khóa này cho strand-web
+# (gói .deb/.rpm đã sinh sẵn một khóa trong /etc/strand/web.env: khi đó đặt biến bằng đúng khóa đó thay vì sinh mới)
 
 # 1. Xem trước: không ghi gì vào DB (kể cả lược đồ)
 sudo -E -u strand strand web db migrate --config /etc/strand/web.yaml --dry-run
@@ -578,8 +592,8 @@ sudo -E -u strand strand web db migrate --config /etc/strand/web.yaml --dry-run
 sudo systemctl stop strand-web
 sudo -E -u strand strand web db migrate --config /etc/strand/web.yaml
 
-# 3. Bật chế độ DB: thêm database.dsn vào web.yaml (hoặc Environment=STRAND_WEB_DATABASE_DSN=... và
-#    STRAND_WEB_SECRET_KEY=... trong drop-in của strand-web.service), rồi
+# 3. Bật chế độ DB: thêm database.dsn vào web.yaml (hoặc STRAND_WEB_DATABASE_DSN=... trong /etc/strand/web.env,
+#    EnvironmentFile của strand-web.service, nơi đã có STRAND_WEB_SECRET_KEY), rồi
 sudo systemctl start strand-web
 ```
 
@@ -608,7 +622,7 @@ sudo -E -u strand strand web db audit-archive --config /etc/strand/web.yaml --be
 
 Lệnh xuất các dòng cũ ra `.jsonl.gz` (mặc định trong `audit_archive_dir`, rỗng = `<state_dir>/audit-archive`), kiểm chứng file (số dòng, id, sha256), ghi `<file>.sha256` và `<file>.manifest.json`, rồi mới xóa đúng các dòng đó qua hàm `strand_audit_archive()`; dòng `audit.archive` (số dòng, khoảng thời gian, tên file, sha256) và bảng `audit_archives` giữ dấu vết vĩnh viễn. Có dòng mới chen vào khoảng đã xuất thì không xóa gì (chạy lại). Kiểm một file lưu trữ: `sha256sum -c audit-....jsonl.gz.sha256`; đọc: `zcat audit-....jsonl.gz | jq .`. Muốn web tự làm hằng ngày: bật `audit_archive_auto` (chỉ instance active chạy). Chép file lưu trữ ra nơi sao lưu: Strand không bao giờ xóa chúng.
 
-Chế độ file: `audit.log` tự xoay khi vượt `audit_rotate_mb` (mặc định 100 MiB) hoặc, nếu đặt, `audit_rotate_days` thành `audit-<thời điểm>.log.gz` + `.sha256` trong `state_dir`; `audit.log` mới bắt đầu bằng dòng `audit.rotate` chứa sha256 của file trước (WEB-API.md §5.1).
+Bản sao `audit.log` (khi `database.audit` là `both` hoặc `file`) tự xoay khi vượt `audit_rotate_mb` (mặc định 100 MiB) hoặc, nếu đặt, `audit_rotate_days` thành `audit-<thời điểm>.log.gz` + `.sha256` trong `state_dir`; `audit.log` mới bắt đầu bằng dòng `audit.rotate` chứa sha256 của file trước (WEB-API.md §5.1).
 
 ### 12.2 Hai (hoặc nhiều) instance web trên một database
 

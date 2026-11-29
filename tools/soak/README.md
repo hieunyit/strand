@@ -1,17 +1,19 @@
 # Công cụ Soak Test (`tools/soak`)
 
+Cập nhật: 2026-11-29, ứng với nhánh `main` (commit d681703).
+
 Công cụ `tools/soak` thực hiện kiểm thử bền bỉ (soak test) cho pipeline Strand CDC theo đặc tả tại `spec/04-testing.md` §2 ("Staging, tải đều + lỗi định kỳ, 72 giờ trước mỗi gate; kiểm rò rỉ bộ nhớ, phình checkpoint, lệch tích lũy").
 
 ## 1. Hành vi chính
 
 1. **Sinh tải liên tục trên source**: tự động tạo lược đồ `app` (`app.accounts`, `app.orders`, `app.events`, `app.ignored`) trên cả source và target nếu chưa có, nạp dữ liệu ban đầu và chạy đồng thời `--workload-clients` kết nối ghi liên tục (cập nhật khóa nóng theo phân bố Zipf, chèn cha–con có FK, xóa, đổi PK của `app.events`, đổi chéo unique key `code` trên `app.accounts`, ghi bảng `app.ignored` nằm ngoài bộ lọc, và giao dịch nhiều dòng; cột `ver = UUID_SHORT()`).
-2. **Supervisor quản lý `strand sync`**: chạy `<strand> sync -c <config>` như tiến trình con và tự động khởi động lại khi tiến trình thoát với mã `∉ {2, 3, 4, 5, 10}` (`RestartPreventExitStatus` tại `spec/03-deploy.md` §4). Nếu gặp mã thoát thuộc `{2, 3, 4, 5, 10}`, công cụ dừng ngay đợt soak test và đánh dấu `FAIL`.
+2. **Supervisor quản lý `strand sync`**: chạy `<strand> sync -c <config>` như tiến trình con và tự động khởi động lại khi tiến trình thoát với mã `∉ {2, 3, 4, 5, 10}` (`RestartPreventExitStatus=2 3 4 5 10` tại `spec/03-deploy.md` §4 và `deploy/systemd/strand@.service`). Nếu gặp mã thoát thuộc `{2, 3, 4, 5, 10}`, công cụ dừng ngay đợt soak test và đánh dấu `FAIL`.
 3. **Tiêm lỗi định kỳ (`--fault-every`)**: mỗi chu kỳ chọn ngẫu nhiên một trong ba lỗi:
    - `kill -9` (`SIGKILL`): buộc tiến trình dừng đột ngột để kiểm tra phục hồi và compaction (CP-1, CP-2).
    - `SIGTERM`: yêu cầu dừng an toàn và kiểm tra mã thoát phải bằng `0`.
    - `SIGSTOP` trong 30–120 giây rồi `SIGCONT`: đóng băng tạm thời tiến trình rồi cho chạy tiếp.
-4. **Lấy mẫu mỗi 60 giây**: ghi nhận bộ nhớ thực `VmRSS` từ `/proc/<pid>/status`, độ dài cột `applied` của `_strand_checkpoint` cộng tổng độ dài `_strand_worker_delta.applied`, độ trễ tính bằng số GTID chênh lệch giữa `@@GLOBAL.gtid_executed` trên source và tập đã apply trên target (`checkpoint.LoadAppliedSnapshotMySQL`), cùng tổng số lần restart.
-5. **Đối chiếu trạng thái cuối**: khi hết `--duration`, dừng bộ sinh tải, chờ target bắt kịp toàn bộ `gtid_executed` của source (tối đa 30 phút), gửi `SIGTERM` dừng `strand`, sau đó so sánh streaming các bảng `app.accounts`, `app.orders`, `app.events`: đọc song song source và target theo PK tăng dần bằng keyset pagination (`WHERE id > ? ORDER BY id LIMIT --compare-chunk-rows`, mặc định 10000) rồi merge-compare (thiếu ở target, thừa ở target, lệch giá trị theo từng cột), giữ tối đa 20 vi phạm và đếm tổng. Bộ nhớ là O(chunk), không phụ thuộc kích thước bảng (bản cũ dump toàn bộ bảng vào map ≈ 536 B/dòng nên với `app.events` 65M dòng cần >35 GB và driver bị OOM-kill).
+4. **Lấy mẫu mỗi 60 giây** (`--sample-every`): ghi nhận bộ nhớ thực `VmRSS` từ `/proc/<pid>/status`, độ dài cột `applied` của `_strand_checkpoint` cộng tổng độ dài `_strand_worker_delta.applied`, độ trễ tính bằng số GTID chênh lệch giữa `@@GLOBAL.gtid_executed` trên source và tập đã apply trên target (`checkpoint.LoadAppliedSnapshotMySQL`), cùng tổng số lần restart.
+5. **Đối chiếu trạng thái cuối**: khi hết `--duration`, dừng bộ sinh tải, chờ target bắt kịp toàn bộ `gtid_executed` của source (tối đa `--catchup-timeout`, mặc định 30 phút), gửi `SIGTERM` dừng `strand`, sau đó so sánh streaming các bảng `app.accounts`, `app.orders`, `app.events`: đọc song song source và target theo PK tăng dần bằng keyset pagination (`WHERE id > ? ORDER BY id LIMIT --compare-chunk-rows`, mặc định 10000) rồi merge-compare (thiếu ở target, thừa ở target, lệch giá trị theo từng cột), giữ tối đa 20 vi phạm và đếm tổng. Bộ nhớ là O(chunk), không phụ thuộc kích thước bảng (bản cũ dump toàn bộ bảng vào map ≈ 536 B/dòng nên với `app.events` 65M dòng cần >35 GB và driver bị OOM-kill).
 6. **Trần RSS của chính driver** (`--driver-rss-limit-mb`, mặc định 2048): RSS của driver được kiểm tra mỗi `--driver-rss-check-every` (5s) suốt cả pha chạy lẫn pha kiểm tra cuối, in ra dòng tiến độ (`driver_rss=`) và lưu trong mẫu/báo cáo. Vượt trần thì đợt soak dừng với `pass=false` và `error_reason` nêu rõ thay vì bị OOM-killer giết mà không có báo cáo.
 
 ---
@@ -138,8 +140,11 @@ Chạy lại đúng kịch bản ngẫu nhiên từ một `seed` đã in ra log:
 | `--span` | `100000` | Phạm vi khóa cơ sở của bộ sinh tải |
 | `--report` | `soak-report.json` | Đường dẫn xuất tệp báo cáo JSON |
 | `--seed` | Thời gian hiện tại | Hạt giống ngẫu nhiên (in ra stdout khi khởi chạy để tái lập) |
-| `--checkpoint-max-bytes` | `65536` | Ngưỡng kích thước checkpoint tối đa cho phép (byte, theo CP-4) |
-| `--rss-growth-max` | `5.0` | Ngưỡng tốc độ tăng RSS tối đa cho phép trên nửa sau thời gian (MB/giờ) |
+| `--checkpoint-max-bytes` (bí danh `--max-checkpoint-bytes`) | `65536` | Ngưỡng kích thước checkpoint tối đa cho phép (byte, theo CP-4) |
+| `--rss-growth-max` (bí danh `--max-rss-growth`) | `5.0` | Ngưỡng tốc độ tăng RSS tối đa cho phép trên nửa sau thời gian (MB/giờ) |
+| `--sample-every` | `60s` | Chu kỳ ghi mẫu |
+| `--progress-every` | `10m` | Chu kỳ in tiến độ ra stdout |
+| `--catchup-timeout` | `30m` | Thời gian chờ tối đa để target bắt kịp source trước khi so sánh cuối |
 | `--driver-rss-limit-mb` | `2048` | Trần RSS (MiB) của chính driver soak; vượt trần thì FAIL với lý do rõ ràng (`0` = tắt) |
 | `--driver-rss-check-every` | `5s` | Chu kỳ kiểm tra RSS của driver |
 | `--compare-chunk-rows` | `10000` | Số dòng mỗi chunk keyset khi so sánh trạng thái cuối |

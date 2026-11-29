@@ -1,5 +1,7 @@
 # Chuyển MariaDB 10.3–11.4 lên MySQL 8.x bằng Strand
 
+Cập nhật: 2026-11-29, ứng với nhánh `main` (commit d681703).
+
 Strand chép toàn bộ dữ liệu từ MariaDB (10.3 đến 11.4, xem mục 1) sang MySQL 8.x, sau đó đồng bộ liên tục các thay đổi (đọc binlog) cho tới khi bạn cutover (`promote`) ứng dụng sang MySQL. Ứng dụng vẫn ghi vào MariaDB trong suốt quá trình. Thời gian dừng ghi chỉ là lúc promote, thường vài giây.
 
 Các lệnh trong mục A đã được chạy thật trên MariaDB 10.6.3 → MySQL 8.4. Các bản MariaDB khác: xem bảng phiên bản ở mục 1.
@@ -213,6 +215,8 @@ observability:
   metrics: "127.0.0.1:9464"
 ```
 
+TLS: thêm `tls: true` (mã hóa và kiểm chứng chỉ theo CA hệ thống và tên host) hoặc `tls: skip-verify` (mã hóa, không kiểm chứng chỉ) vào `source` hoặc `target` khai báo bằng `host`/`port`. Bỏ trống hoặc `false` là không dùng TLS. Khi dùng `dsn` thì ghi `tls=` trong DSN.
+
 #### Tự nạp bảng thiếu khóa và nhóm khóa ngoại
 
 Với một pipeline mới dùng binlog dạng `file:position`, bật **Allow full-row matching** và **Automatically copy tables without a usable key and their foreign-key groups** trong Web. Để trống **Start position**. Cấu hình YAML tương ứng:
@@ -254,6 +258,12 @@ Preflight validation passed for pipeline: mdb-app
 ```
 
 Nếu bị từ chối (exit 3), thông báo ghi rõ bảng và cách sửa. Xem mục 3.
+
+`validate` dừng ở lỗi đầu tiên và không kiểm quyền. Muốn thấy mọi vấn đề một lần (quyền nguồn/đích, collation, FK, auto-seed, Group Replication, bảng đích đã có dữ liệu...), mỗi vấn đề kèm câu SQL hoặc thay đổi cấu hình để sửa, chạy `strand doctor` (chỉ đọc; exit 3 khi còn vấn đề mức `error`; `--json` cho máy đọc):
+
+```bash
+strand doctor -c mdb-app.yaml
+```
 
 ```bash
 strand plan -c mdb-app.yaml     # số dòng, dung lượng, thời gian snapshot ước tính
@@ -309,21 +319,27 @@ Bỏ `--table` để kiểm mọi bảng của pipeline. Trước cutover dùng 
 
 ### Bước 9. Khi nguồn đổi cấu trúc bảng (ALTER TABLE)
 
-Strand **không tự áp DDL**. Khi có `ALTER TABLE` trên MariaDB, `strand sync` dừng (exit 10) và in câu lệnh:
+Với nguồn MariaDB, Strand **không tự áp DDL**, kể cả thay đổi cộng thêm như `ADD COLUMN ... NULL` (nguồn MySQL thì có). Khi có `ALTER TABLE` làm schema bảng của pipeline khác đích, `strand sync` ghi thay đổi vào bảng `_strand_schema_change` ở đích, dừng (exit 10) và in câu DDL gốc, dạng:
 
 ```
-Error [schema_change_pending]: DDL at mysql-bin.000003:8575 changes pipeline table(s) and the target schema does not match yet: ...
+Error [schema_change_pending]: DDL at mysql-bin.000003:8575 needs approval (destructive): ... Proposed target DDL recorded as schema change #1. ...
 DDL: "ALTER TABLE app.t ADD COLUMN extra INT NULL DEFAULT 7"
 ```
 
 Cách xử lý:
 
-1. Chạy câu ALTER đó trên MySQL đích. Nếu câu dùng cú pháp chỉ MariaDB mới có, sửa lại cho MySQL.
-2. Chạy lại `strand sync -c mdb-app.yaml`.
+1. Chạy câu ALTER đó trên MySQL đích. Nếu câu dùng cú pháp chỉ MariaDB mới có, sửa lại cho MySQL. (`strand schema diff -c mdb-app.yaml` liệt kê thay đổi đang chờ; với nguồn MariaDB mọi dòng đề xuất đều là `-- MANUAL:` nên `strand schema approve` từ chối, phải áp tay.)
+2. Chạy lại `strand sync -c mdb-app.yaml`. Khi schema đã khớp, bản ghi chờ được đóng.
 
 Nguồn vẫn ghi bình thường trong lúc Strand dừng. Khi chạy lại, Strand đọc tiếp binlog từ chỗ đã dừng.
 
-`CREATE TABLE` bảng mới trong lúc đang chạy: tạo bảng đó trên đích bằng tay trước, rồi chạy lại `sync`.
+DDL khác trên bảng của pipeline:
+
+- `CREATE TABLE` bảng mới khớp `include` trong lúc đang chạy: `sync` dừng (exit 10, `cannot prove source schema at CREATE ...`). Tạo bảng đó trên đích bằng tay (cùng cấu trúc), rồi chạy lại `sync`.
+- `DROP TABLE`: dừng (exit 10) khi bảng đích còn tồn tại, kể cả khi nguồn đã `CREATE` lại bảng cùng cột ngay sau đó (đích vẫn còn hàng cũ). Drop bảng ở đích (hoặc đưa bảng vào `tables.exclude` để giữ lại) rồi chạy lại; `CREATE TABLE` sau đó được xử lý như bảng mới (mục trên).
+- `TRUNCATE`: dừng (exit 10, `TRUNCATE on replicated table ... requires resynchronization`); checkpoint không đi qua được event này, cần đồng bộ lại.
+- `RENAME` bảng của pipeline, hoặc rename một bảng từ ngoài phạm vi vào: dừng (exit 10). Áp tay ở đích rồi chạy lại; bảng rename-vào được snapshot khi chạy lại.
+- DDL khóa ngoại (`ADD/DROP FOREIGN KEY`, `DROP CONSTRAINT`, `CREATE TABLE ... REFERENCES`): dừng (exit 10, `foreign-key DDL ... checkpoint cannot pass this event`). Phải tạo pipeline mới từ một lần nạp nhất quán sau thay đổi.
 
 ### Bước 10. Cutover (promote)
 
@@ -333,7 +349,7 @@ Chọn giờ ít tải. Dừng toàn bộ ghi ứng dụng, tác vụ nền và 
 strand verify -c mdb-app.yaml --mode full --require-complete
 ```
 
-Nếu ứng dụng kết nối MariaDB bằng user `app_user`, dùng lệnh sau để chuyển quyền ghi:
+Nếu ứng dụng kết nối MariaDB bằng user `app_user`, dùng lệnh sau để chuyển quyền ghi (có `-c` thì `--pipeline` có thể bỏ: ID lấy từ `name` trong file; ghi khác `name` thì bị từ chối):
 
 ```bash
 strand promote -c mdb-app.yaml --pipeline mdb-app \
@@ -344,7 +360,7 @@ strand promote -c mdb-app.yaml --pipeline mdb-app \
 
 Lệnh này làm theo thứ tự:
 
-1. Đặt MariaDB `read_only=1` và giữ `FLUSH TABLES WITH READ LOCK`.
+1. Đặt MariaDB `read_only=1` và giữ `FLUSH TABLES WITH READ LOCK` trên một kết nối riêng. FTWRL chờ câu lệnh và giao dịch đang chạy xong, tối đa `--fence-timeout` (mặc định 1 phút); quá hạn thì promote dừng và trả `read_only` về giá trị cũ.
 2. Ngắt các phiên của `app_user`.
 3. Chờ đích nhận hết thay đổi cuối cùng.
 4. Mang `AUTO_INCREMENT` sang đích.
@@ -362,7 +378,9 @@ Sau đó:
 2. Dừng `strand sync`.
 3. Giữ MariaDB ở `read_only` hoặc tắt hẳn.
 
-MariaDB 10.6 không có `super_read_only`, nên user có quyền SUPER vẫn ghi được sau khi `promote` thoát. Đừng để ứng dụng dùng user SUPER.
+MariaDB không có `super_read_only` (Strand luôn fence MariaDB bằng `read_only` + FTWRL), nên khi `promote` thoát, khóa FTWRL được nhả và user có quyền SUPER vẫn ghi được. Đừng để ứng dụng dùng user SUPER.
+
+Nguồn mất kết nối sau khi fence nhưng trước khi xác nhận đích đã nhận hết, hoặc không fence được: promote dừng với `=== PROMOTE NEEDS OPERATOR DECISION ===` (exit 10), đích chưa mở ghi. Chờ nguồn quay lại rồi chạy lại, hoặc tự cô lập nguồn rồi chạy lại với `--source-fenced-externally` (có thể thiếu giao dịch chưa áp).
 
 ---
 
@@ -432,8 +450,8 @@ strand promote -c mdb-app.yaml --pipeline mdb-app --objects-post \
 
 | Hạng mục | Trạng thái |
 | --- | --- |
-| Nguồn MariaDB 10.3, 10.4, 10.5, 10.6, 10.11, 11.4 | Hỗ trợ, đã chạy e2e thật trên từng bản (bảng bên dưới) |
-| MariaDB 10.7–10.10, 11.0–11.3, 11.5 trở lên | Nhận nhưng chưa kiểm e2e |
+| Nguồn MariaDB 10.3, 10.4, 10.5, 10.6, 10.11, 11.4 | Hỗ trợ, đã chạy e2e thật trên từng bản (bảng bên dưới). Bộ e2e mặc định dùng `mariadb:10.6`; một số test kiểu/collation cố định `mariadb:11.4`; các bản khác chạy cùng bộ test bằng `STRAND_E2E_MDB_IMAGE=mariadb:<bản>` |
+| MariaDB 10.7–10.10, 11.0–11.3, 11.5 trở lên (kể cả 12.x) | Nhận nhưng chưa kiểm e2e |
 | MariaDB 10.2 trở xuống | Bị từ chối: `MariaDB 10.3 or later is required` |
 | Đích MySQL 8.4 | Hỗ trợ (có e2e). MySQL 8.0: code cho phép, chưa có e2e |
 | Đích PostgreSQL từ nguồn MariaDB | Bị từ chối (chưa kiểm) |
@@ -441,7 +459,8 @@ strand promote -c mdb-app.yaml --pipeline mdb-app --objects-post \
 | Dừng/chạy lại, kill đột ngột | Có, không mất và không lặp dữ liệu |
 | `verify` (so sánh dữ liệu) | Có |
 | `promote` (cutover) | Có |
-| ALTER TABLE | Bán tự động: Strand dừng và in câu DDL, bạn áp lên đích rồi chạy lại |
+| ALTER TABLE | Bán tự động: Strand dừng và in câu DDL, bạn áp lên đích rồi chạy lại (mục A bước 9) |
+| `CREATE`/`DROP`/`TRUNCATE`/`RENAME TABLE`, DDL khóa ngoại trên bảng của pipeline | Dừng exit 10, xem mục A bước 9 |
 | `binlog_row_metadata` | NO_LOG (mặc định) và FULL đã kiểm |
 | Bảng InnoDB | Có |
 | Bảng MyISAM / Aria / MEMORY | Bị từ chối. Đổi sang InnoDB trên nguồn (`ALTER TABLE ... ENGINE=InnoDB`) hoặc loại ra |
@@ -457,7 +476,7 @@ strand promote -c mdb-app.yaml --pipeline mdb-app --objects-post \
 | Collation riêng của MariaDB (`nopad`, `uca1400`) | Ánh xạ sang collation MySQL, xem mục 2.1. Cột khóa mà chỉ có ánh xạ gần đúng thì bị từ chối |
 | `log_bin_compress=ON` | Bị từ chối |
 | View, procedure, function, trigger, event, user và quyền | `sync` **không** chép. Dùng `strand objects` (mục B): tự xuất, chuyển DEFINER/tên schema, cảnh báo cú pháp riêng của MariaDB |
-| Seed bằng mysqldump hoặc mariabackup | Chưa kiểm với MariaDB. Dùng snapshot logic (mặc định, như mục A) |
+| Seed bằng mysqldump hoặc mariabackup | Chưa kiểm với MariaDB (`strand seed plan --type` không có loại `mariabackup`). Dùng snapshot logic (mặc định, như mục A), hoặc `bootstrap.auto_seed` cho bảng thiếu khóa và nhóm FK |
 | Đọc từ replica MariaDB, đổi máy nguồn giữa chừng | Không hỗ trợ (chế độ vị trí binlog) |
 
 ### Bảng phiên bản MariaDB
@@ -465,9 +484,9 @@ strand promote -c mdb-app.yaml --pipeline mdb-app --objects-post \
 | Bản | e2e | Khác biệt đã xử lý |
 | --- | --- | --- |
 | 10.3, 10.4, 10.5 | Có | Retention binlog dùng `expire_logs_days` (không có `binlog_expire_logs_seconds`); charset tên `utf8` (đích là `utf8mb3`) |
-| 10.6 | Có | Chuẩn của tài liệu này |
+| 10.6 | Có (image mặc định của bộ e2e) | Chuẩn của tài liệu này |
 | 10.11 | Có | Như 10.6 |
-| 11.4 | Có | Mặc định `utf8mb4` là `utf8mb4_uca1400_ai_ci` (đọc từ nguồn, ánh xạ ở mục 2.1); image không có client `mysql` (Strand không cần) |
+| 11.4 | Có (kèm test riêng cho kiểu và collation) | Mặc định `utf8mb4` là `utf8mb4_uca1400_ai_ci` (đọc từ nguồn, ánh xạ ở mục 2.1); image không có client `mysql` (Strand không cần) |
 
 ## 2. Khác biệt MariaDB → MySQL cần biết
 
@@ -525,6 +544,9 @@ Với cột khóa, so sánh khác nhau có thể gộp hai khóa khác nhau ở 
 | `interrupted auto-seed has target tables outside the current replication scope` | Khôi phục phạm vi bảng cũ, hoặc bỏ lần nạp dở (mục "Tự nạp bảng thiếu khóa và nhóm khóa ngoại") |
 | `Unknown database 'strand'` | Tạo database `strand` trên đích (mục A bước 3) |
 | `schema_change_pending` (exit 10) | Xem mục A bước 9 |
+| `drops pipeline table ... still exists on the target with the old rows` (exit 10) | Drop bảng đó ở đích, hoặc thêm vào `tables.exclude`, rồi chạy lại `sync` |
+| Lỗi giải mã giá trị hàng từ binlog (charset không hỗ trợ, giá trị sai charset của cột) (exit 3) | Event đó sẽ đọc lại mỗi lần chạy nên Strand dừng hẳn. Sửa cột, rồi snapshot lại bảng bằng `strand snapshot add` |
+| `bootstrap.auto_seed requires a MySQL-protocol source and MySQL target, tables.keyless=full_row and logical bootstrap ...` (exit 2) | Đặt `tables.keyless: full_row`, `bootstrap.default: logical`, bỏ `start_at`/`per_table`/`tables.mask` |
 | `compressed MariaDB binlog event` khi đang chạy | Ai đó đã bật `log_bin_compress`. Tắt đi rồi tạo lại pipeline từ đầu |
 
 Loại bảng ra bằng `tables.exclude: ["app.bang_x"]` trong file cấu hình.
@@ -539,7 +561,7 @@ Loại bảng ra bằng `tables.exclude: ["app.bang_x"]` trong file cấu hình.
 
 ## 4. Checklist ngày chuyển
 
-1. `strand validate` đạt. Mọi bảng cần chuyển đều có trong danh sách sẽ tạo.
+1. `strand validate` đạt và `strand doctor` không còn lỗi. Mọi bảng cần chuyển đều có trong danh sách sẽ tạo.
 2. Đã dừng ghi ở nguồn. `strand top` báo `CDC: caught_up`.
 3. `strand verify -c mdb-app.yaml --mode full --require-complete` trả exit code 0 cho toàn bộ phạm vi. Ghi lại kết quả, checkpoint và thời điểm đã kiểm.
 4. Đã chuyển view, procedure, function, event (`objects apply --phase pre`), user và quyền (`--phase users`); cutover dùng `promote --objects-post` để tạo trigger và bật event (mục B).

@@ -1,5 +1,7 @@
 # Central backup catalog and S3 storage
 
+Updated: 2026-11-29, matches `main` (commit d681703).
+
 Strand can register an existing native database backup in the central metadata
 catalog, stream its artifact to an S3-compatible bucket, and expose read-only
 catalog tools over MCP. Backup creation remains the responsibility of the native
@@ -81,7 +83,8 @@ The wrapper receives `STRAND_BACKUP_ID`, `STRAND_BACKUP_ARTIFACT`, and
 `STRAND_BACKUP_MANIFEST` in its environment and must create both files. With
 `--tunnel-ssh`, `--tunnel-user`, and `--tunnel-remote`, the command also receives
 `STRAND_BACKUP_SOURCE_ADDR` pointing to a loopback SSH forward. Supervise the
-foreground scheduler with systemd or another process manager. Its output is the
+foreground scheduler with systemd or another process manager. `backup schedule`
+refuses the global `--dry-run` flag (it would run real backups). Its output is the
 job log; completed backups appear in the central catalog. Uploads are read back
 from S3 and SHA-256 checked by default, including the manifest sidecar. This
 uses additional S3 download bandwidth roughly equal to the uploaded data. Set
@@ -140,7 +143,10 @@ Uploads are multipart for objects over 8 MiB: parts (`--part-size-mib`,
 default 64) are uploaded in parallel (`--upload-concurrency`, default 4).
 Transient S3 errors (network errors, 408, 429, 5xx, including the
 "200 OK with an error body" completion case) are retried with exponential
-backoff. Memory use is bounded (parts are staged on disk); for directory
+backoff. When a retried completion finds the upload gone (`NoSuchUpload`: the
+first completion succeeded but its response was lost), the object is accepted
+only if a HEAD shows the expected size and a multipart ETag with the same part
+count; otherwise the error is returned. Memory use is bounded (parts are staged on disk); for directory
 archives of unknown size the part size doubles every 1,000 parts so archives
 of several TiB fit within S3's 10,000-part limit. Backups read only local
 files; the source database is not touched, so the replication governor is not
@@ -166,14 +172,16 @@ strand backup list --config web.yaml [--source S] [--engine mysql|postgres] [--s
 strand backup fetch --config web.yaml --id bkp-... --out /restore/dump.sql [--with-manifest]
 ```
 
-`fetch` only accepts `complete` backups, streams the object to a temporary
+`fetch` only accepts `complete` backups (any other status exits 3), streams the object to a temporary
 file next to `--out`, verifies its size and SHA-256 against the catalog, and
 only then links it to `--out`. It never overwrites an existing path (exit 2)
 and a digest mismatch exits 5 (`verify_mismatch`) without leaving a file.
 Directory artifacts are fetched as the `.tar` they were uploaded as.
 
-Strand does not restore into a database: restore the verified file with the
-native tool, into a target you chose explicitly, e.g. for `mysqldump`:
+`fetch` does not restore into a database (for backups taken by Strand's built-in
+methods see `strand backup restore` under Point-in-time recovery). Restore a
+fetched file with the native tool, into a target you chose explicitly, e.g. for
+`mysqldump`:
 
 ```sh
 mysql -h restore-host -u root -p restored_db < /restore/dump.sql
@@ -181,14 +189,17 @@ mysql -h restore-host -u root -p restored_db < /restore/dump.sql
 
 ## Web UI and API
 
-The Web UI adds a read-only **Backups** page (newest first, 200 per page with
-an "Older backups" link). Authenticated APIs are:
+The Web UI lists the catalog on **Restore points** (`/backups/catalog`, newest
+first, 50 per page with an "Older restore points" link; `/backups?cursor=...`
+links of older versions redirect there). Authenticated APIs are:
 
 - `GET /api/v1/backups` with optional `source`, `engine`, `status`, `limit`,
   `created_after`, `created_before`, and `cursor` (the `next_cursor` of the
   previous page; present only when the page is full).
 - `GET /api/v1/backups/{id}` for a catalog record.
 - `GET /api/v1/backups/{id}/status` for lifecycle and verification status.
+- `GET /api/v1/backups/{id}/manifest` downloads the catalog record as
+  `manifest-<id>.json`; `GET /api/v1/backups/summary` returns the dashboard data.
 
 ## MCP
 
@@ -256,7 +267,9 @@ Strand builds the native tool's argv itself (no shell). Tools are taken from
 in the catalog: the password (or MongoDB URI) of a connection is entered in the
 console and stored sealed in the metadata database; the Web service hands it to
 the backup process in its environment and Strand passes it to the tool as
-`MYSQL_PWD`/`PGPASSWORD` or in a 0600 option file in a private temp directory.
+`MYSQL_PWD`/`PGPASSWORD` or in a 0600 option file in a private temp directory
+(the `mydumper` `client.cnf` password is written double-quoted and escaped, so
+`#`, spaces or a newline in it cannot truncate it or add options).
 (Older jobs and connections that name a variable of the Web service in
 `conn.password_env` / `conn.uri_env` keep working; the console no longer creates
 them and shows them as legacy.)
@@ -412,6 +425,7 @@ Keys (32 random bytes; `strand backup keygen`):
 STRAND_BACKUP_ENCRYPTION_KEYS="2026q1:<base64>,2025q4:<base64>"   # first = active
 STRAND_BACKUP_ENCRYPTION_KEYS_FILE=/etc/strand/backup-keys          # "id:key" lines, chmod 600
 STRAND_BACKUP_ENCRYPTION_KEY=<base64>  (+ STRAND_BACKUP_ENCRYPTION_KEY_ID, default "default")
+STRAND_BACKUP_ENCRYPTION_KEY_FILE=/etc/strand/backup-key            # file containing a single key
 ```
 
 Rotation: put the new key first and keep old keys listed until every backup
@@ -503,7 +517,11 @@ GFS policy per job (and a default per repository for backups without a job):
 `keep_yearly`, `keep_within_days`, `max_age_days`, plus `lock_days`. A backup is
 kept when any rule selects it; `max_age_days` is a hard cap. Guarantees: the
 newest full backup is never expired; a kept incremental keeps its whole chain;
-log segments are kept from the oldest kept base onward.
+log segments are kept from the oldest kept base onward, starting with the segment
+that holds that base's recovery position (binlog file/position, LSN or oplog
+timestamp). Log end times come from the database server's clock and base start
+times from the Strand host's, so the cut is taken at that segment's own end time
+and a clock skew cannot expire the segment a kept base needs for PITR.
 
 Retention is planned **per lineage**: originals among originals, and copies made
 by `replicate_to` (records with `copy_of`) among the copies in the same target
@@ -662,8 +680,10 @@ strand backup verify --job-id bjob-... --sample 10 # 10% of payloads fully re-re
 strand backup verify --job-id bjob-... --test-restore
 ```
 
+`--head-only` (with `--id`) checks only existence, size and digest metadata.
+
 `--test-restore` (job option `test_restore` + a `scratch` connection) restores
-the newest mysqldump/pg_dump backup into a scratch database
+the newest mysqldump/mariadb-dump/pg_dump backup into a scratch database
 `strand_verify_<unix time>_<12 random hex>`, records per-table row counts, and
 drops it. Only a database this run created is dropped: two runs at once, or an
 existing database of the same name, are never touched. Sampled verification
@@ -671,6 +691,11 @@ always fully re-reads the newest **base** backup (not the newest log segment), a
 the records a verification or test restore reads are pinned against retention. Results are
 stored per backup (`/api/v1/backups/{id}/checks`), shown on the dashboard and
 counted in metrics. `verify_every_seconds` schedules it on the active instance.
+A `mysqldump` or `mariadb-dump` job must back up exactly one database to have
+test restores (several databases cannot be restored under one scratch name): job
+validation rejects it, a policy switches it off with a warning, and a job saved
+earlier is refused before a failed check is recorded, so a good backup is not
+marked failed.
 
 ### Connections, policies and schedules
 
@@ -728,9 +753,11 @@ following a policy stores the effective values and the list of fields it
 becomes an override (or send `overrides` explicitly), everything else follows the
 policy. A policy a job's method cannot honour is applied as far as possible and
 reported in `warnings` (PITR on `mariadb-dump`, `pg_dump` or a multi-database
-`mysqldump` is switched off; test-restore needs a scratch connection), so a policy
+`mysqldump` is switched off; test-restore needs `pg_dump`, or `mysqldump` /
+`mariadb-dump` of exactly one database, and a scratch connection), so a policy
 edit never makes a stored job unrunnable. Editing a policy re-materializes every
-job that follows it; like a connection edit, a run in progress finishes with its
+job that follows it (also when only `retry_max` / `retry_backoff_seconds`
+changed); like a connection edit, a run in progress finishes with its
 old settings and the scheduler picks up the new ones after it; `PUT` returns `affects_jobs` and
 `POST /api/v1/backup-policies/{id}/preview` is the dry run (affected jobs and what
 changes for each, nothing written). A policy cannot be deleted while jobs use it.
@@ -772,8 +799,9 @@ after a crash); Run now is not queued behind them.
 
 ### Retries, bandwidth, staged parts
 
-`retry_max` and `retry_backoff_seconds`: after a failed run the next attempt is
-due after backoff × 2^(failures-1), capped by the interval, until retry_max
+`retry_max` (0-20) and `retry_backoff_seconds` (10-86400 when retries are on):
+after a failed run the next attempt is due after backoff × 2^(failures-1), capped
+by the interval and never later than the next regular run, until retry_max
 consecutive failures; success resets the counter. `bandwidth_kbps` limits the
 upload rate of a job. Multipart staging files are named with the owner PID and
 files of dead processes are removed whenever a repository is opened.
@@ -961,14 +989,15 @@ group's pages as a tab strip (admin-only pages are listed to admins only).
   connection's engine (Recommended badge; the custom script is under Advanced). Step 2 picks a policy (Gold/Silver/Bronze/custom) or a custom
   schedule; the PITR switch is enabled only when the test result allows it for the chosen method and databases and otherwise shows the reason.
   Step 3 chooses the repository (immutable badge), a second copy, encryption (on by default when keys exist, yellow warning when none) and
-  compression. Step 4 sets verification, test restore (mysqldump, mariadb-dump, pg_dump only; the scratch server is a saved connection of the
+  compression. Step 4 sets verification, test restore (pg_dump, or mysqldump / mariadb-dump of exactly one database; the scratch server is a saved connection of the
   same engine, `scratch_connection_id`, whose stored password reaches only the verify process in `STRAND_BACKUP_SCRATCH_PASSWORD`), retries and shows the Review before
   `Create and run first backup` / `Create only`. Fields that differ from the selected policy carry an `overridden` badge and are sent as
   overrides; untouched fields are not sent, so the job keeps following the policy.
 - The jobs list and job page show the human schedule, the policy and connection, `missed` runs (filter `status=missed`) and the job
   warnings (for example a policy PITR request that cannot apply to the job). Built-in jobs with an inline connection offer
   `Convert to connection` (`POST /api/v1/backup-jobs/{id}/convert-connection`, admin, audited as `backup_job.convert_connection`): the
-  inline host/user/password-variable become an environment-mode connection (reused when an identical one exists) and the job points to it.
+  inline host/user/password-variable and TLS mode/CA become an environment-mode connection (reused only when one with the same
+  settings, TLS included, exists) and the job points to it, keeping its TLS policy.
 
 ### Restore point statuses and actions
 
@@ -998,7 +1027,7 @@ status filter of `/backups/catalog` covers every status (`status=failed` lists t
 
 ### PITR Constraints (P0)
 
-Validation rules enforced by `backup.ValidateJob` and UI:
+Validation rules enforced by `backup.ValidatePITR` (run by `ValidateJobForSave` when a job is saved, and before the log archiver starts) and UI:
 - **MySQL**: Method `mysqldump` with a GTID-capable connection and exactly one database. MariaDB / `mariadb-dump` is rejected with `"MariaDB does not support binlog archiving"`. Multi-database configurations are rejected with `"PITR requires exactly one database"`.
 - **PostgreSQL**: Only `pg_basebackup`. `pg_dump` is rejected with `"PITR needs pg_basebackup as the base backup"`.
 - **MongoDB**: a whole-deployment `mongodump --oplog` with archiving enabled
@@ -1006,8 +1035,9 @@ Validation rules enforced by `backup.ValidateJob` and UI:
   account needs `replSetGetConfig` and `replSetGetStatus` privileges. PITR
   uses one replica set and a whole-second UTC cutoff. Take a new base and
   start a new archive job if legacy records lack replica-set provenance.
+- **mydumper**: rejected (`method "mydumper" does not support point-in-time recovery`).
 - **Custom**: Rejected.
-- Stored jobs from older versions that fail these constraints are still listed and presented with clear warning badges; the scheduler skips their log archiving with an explicit logged reason instead of failing silently. The web UI disables the PITR checkbox with explanatory help text when unsupported combinations are chosen.
+- Stored jobs from older versions that fail these constraints are still listed and presented with clear warning badges; the scheduler skips their log archiving with an explicit logged reason instead of failing silently. Retention, verification and notifications of such a job still run. The web UI disables the PITR checkbox with explanatory help text when unsupported combinations are chosen.
 
 ## Current limits
 
@@ -1039,8 +1069,8 @@ Validation rules enforced by `backup.ValidateJob` and UI:
   verification through the local SSH forward.
 - No deduplication across backups (every run is a full stream; incremental chain
   creation is removed).
-- Test restores cover mysqldump/mariadb-dump/pg_dump; physical and MongoDB test
-  restores are not automated.
+- Test restores cover pg_dump and single-database mysqldump/mariadb-dump;
+  multi-database dumps, physical and MongoDB test restores are not automated.
 - Job output files are capped at 32 MiB each; output after the cap is discarded
   and a truncation marker is written.
 - MySQL PITR replays only whole seconds and stops at binlog statements that would
