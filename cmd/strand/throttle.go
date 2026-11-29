@@ -28,6 +28,9 @@ func newThrottleCmd() *cobra.Command {
 			if serr != nil {
 				return serr
 			}
+			if dryRunNotice("throttle set --source-iops %d --target-iops %d --soft=%v via %s", throttleSourceIOPS, throttleTargetIOPS, throttleSoft, sock) {
+				return nil
+			}
 			cli := admin.NewClient(sock)
 			res, err := cli.ThrottleSet(cmd.Context(), throttleSourceIOPS, throttleTargetIOPS, throttleSoft)
 			if err != nil {

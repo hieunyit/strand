@@ -22,6 +22,9 @@ func newPauseCmd() *cobra.Command {
 			if serr != nil {
 				return serr
 			}
+			if dryRunNotice("pause (snapshot only: %v) via %s", pauseSnapshot, sock) {
+				return nil
+			}
 			cli := admin.NewClient(sock)
 			if pauseSnapshot {
 				res, err := cli.PauseSnapshot(cmd.Context())
@@ -52,6 +55,9 @@ func newResumeCmd() *cobra.Command {
 			sock, serr := resolveAdminSocket()
 			if serr != nil {
 				return serr
+			}
+			if dryRunNotice("resume (snapshot only: %v) via %s", snapshotOnly, sock) {
+				return nil
 			}
 			cli := admin.NewClient(sock)
 			res, err := cli.Resume(cmd.Context(), snapshotOnly)

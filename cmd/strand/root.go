@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+
 	"github.com/spf13/cobra"
 
 	"strand/internal/config"
@@ -68,4 +70,14 @@ func normalizeDSNFlags(ptrs ...*string) error {
 		*p = v
 	}
 	return nil
+}
+
+// dryRunNotice: with the global --dry-run, print what the command would do and return true so the caller
+// stops before changing anything. Commands that ignored --dry-run used to act for real.
+func dryRunNotice(format string, args ...any) bool {
+	if !dryRun {
+		return false
+	}
+	fmt.Printf(format+" (dry-run: nothing was sent)\n", args...)
+	return true
 }

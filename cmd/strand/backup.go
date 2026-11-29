@@ -119,6 +119,9 @@ paths for unique files. This process stays in the foreground; supervise it with
 systemd or another process manager.`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if dryRun {
+				return errors.New("backup schedule has no --dry-run: it would run real backups")
+			}
 			if trigger != "" {
 				cmd.SetContext(context.WithValue(cmd.Context(), "strand_backup_trigger", trigger))
 			} else if once {

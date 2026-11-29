@@ -342,6 +342,9 @@ func mongoVerify(ctx context.Context, out io.Writer, cfg *config.Config, table, 
 		if serr != nil {
 			return serr
 		}
+		if dryRunNotice("re-copy of %s via %s", strings.Join(bad, ", "), sock) {
+			return nil
+		}
 		cli := admin.NewClient(sock)
 		for _, c := range bad {
 			if err := cli.SnapshotAdd(ctx, c); err != nil {

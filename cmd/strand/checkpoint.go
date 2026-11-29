@@ -48,6 +48,9 @@ func newCheckpointCmd() *cobra.Command {
 			if serr != nil {
 				return serr
 			}
+			if dryRunNotice("checkpoint rewind --to %s via %s", checkpointRewindTo, sock) {
+				return nil
+			}
 			cli := admin.NewClient(sock)
 			res, err := cli.CheckpointRewind(cmd.Context(), checkpointRewindTo)
 			if err != nil {
