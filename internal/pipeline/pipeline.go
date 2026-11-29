@@ -1061,6 +1061,15 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 	p.snap.Barrier = p.barrier
 	if p.posMode {
 		p.snap.Pos = &posWatermarks{db: p.src, base: p.binlogBase}
+	} else if p.srcEngine == model.EngineMySQL {
+		p.snap.SeenGTIDs = func() string {
+			p.seenMu.Lock()
+			defer p.seenMu.Unlock()
+			if seen, ok := p.seen.(*checkpoint.MySQLAppliedSet); ok {
+				return seen.String()
+			}
+			return ""
+		}
 	}
 	p.snap.Pace = p.paceTable
 	p.snap.OnFlushed = p.noteSnapFlushed

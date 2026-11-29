@@ -349,6 +349,9 @@ type MySQLSnapshotter struct {
 	// Khi nil, dùng srcDB; WAIT_FOR_EXECUTED_GTID_SET luôn chạy cùng kết nối với SELECT.
 	Source SourceQuerier
 
+	// SeenGTIDs (tùy chọn, chế độ GTID): tập GTID router đã xử lý. Gọi trong Barrier (router đứng yên).
+	// Xem waitRoutedVisible.
+	SeenGTIDs func() string
 	// Pos (tùy chọn): watermark theo vị trí binlog thay cho GTID (source MySQL không GTID, xem PosWatermarks).
 	// Khác nil thì readChunkWatermarked không chờ GTID.
 	Pos PosWatermarks
@@ -865,6 +868,8 @@ func (s *MySQLSnapshotter) SnapshotAddKeys(
 			if err := s.Chunks.BeforeRegister(ctx); err != nil {
 				return err
 			}
+		} else if err := s.waitRoutedVisible(ctx, srcDB, table); err != nil {
+			return err
 		}
 		boundSnap := plan.BoundSnapshot // original bounds visibility on resume
 		if !resumed {
@@ -1630,4 +1635,46 @@ func snapshotUpsertBatches(rows []*model.RowChange, budget int64, maxRows int, m
 		out = append(out, [2]int{start, len(rows)})
 	}
 	return out, nil
+}
+
+// waitRoutedVisible runs inside the Barrier, before a MySQL table's bounds are read and its
+// ranges registered. Until then the router drops the table's events (beforeRegister),
+// trusting that the bounds and the chunks read afterwards see them. The binlog dump
+// thread sends a transaction once the binlog is synced, before the InnoDB commit (group
+// commit, semi-sync AFTER_SYNC), so a dropped transaction may not be visible yet: its row
+// above MAX(key) then fell in the "done" tail and was never read, and a row inside the
+// range could be missed by the first chunk (its GTID is in neither low nor the discards).
+//   - GTID mode: wait until every GTID the router has handled is executed on the server
+//     the bounds are read from; gtid_executed includes a transaction only after its commit.
+//   - Binlog position mode: take the table's metadata lock (Pos.Low runs LOCK TABLES READ),
+//     which waits for every transaction writing the table to finish committing.
+func (s *MySQLSnapshotter) waitRoutedVisible(ctx context.Context, srcDB *sql.DB, table model.TableID) error {
+	if s.Pos != nil {
+		if _, err := s.Pos.Low(ctx, table); err != nil {
+			return fmt.Errorf("snapshot %s: wait for routed transactions to commit: %w", table, err)
+		}
+		return nil
+	}
+	if s.SeenGTIDs == nil || srcDB == nil {
+		return nil
+	}
+	seen := s.SeenGTIDs()
+	if strings.TrimSpace(seen) == "" {
+		return nil
+	}
+	q := &sqlSourceQuerier{db: srcDB}
+	for attempt := 1; ; attempt++ {
+		conn, err := q.OpenChunkConn(ctx)
+		if err != nil {
+			return err
+		}
+		err = WaitForExecutedGTIDSet(ctx, conn, seen, WaitExecutedGTIDTimeoutSeconds)
+		_ = conn.Close()
+		if err == nil {
+			return nil
+		}
+		if !isRetryableMySQLError(err) || attempt >= waitGTIDMaxAttempts || ctx.Err() != nil {
+			return fmt.Errorf("snapshot %s: wait for routed transactions to commit: %w", table, err)
+		}
+	}
 }
