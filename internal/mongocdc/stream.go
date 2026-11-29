@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -1172,12 +1173,25 @@ func (r *runner) repair(ctx context.Context, req repairRequest) error {
 		req.resp <- fmt.Errorf("collection %s.%s is not selected by this pipeline", r.cfg.SourceDB, coll)
 		return nil
 	}
+	if strings.HasPrefix(coll, "system.") {
+		req.resp <- fmt.Errorf("collection %s.%s is a MongoDB system collection; it is not replicated", r.cfg.SourceDB, coll)
+		return nil
+	}
 	if names, err := r.source.ListCollectionNames(ctx, bson.D{{Key: "name", Value: coll}}); err != nil {
 		req.resp <- err
 		return err
 	} else if len(names) == 0 {
 		req.resp <- fmt.Errorf("collection %s.%s does not exist on the source", r.cfg.SourceDB, coll)
 		return nil
+	}
+	// Check the type before the durable re-copy record: a view (or timeseries) recorded for re-copy failed
+	// in resumeRecopies on every start, so the pipeline stopped at each restart.
+	if _, err := r.sourceCollectionInfo(ctx, coll); err != nil {
+		req.resp <- err
+		if errors.Is(err, errUnsupportedCollectionType) {
+			return nil
+		}
+		return err
 	}
 	if err := r.beginRecopy(ctx, coll, nil); err != nil {
 		req.resp <- err
