@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
+	drivermysql "github.com/go-sql-driver/mysql"
 	"github.com/spf13/cobra"
 
 	"strand/internal/exitcode"
@@ -50,7 +52,7 @@ func newExportCmd() *cobra.Command {
 
 			if dryRun {
 				fmt.Printf("strand export --source %s --tables %s --out %s (dry-run)\n",
-					sourceDSN, strings.Join(parsedTables, ","), outDir)
+					displayDSN(sourceDSN), strings.Join(parsedTables, ","), outDir)
 				return nil
 			}
 
@@ -86,4 +88,22 @@ func newExportCmd() *cobra.Command {
 	cmd.Flags().StringVar(&manifestOut, "manifest", "seed.json", "Đường dẫn file seed.json")
 
 	return cmd
+}
+
+// displayDSN hides the password of a DSN (URL or go-sql-driver form) for printing.
+func displayDSN(dsn string) string {
+	if strings.Contains(dsn, "://") {
+		if u, err := url.Parse(dsn); err == nil {
+			return u.Redacted()
+		}
+		return "(dsn hidden)"
+	}
+	c, err := drivermysql.ParseDSN(dsn)
+	if err != nil {
+		return "(dsn hidden)"
+	}
+	if c.Passwd != "" {
+		c.Passwd = "xxxxx"
+	}
+	return c.FormatDSN()
 }
