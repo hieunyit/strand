@@ -446,6 +446,26 @@ func (s *Server) apiConnTest(saved bool) authedHandler {
 			if !decodeStrict(w, r, &req) {
 				return
 			}
+			// A draft test opens the tunnel to whatever host and port the request names. With
+			// a saved profile, a saved connection's tunnel or a key file on this host, that
+			// lets the caller reach anything behind the bastion with credentials an
+			// administrator stored; operators may only test saved connections as stored.
+			if req.SSHTunnel != nil || req.KeepSSHTunnel {
+				if sess == nil || !RoleAllows(sess.Role, PermAdmin) {
+					writeErr(w, http.StatusForbidden, "SSH tunnel connection tests require an administrator")
+					return
+				}
+				if t := req.SSHTunnel; t != nil && t.Profile == "" {
+					if strings.TrimSpace(t.KnownHostsRef) == "" {
+						writeErr(w, http.StatusBadRequest, "ssh_tunnel needs known_hosts_ref")
+						return
+					}
+					if err := sshtun.ValidateSecurity(t.IdentityRef, t.KnownHostsRef); err != nil {
+						writeErr(w, http.StatusBadRequest, err.Error())
+						return
+					}
+				}
+			}
 			var existing *backup.Connection
 			if req.ID == "" {
 				req.ID = "conn-unsaved"
