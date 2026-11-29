@@ -219,6 +219,8 @@ Promote pipeline legacy-app thành công. Target đã mở quyền ghi.
 Lưu ý nguồn MySQL cũ (...): khóa FTWRL nhả khi lệnh này thoát, read_only=ON vẫn giữ nhưng KHÔNG chặn user SUPER. ...
 ```
 
+Dòng `Lưu ý` chỉ hiện với nguồn không có `super_read_only` (5.5, 5.6, 5.7 trước 5.7.8): nguồn 5.7.8 trở lên được fence bằng `super_read_only`, chặn cả user SUPER.
+
 Sau đó: nguồn ở `read_only=1`, đích mở ghi, bộ đếm `AUTO_INCREMENT` đã chép sang đích. Trỏ ứng dụng sang đích, rồi `Ctrl-C` để dừng `strand sync`. Chi tiết: mục 9.
 
 `--source-app-roles`: tên user MySQL của ứng dụng trên nguồn, Strand ngắt các session của user này. `--target`/`--fence` dùng user có quyền đổi `read_only` (root hoặc user có `SUPER`). Có `-c` thì ID pipeline lấy từ `name` trong file cấu hình; `--pipeline` có thể bỏ, nếu ghi thì phải trùng `name` (khác thì bị từ chối).
