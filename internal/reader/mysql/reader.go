@@ -507,7 +507,7 @@ func (r *MySQLReader) handleEventDepth(st *streamState, ev *replication.BinlogEv
 		}
 		for _, sg := range segs {
 			if err := NormalizeRowsInfo(tm, info, sg.rows, r.cfg.CollationCharsets); err != nil {
-				return fail(err)
+				return fail(undecodableRows(err))
 			}
 			if !emit(reader.Event{
 				Type:            reader.EventRows,
@@ -835,4 +835,16 @@ func afterImageOmitsColumns(op model.Op, skipped [][]int) bool {
 		}
 	}
 	return false
+}
+
+// undecodableRows classifies an error converting a row event's values (a character set the reader
+// cannot decode, a value invalid in its column's charset, an unknown collation). The same event comes
+// back after every restart, so an unclassified error (exit 1) would only make the service restart
+// forever; exit 3 stops it until the column is fixed.
+func undecodableRows(err error) error {
+	if exitcode.GetExitCode(err) != exitcode.Unclassified {
+		return err
+	}
+	return exitcode.New(exitcode.ErrTypeUnmappable, exitcode.Rejected, err.Error()+
+		" (the event is read again after every restart, so the pipeline stops; fix the column, then re-snapshot the table with strand snapshot add)", err)
 }
