@@ -113,6 +113,9 @@ func CheckTableConstraintCompatibility(ctx context.Context, srcDB *sql.DB, srcEn
 	// A target-only generated invisible PK allocates a fresh ID for each
 	// INSERT. The writer names source columns, so this ID is never supplied
 	// by CDC and cannot compete with the replicated row key on an upsert.
+	// Keyless source tables (tables.keyless: full_row) are written with plain
+	// INSERT and DELETE ... LIMIT 1 on all columns, never an upsert, so the
+	// invisible PK is harmless there too.
 	if srcEngine == model.EngineMySQL && dstEngine == model.EngineMySQL && targetOnlyGIPKCandidate(srcTC, dstTC, opts) {
 		var generated int
 		err := dstDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.COLUMNS
@@ -131,7 +134,7 @@ func CheckTableConstraintCompatibility(ctx context.Context, srcDB *sql.DB, srcEn
 
 func targetOnlyGIPKCandidate(src, dst *TableConstraints, opts ConstraintCheckOptions) bool {
 	pk := dst.PrimaryKey
-	if src.PrimaryKey != nil || len(src.Uniques) == 0 || len(src.Columns) == 0 {
+	if src.PrimaryKey != nil || len(src.Columns) == 0 {
 		return false
 	}
 	if pk == nil || len(pk.Columns) != 1 || pk.Columns[0] != "my_row_id" || pk.HasPrefix || pk.HasExpr {
