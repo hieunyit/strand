@@ -533,7 +533,9 @@ func (s *S3) completeMultipart(ctx context.Context, key, uploadID string, parts 
 		}
 		if !isSuccess(cr.StatusCode) {
 			rerr := s.responseError("complete multipart upload", cr)
-			if attempt > 0 && strings.Contains(rerr.Error(), "NoSuchUpload") {
+			// do() itself retries a POST whose response was lost, so NoSuchUpload can come back
+			// on this loop's first attempt; check whether the object was completed.
+			if strings.Contains(rerr.Error(), "NoSuchUpload") {
 				if head, herr := s.Head(ctx, key); herr == nil && head.Size == total && strings.HasSuffix(head.ETag, "-"+strconv.Itoa(len(parts))) {
 					return head.ETag, head.VersionID, nil
 				}
