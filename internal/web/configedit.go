@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -495,7 +496,12 @@ func (s *Server) saveEnvContent(ctx context.Context, p *Pipeline, entries map[st
 		}
 	} else {
 		envPath = s.envPathFor(p)
-		existing, _ = ReadEnvFile(envPath)
+		var err error
+		// A file that exists but cannot be read must stop the save: continuing with no old values drops
+		// every masked (unchanged) credential from the rewritten file.
+		if existing, err = ReadEnvFile(envPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("read the current credentials %s: %w", envPath, err)
+		}
 	}
 	existingVals := map[string]string{}
 	for _, l := range existing {
