@@ -857,19 +857,21 @@ func (s *Server) backupMaintenanceTick(ctx context.Context) {
 	notifyOn := s.notifyConfigured(ctx)
 	for _, j := range jobs {
 		if j.Enabled && j.LogArchive && !j.IsCustom() && s.jobRunner() != nil {
+			// An invalid PITR setup skips only log archiving: retention, verification and notifications
+			// below still run for the job (a `continue` here used to skip them too).
 			if err := backup.ValidatePITR(j); err != nil {
 				s.log.Warn("skip log archiving: job validation failed", "job", j.ID, "reason", err)
-				continue
-			}
-			running := false
-			for _, p := range s.jobRunner().List("backup-logs-" + j.ID) {
-				if p.Kind == "backup-logs" && p.Running {
-					running = true
+			} else {
+				running := false
+				for _, p := range s.jobRunner().List("backup-logs-" + j.ID) {
+					if p.Kind == "backup-logs" && p.Running {
+						running = true
+					}
 				}
-			}
-			if !running {
-				if _, err := s.startOwnedBackupOp("backup-logs", "backup-logs-"+j.ID, "log-archive", "--job-id", j.ID); err != nil {
-					s.log.Warn("start log archiving", "job", j.ID, "error", err)
+				if !running {
+					if _, err := s.startOwnedBackupOp("backup-logs", "backup-logs-"+j.ID, "log-archive", "--job-id", j.ID); err != nil {
+						s.log.Warn("start log archiving", "job", j.ID, "error", err)
+					}
 				}
 			}
 		}
