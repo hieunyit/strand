@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"strand/internal/exitcode"
 	"strings"
 	"testing"
 
@@ -117,7 +118,10 @@ func TestStrictGlobalBinlogPos(t *testing.T) {
 	b := []*model.Txn{posTxn("mysql-bin.000001", 100, 300), posTxn("mysql-bin.000001", 350, 500)}
 	b[0].SetSeq(1)
 	b[1].SetSeq(2)
-	str := p.strictGlobal(b)
+	str, err := p.strictGlobal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
 	got, err := checkpoint.ParseAppliedSet(model.EngineMySQL, str)
 	if err != nil {
 		t.Fatal(err)
@@ -134,8 +138,35 @@ func TestStrictGlobalBinlogPos(t *testing.T) {
 	p2 := &Pipeline{binlogBase: "mysql-bin", strictApplied: checkpoint.NewMySQLPosAppliedSet("mysql-bin", pk(1, 4)), lsns: &lsnTracker{}}
 	b2 := []*model.Txn{posTxn("mysql-bin.000001", 100, 300)}
 	b2[0].SetSeq(1)
-	got2, _ := checkpoint.ParseAppliedSet(model.EngineMySQL, p2.strictGlobal(b2))
+	str2, err := p2.strictGlobal(b2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got2, _ := checkpoint.ParseAppliedSet(model.EngineMySQL, str2)
 	if got2.(*checkpoint.MySQLPosAppliedSet).Base() != pk(1, 300) {
 		t.Fatalf("strict global without tracker data: %s", got2)
+	}
+}
+
+// A binlog position the strict checkpoint cannot place (log-bin basename changed) used to panic: the
+// process died with Go's exit 2, which reads as a configuration error and systemd does not restart.
+// It must fail the batch with a classified data error so the old checkpoint is kept.
+func TestStrictGlobalBadPositionIsAnError(t *testing.T) {
+	p := &Pipeline{binlogBase: "mysql-bin", strictApplied: checkpoint.NewMySQLPosAppliedSet("mysql-bin", pk(1, 4)), lsns: &lsnTracker{}}
+	b := []*model.Txn{posTxn("other-bin.000001", 100, 300)}
+	b[0].SetSeq(1)
+	var (
+		err      error
+		panicked any
+	)
+	func() {
+		defer func() { panicked = recover() }()
+		_, err = p.strictGlobal(b)
+	}()
+	if panicked != nil {
+		t.Fatalf("strictGlobal panicked: %v", panicked)
+	}
+	if exitcode.GetExitCode(err) != exitcode.DataError {
+		t.Fatalf("err %v (exit %d), want exit %d", err, exitcode.GetExitCode(err), exitcode.DataError)
 	}
 }

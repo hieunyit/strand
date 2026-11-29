@@ -39,8 +39,12 @@ func TestStrictGlobalVouchesLastTxnOfBatch(t *testing.T) {
 	p.lsns.routed(100, 1)
 	marker := &model.Txn{SourcePos: model.Pos{Engine: model.EnginePG, LSN: 200}}
 	marker.SetSeq(2) // router chưa gọi noteRouted cho seq 2
-	p.strictGlobal([]*model.Txn{t1})
-	p.strictGlobal([]*model.Txn{marker})
+	if _, err := p.strictGlobal([]*model.Txn{t1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.strictGlobal([]*model.Txn{marker}); err != nil {
+		t.Fatal(err)
+	}
 	if got := p.strictApplied.Lwd().LSN; got != 200 {
 		t.Fatalf("strict lwd = %d, want 200 (last txn of the committed batch)", got)
 	}

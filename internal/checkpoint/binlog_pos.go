@@ -227,6 +227,27 @@ func (s *MySQLPosAppliedSet) Contains(p model.Pos) bool {
 	return s.containsKey(k)
 }
 
+// CheckAdd trả lỗi khi Add(p) sẽ panic (vị trí không đặt được vào tập: sai tên gốc binlog). Pipeline gọi
+// trước Add để dừng với lỗi phân loại thay vì panic.
+func (s *MySQLPosAppliedSet) CheckAdd(p model.Pos) error {
+	base := s.fileBase
+	if base == "" && s.isEmpty() && p.IsBinlogPos() {
+		if b, _, err := SplitBinlogName(p.File); err == nil {
+			base = b
+		}
+	}
+	_, err := KeyOfPos(base, p)
+	return err
+}
+
+// CheckAdd: lỗi khi set.Add(p) không ghi nhận được p (chỉ tập vị trí binlog có thể từ chối).
+func CheckAdd(set AppliedSet, p model.Pos) error {
+	if s, ok := set.(*MySQLPosAppliedSet); ok {
+		return s.CheckAdd(p)
+	}
+	return nil
+}
+
 // Add ghi nhận Txn kết thúc tại p đã apply. Vị trí sai tên gốc là lỗi lập trình (router đã kiểm):
 // bỏ qua im lặng sẽ làm Txn bị apply lại sau restart (CP-2), nên panic để dừng TRƯỚC khi commit.
 func (s *MySQLPosAppliedSet) Add(p model.Pos) {

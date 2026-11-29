@@ -2116,7 +2116,7 @@ func (p *Pipeline) applyStrict(ctx context.Context, id int, w batchWriter, batch
 func (p *Pipeline) applyStrictWith(ctx context.Context, id int, w batchWriter, batch []*model.Txn, rows int64, onApplied func()) bool {
 	global := writer.DeltaRow{Global: func() (string, error) {
 		// Gọi sau khi đến lượt commit: mọi batch có seq nhỏ hơn đã commit vào row toàn cục.
-		return p.strictGlobal(batch), nil
+		return p.strictGlobal(batch)
 	}, OnApplied: onApplied}
 	err := w.ApplyBatch(ctx, batch, global)
 	for attempt := 1; err != nil && isRetryable(err) && attempt < 20 && ctx.Err() == nil; attempt++ {
@@ -2139,6 +2139,11 @@ func (p *Pipeline) applyRelaxed(ctx context.Context, id int, w batchWriter, batc
 	var prev checkpoint.AppliedSet
 	if p.srcEngine == model.EnginePG {
 		prev = (*mine).Clone() // để apply lại theo seq nếu batch vi phạm unique (applyInSeqOrder)
+	}
+	for _, t := range batch {
+		if err := checkpoint.CheckAdd(*mine, t.SourcePos); err != nil {
+			return p.finishBatch(ctx, id, batch, rows, exitcode.New(exitcode.ErrLogGap, exitcode.DataError, "relaxed checkpoint: "+err.Error(), err))
+		}
 	}
 	for _, t := range batch {
 		(*mine).Add(t.SourcePos)
@@ -2249,9 +2254,17 @@ func (p *Pipeline) waitLwd(ctx context.Context, seq uint64, timeout time.Duratio
 
 // strictGlobal thêm batch b vào row toàn cục của strict và trả chuỗi applied mới. Source PG: mọi Txn
 // có seq ≤ seq cuối của b đã commit hoặc commit cùng transaction này, nên mốc được xác nhận tới đó.
-func (p *Pipeline) strictGlobal(b []*model.Txn) string {
+// Không tính được mốc (chế độ vị trí binlog) thì trả lỗi exit 5: transaction của batch rollback, checkpoint
+// cũ được giữ và pipeline dừng với mã phân loại (panic trước đây thoát mã 2 của Go runtime, bị hiểu là lỗi
+// cấu hình).
+func (p *Pipeline) strictGlobal(b []*model.Txn) (string, error) {
 	p.strictMu.Lock()
 	defer p.strictMu.Unlock()
+	for _, t := range b {
+		if err := checkpoint.CheckAdd(p.strictApplied, t.SourcePos); err != nil {
+			return "", exitcode.New(exitcode.ErrLogGap, exitcode.DataError, "strict checkpoint: "+err.Error(), err)
+		}
+	}
 	for _, t := range b {
 		p.strictApplied.Add(t.SourcePos)
 	}
@@ -2265,11 +2278,11 @@ func (p *Pipeline) strictGlobal(b []*model.Txn) string {
 		v := p.lsns.pointPos(last.Seq())
 		if k, err := checkpoint.KeyOfPos(p.binlogBase, last.SourcePos); err == nil && k > v {
 			v = k
-		} else if err != nil {
-			panic(fmt.Sprintf("strictGlobal: %v", err)) // router đã kiểm tên gốc; không được ghi checkpoint sai
+		} else if err != nil { // router đã kiểm tên gốc; không được ghi checkpoint sai
+			return "", exitcode.New(exitcode.ErrLogGap, exitcode.DataError, "strict checkpoint: "+err.Error(), err)
 		}
 		if err := s.Vouch(v, nil); err != nil {
-			panic(fmt.Sprintf("strictGlobal: %v", err))
+			return "", exitcode.New(exitcode.ErrLogGap, exitcode.DataError, "strict checkpoint: "+err.Error(), err)
 		}
 	}
 	if s, ok := p.strictApplied.(*checkpoint.PGAppliedSet); ok && len(b) > 0 {
@@ -2285,7 +2298,7 @@ func (p *Pipeline) strictGlobal(b []*model.Txn) string {
 		}
 		s.Vouch(v, nil)
 	}
-	return p.strictApplied.(fmt.Stringer).String()
+	return p.strictApplied.(fmt.Stringer).String(), nil
 }
 
 // finishBatch báo kết quả batch cho scheduler; false nếu worker phải dừng.
