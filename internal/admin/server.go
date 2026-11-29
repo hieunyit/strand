@@ -24,6 +24,10 @@ type Server struct {
 	mu         sync.Mutex
 	closed     bool
 	wg         sync.WaitGroup
+	// base is the parent of every request context; Close cancels it so a long request (verify delta,
+	// up to 30 minutes) does not hold shutdown.
+	base       context.Context
+	cancelBase context.CancelFunc
 }
 
 // NewServer khởi tạo Server.
@@ -31,10 +35,13 @@ func NewServer(socketPath string, handler PipelineAdminHandler, logger *slog.Log
 	if logger == nil {
 		logger = slog.Default()
 	}
+	base, cancel := context.WithCancel(context.Background())
 	return &Server{
 		socketPath: socketPath,
 		handler:    handler,
 		logger:     logger,
+		base:       base,
+		cancelBase: cancel,
 	}
 }
 
@@ -142,7 +149,11 @@ func (s *Server) handleConn(conn net.Conn) {
 		timeout = 30 * time.Minute
 	}
 	_ = conn.SetDeadline(time.Now().Add(timeout))
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	base := s.base
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(base, timeout)
 	defer cancel()
 
 	resp := s.safeDispatch(ctx, req)
@@ -298,6 +309,9 @@ func (s *Server) Close() error {
 		return nil
 	}
 	s.closed = true
+	if s.cancelBase != nil {
+		s.cancelBase()
+	}
 	var err error
 	hadListener := s.listener != nil
 	if hadListener {
