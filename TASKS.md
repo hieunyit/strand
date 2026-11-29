@@ -197,7 +197,7 @@ Trạng thái 2026-11-29: soak 12 giờ trước Gate 1 ở `reports/GATE1-soak1
 ### P2-03 Đổi PK khi TOAST không đổi — Đọc S02 §8. AC: SQL điều kiện đúng; `max_pending_cross_range` và đẩy ưu tiên sau 30 s.
 **Trạng thái 2026-11-29:** Xong — f969770, quyết định 18 (bc8e1e2). `reports/GATE2-REPORT.md` §5 ghi race TOAST PK trên PG (G2-7) tạm hoãn; chưa xác định được đã đóng hay chưa.
 ### P2-04 MySQL→PG: mapping kiểu, collation, múi giờ — Đọc S02 §8. AC: `_ci` sang `C` 0 lệch; đích lỏng hơn source thì `validate` từ chối.
-**Trạng thái 2026-11-29:** Xong — 2a5a346. `reports/P2-04.md` vẫn ghi NOT DONE (chờ chạy test, viết 2026-11-03), nhưng AC1 được kiểm sau đó bằng G2-5 `TestG2_E2E_MySQLCIToPGCSnapshotKill9AndVerify` PASS trên PG 16/17/18 (`reports/GATE2-REPORT.md` §1).
+**Trạng thái 2026-11-29:** Xong — 2a5a346. `reports/P2-04.md` vẫn ghi NOT DONE (chờ chạy test, viết 2026-11-03), nhưng AC1 được kiểm sau đó bằng G2-5 `TestG2_E2E_MySQLCIToPGCSnapshotKill9AndVerify` PASS trên PG 16/17/18 (`reports/GATE2-REPORT.md` §1). Owner xác nhận xong ngày 2026-11-29.
 ### P2-05 Seed pgBackRest/WAL-G + `strand export` — Đọc S02 §9. AC: PITR đúng LSN của slot; commit tại đúng `consistent_point` không trùng, không hổng.
 **Trạng thái 2026-11-29:** Xong — `reports/P2-05.md`.
 ### P2-06 Sequence khi promote — Đọc S02 §8. AC: sequence độc lập + `CACHE 1000`, source mất kết nối thì trả exit 10; insert ngay sau promote không trùng key.
