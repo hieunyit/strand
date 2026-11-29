@@ -160,11 +160,9 @@ func newVerifyCmd() *cobra.Command {
 			}
 			// Pipeline đang giữ khóa nhưng bị pause: không apply, chờ chỉ hết hạn (2 phút) rồi lỗi
 			// "target did not apply" — báo ngay.
-			if running {
-				sock, serr := resolveAdminSocket()
-				if serr != nil {
-					return serr
-				}
+			// The check needs the pipeline's admin socket: a pipeline without observability.admin_socket runs no
+			// admin server, so there is nothing to ask (and the default socket may belong to another pipeline).
+			if sock := pausedCheckSocket(cfg.Observability.AdminSocket); running && sock != "" {
 				if err := failIfPaused(cmd.Context(), adminTop(sock), cfg.Name); err != nil {
 					return err
 				}
@@ -551,6 +549,14 @@ func adminTop(socket string) func(context.Context) (*admin.TopInfo, error) {
 // apply — chờ target apply tới vị trí log của source chỉ hết hạn rồi lỗi "target did not apply". Trả lỗi
 // pipeline_paused ngay. Không hỏi được socket (không cấu hình, pipeline ở máy khác, ...) hoặc socket là
 // của pipeline khác thì không kết luận được: trả nil, verify chờ như trước.
+// pausedCheckSocket: --socket, else the admin socket of the loaded pipeline config ("" = none).
+func pausedCheckSocket(configured string) string {
+	if adminSocketPath != "" {
+		return adminSocketPath
+	}
+	return configured
+}
+
 func failIfPaused(ctx context.Context, top func(context.Context) (*admin.TopInfo, error), pipelineID string) error {
 	if top == nil {
 		return nil
