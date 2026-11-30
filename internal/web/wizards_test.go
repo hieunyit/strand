@@ -44,7 +44,7 @@ func wizFake(t *testing.T, e *testEnv) {
 	t.Helper()
 	script := `#!/bin/sh
 d=$(dirname "$0")
-{ echo CALL; for a in "$@"; do echo "$a"; done; echo "ENV=$STRAND_TEST_VAR"; echo "SECRETENV=$STRAND_PROMOTE_TARGET_DSN|$STRAND_PROMOTE_FENCE_DSN"; } >> "$d/calls.log"
+{ echo CALL; for a in "$@"; do echo "$a"; done; echo "ENV=$STRAND_TEST_VAR"; echo "SECRETENV=$STRAND_PROMOTE_TARGET_DSN|$STRAND_PROMOTE_FENCE_DSN"; echo "SECRETACCT=$STRAND_PROMOTE_TARGET_USER|$STRAND_PROMOTE_TARGET_PASSWORD|$STRAND_PROMOTE_FENCE_USER|$STRAND_PROMOTE_FENCE_PASSWORD"; } >> "$d/calls.log"
 [ -f "$d/out.txt" ] && cat "$d/out.txt"
 while [ -e "$d/hold" ]; do sleep 0.05; done
 c=0
@@ -434,11 +434,11 @@ func TestPromoteWizardNormalFlow(t *testing.T) {
 	if code, _ := e.act(c, csrf, "orders", ActPromoteRun, promoteBody(map[string]string{"confirm_name": "orders"})); code != 409 {
 		t.Errorf("promote before plan: %d", code)
 	}
-	if code, _ := e.act(c, csrf, "orders", ActPromotePlan, map[string]string{"fence_dsn": leakFence}); code != 400 {
-		t.Errorf("plan without target: %d", code)
+	if code, _ := e.act(c, csrf, "orders", ActPromotePlan, promoteBody(map[string]string{"target_user": "strand_admin"})); code != 400 {
+		t.Errorf("plan with a target DSN and a target account: %d", code)
 	}
-	if code, _ := e.act(c, csrf, "orders", ActPromotePlan, map[string]string{"target_dsn": leakTarget}); code != 400 {
-		t.Errorf("plan without fence: %d", code)
+	if code, _ := e.act(c, csrf, "orders", ActPromotePlan, map[string]string{"fence_password": "pw\nSTRAND_X=1"}); code != 400 {
+		t.Errorf("plan with a control character in a password: %d", code)
 	}
 	if code, _ := e.act(c, csrf, "orders", ActPromotePlan, promoteBody(map[string]string{"catchup_timeout": "5m; rm -rf /"})); code != 400 {
 		t.Errorf("bad catchup: %d", code)
@@ -578,7 +578,7 @@ func TestPromoteWizardNeedsDecisionAndFailover(t *testing.T) {
 	e.lastJobDone("promote")
 	waitFor(t, "calls", func() bool { return len(e.fakeCalls()) >= 3 })
 	calls := e.fakeCalls()
-	want := []string{"promote", "-c", cfg, "--pipeline=orders", "--engine=pg",
+	want := []string{"promote", "-c", cfg, "--pipeline=orders", "--engine=pg", "--fence-from-config",
 		`--override-sequences={"public.orders_id_seq":5000}`, "--source-fenced-externally"}
 	if got := calls[len(calls)-1].Args; !reflect.DeepEqual(got, want) {
 		t.Fatalf("failover argv:\n%v\nwant\n%v", got, want)

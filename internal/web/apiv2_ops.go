@@ -72,8 +72,12 @@ type v2ConfirmOnly struct {
 
 // v2PromoteRequest is the body of POST /pipelines/{name}/promote/plan, /run and /failover.
 type v2PromoteRequest struct {
-	TargetDSN         string           `json:"target_dsn" doc:"Promote DSN of the target (e.g. the strand_admin user). Passed to the job through its environment; never stored or logged."`
-	FenceDSN          string           `json:"fence_dsn,omitempty" doc:"DSN through which the old source is fenced. Required except for failover."`
+	TargetUser        string           `json:"target_user,omitempty" doc:"Account for the target (e.g. strand_admin) on the server of the pipeline's configuration. Empty: the pipeline's own account, which usually lacks the privileges (the plan checks them)."`
+	TargetPassword    string           `json:"target_password,omitempty" doc:"Password of target_user (or a new password for the pipeline's target account). Passed to the job through its environment; never stored or logged."`
+	FenceUser         string           `json:"fence_user,omitempty" doc:"Account for the source that is fenced, on the server of the pipeline's configuration. Empty: the pipeline's own account."`
+	FencePassword     string           `json:"fence_password,omitempty" doc:"Password of fence_user. Passed to the job through its environment; never stored or logged."`
+	TargetDSN         string           `json:"target_dsn,omitempty" doc:"Full DSN of another target server than the configured one; replaces target_user/target_password. Passed to the job through its environment; never stored or logged."`
+	FenceDSN          string           `json:"fence_dsn,omitempty" doc:"Full DSN of another source server to fence than the configured one; replaces fence_user/fence_password. Never stored or logged."`
 	CatchupTimeout    string           `json:"catchup_timeout,omitempty" doc:"Go duration, e.g. 10m."`
 	FenceTimeout      string           `json:"fence_timeout,omitempty" doc:"Go duration."`
 	PeakRate          *float64         `json:"peak_rate,omitempty" doc:"Peak sequence use per second, for the sequence margin."`
@@ -89,8 +93,12 @@ type v2PromoteRequest struct {
 
 // v2RollbackRequest is the body of POST /pipelines/{name}/promote/rollback.
 type v2RollbackRequest struct {
-	TargetDSN      string `json:"target_dsn" doc:"Promote DSN of the target. Passed through the job environment; never stored or logged."`
-	FenceDSN       string `json:"fence_dsn" doc:"DSN of the old source, to lift its fence."`
+	TargetUser     string `json:"target_user,omitempty" doc:"Account for the configured target server. Empty: the pipeline's own account."`
+	TargetPassword string `json:"target_password,omitempty" doc:"Password of target_user. Passed through the job environment; never stored or logged."`
+	FenceUser      string `json:"fence_user,omitempty" doc:"Account for the configured source server whose fence is lifted. Empty: the pipeline's own account."`
+	FencePassword  string `json:"fence_password,omitempty" doc:"Password of fence_user. Passed through the job environment; never stored or logged."`
+	TargetDSN      string `json:"target_dsn,omitempty" doc:"Full DSN of another target server than the configured one. Passed through the job environment; never stored or logged."`
+	FenceDSN       string `json:"fence_dsn,omitempty" doc:"Full DSN of another source server than the configured one, to lift its fence."`
 	AppRole        string `json:"app_role,omitempty" doc:"PostgreSQL target: application roles whose sessions are ended."`
 	Schemas        string `json:"schemas,omitempty" doc:"PostgreSQL target: application schemas."`
 	SourceAppRoles string `json:"source_app_roles,omitempty" doc:"Source roles to LOGIN again."`
@@ -179,6 +187,10 @@ func (s *Server) v2OpsRoutes() []v2Route {
 		args := map[string]string{}
 		v2Opt(args, "target_dsn", req.TargetDSN)
 		v2Opt(args, "fence_dsn", req.FenceDSN)
+		v2Opt(args, "target_user", req.TargetUser)
+		v2Opt(args, "target_password", req.TargetPassword)
+		v2Opt(args, "fence_user", req.FenceUser)
+		v2Opt(args, "fence_password", req.FencePassword)
 		v2Opt(args, "catchup_timeout", req.CatchupTimeout)
 		v2Opt(args, "fence_timeout", req.FenceTimeout)
 		v2Opt(args, "peak_rate", v2Float(req.PeakRate))
@@ -325,6 +337,10 @@ func (s *Server) v2OpsRoutes() []v2Route {
 				args := map[string]string{}
 				v2Opt(args, "target_dsn", req.TargetDSN)
 				v2Opt(args, "fence_dsn", req.FenceDSN)
+				v2Opt(args, "target_user", req.TargetUser)
+				v2Opt(args, "target_password", req.TargetPassword)
+				v2Opt(args, "fence_user", req.FenceUser)
+				v2Opt(args, "fence_password", req.FencePassword)
 				v2Opt(args, "app_role", req.AppRole)
 				v2Opt(args, "schemas", req.Schemas)
 				v2Opt(args, "source_app_roles", req.SourceAppRoles)

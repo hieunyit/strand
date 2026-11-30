@@ -988,6 +988,19 @@ strand promote --pipeline billing --engine pg \
 - `--pipeline` phải trùng `name` của pipeline. Có `-c` thì mặc định lấy `name` trong file (khác thì báo lỗi); không có `-c` thì mặc định `default`.
 - `--engine auto` nhận diện engine từ DSN.
 - Không có `--source-app-roles` thì fence PG chỉ mang tính hợp tác: role ứng dụng có thể tự đặt lại `default_transaction_read_only`.
+- **Dùng kết nối của pipeline:** `--target-from-config` / `--fence-from-config` (cần `-c`) lấy host, port, database, TLS và SSH tunnel từ cấu hình, nên không phải gõ lại DSN và không trỏ nhầm sang máy khác. Tài khoản lấy từ biến môi trường `STRAND_PROMOTE_TARGET_USER` / `STRAND_PROMOTE_TARGET_PASSWORD` và `STRAND_PROMOTE_FENCE_USER` / `STRAND_PROMOTE_FENCE_PASSWORD`; không đặt thì dùng tài khoản của pipeline (thường là tài khoản replication, thiếu quyền promote). Mỗi phía chọn một trong hai: `--target`/`--fence` (hoặc `STRAND_PROMOTE_TARGET_DSN`/`STRAND_PROMOTE_FENCE_DSN`) hoặc `--*-from-config`. `strand promote rollback` nhận cùng các cờ. Web (tab **Promote** của pipeline) dùng cách này: chỉ hỏi user/mật khẩu admin, DSN đầy đủ nằm trong mục "Another server".
+- **`--dry-run` kiểm quyền** của tài khoản (chỉ đọc) trước khi đọc trạng thái promote, và thoát 3 `promote_privileges_missing` kèm danh sách quyền thiếu:
+  - MySQL: `SYSTEM_VARIABLES_ADMIN` (hoặc `SUPER`) ở cả hai phía; source không có `super_read_only` (5.5/5.6/5.7<5.7.8, MariaDB): `SUPER` + `RELOAD`; có `--source-app-roles`: `CONNECTION_ADMIN` (hoặc `SUPER`) ở source. Tài khoản có role thì chỉ ghi chú (SHOW GRANTS không liệt kê quyền của role).
+  - PostgreSQL target: role `--app-role` phải tồn tại; không phải superuser thì cần `CREATEROLE` và là owner (hoặc có grant option) của các bảng/sequence trong `--schemas`.
+  - PostgreSQL source: superuser, hoặc (PG 15+) `ALTER SYSTEM` trên `default_transaction_read_only`, `EXECUTE` trên `pg_reload_conf()`, thành viên `pg_signal_backend`, và `CREATEROLE` khi có `--source-app-roles`.
+  - Source không kết nối được chỉ là ghi chú: promote thật sẽ dừng chờ quyết định (exit 10).
+
+```bash
+# Dùng host/port/db của cấu hình, tài khoản promote qua biến môi trường (không lộ trong ps).
+STRAND_PROMOTE_TARGET_USER=strand_admin STRAND_PROMOTE_TARGET_PASSWORD=... \
+STRAND_PROMOTE_FENCE_USER=strand_admin STRAND_PROMOTE_FENCE_PASSWORD=... \
+strand promote -c /etc/strand/orders.yaml --target-from-config --fence-from-config --dry-run
+```
 
 **Promote không phải HA.** Đọc trước khi dùng promote cho chuyển đổi thật:
 

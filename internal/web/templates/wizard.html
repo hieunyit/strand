@@ -90,17 +90,8 @@
   <form class="act form-stack" id="promote-form" data-action="promote-plan" data-pipeline="{{.Name}}" data-stay>
     <fieldset class="form-section">
       <legend class="form-section-title">Connections</legend>
-      <p class="form-section-desc">DSNs are never stored: type them again for each run. They are passed to the CLI as arguments (visible to the strand user in the process list while it runs) and are hidden in the audit log and job history. Use the promote account (for example strand_admin), not the replication account.</p>
-      <div class="field-grid">
-        <label class="field">
-          <span class="field-label">Target DSN</span>
-          <input type="password" name="target_dsn" class="mono" autocomplete="off" placeholder="mysql://strand_admin:***@target:3306/strand">
-        </label>
-        <label class="field">
-          <span class="field-label">Source DSN to fence</span>
-          <input type="password" name="fence_dsn" class="mono" autocomplete="off" placeholder="mysql://strand_admin:***@source:3306/">
-        </label>
-      </div>
+      <p class="form-section-desc">Promote reaches the servers of this pipeline's configuration. It needs an account with more privileges than the pipeline's replication account (for example strand_admin): type it below, or leave a side empty to use the pipeline's own account. The dry-run checks the privileges. Nothing typed here is stored: it goes to the job through its environment only.</p>
+      {{template "promote-accounts" .}}
     </fieldset>
     <fieldset class="form-section">
       <legend class="form-section-title">Options</legend>
@@ -166,10 +157,9 @@
     <p>{{with .Rollback}}{{.Message}}{{else}}See the job output below.{{end}} Fix the cause and run the rollback again; it is safe to repeat.</p></section>{{end}}
   {{if .CanAdmin}}<details class="advanced card" id="rollback"{{if or (eq .Step "done") (eq .Step "rollback_refused") (eq .Step "rollback_failed")}} open{{end}}><summary>Roll back a promote</summary>
   <form class="act form-stack" id="rollback-form" data-action="promote-rollback" data-pipeline="{{.Name}}" data-stay>
-    <p class="form-section-desc">Lifts the source fence, holds the target read-only again and lets this pipeline carry on from its checkpoint. Refused (nothing changed) when the target took writes since promote opened it. Stop the application's writes to the target first. DSNs are not stored.</p>
+    <p class="form-section-desc">Lifts the source fence, holds the target read-only again and lets this pipeline carry on from its checkpoint. Refused (nothing changed) when the target took writes since promote opened it. Stop the application's writes to the target first. It uses the same servers and accounts as promote; nothing typed here is stored.</p>
+    {{template "promote-accounts" .}}
     <div class="field-grid">
-      <label class="field"><span class="field-label">Target DSN</span><input type="password" name="target_dsn" class="mono" autocomplete="off" placeholder="mysql://strand_admin:***@target:3306/strand"></label>
-      <label class="field"><span class="field-label">Source DSN (fence to lift)</span><input type="password" name="fence_dsn" class="mono" autocomplete="off" placeholder="mysql://strand_admin:***@source:3306/"></label>
       <label class="field"><span class="field-label">App role <span class="opt">PG</span></span><input type="text" name="app_role" class="mono" value="{{index .Opts "app_role"}}" placeholder="app_rw"></label>
       <label class="field"><span class="field-label">Schemas <span class="opt">PG</span></span><input type="text" name="schemas" value="{{index .Opts "schemas"}}" placeholder="public"></label>
       <label class="field"><span class="field-label">Source app roles <span class="opt">PG: LOGIN again</span></span><input type="text" name="source_app_roles" value="{{index .Opts "source_app_roles"}}"></label>
@@ -191,4 +181,40 @@
 {{template "pipeline-props" .}}
 </div>
 {{end}}
+{{end}}
+
+{{define "promote-accounts"}}
+      <div class="field-grid">
+        <div class="field span-2"><span class="field-label">Target</span><code class="mono small" data-conn="target">{{.TargetConn}}</code></div>
+        <div class="field span-2"><span class="field-label">Source (fenced)</span><code class="mono small" data-conn="source">{{.SourceConn}}</code></div>
+        <label class="field">
+          <span class="field-label">Target admin user</span>
+          <input type="text" name="target_user" class="mono" autocomplete="off" placeholder="pipeline's account">
+        </label>
+        <label class="field">
+          <span class="field-label">Target admin password</span>
+          <input type="password" name="target_password" autocomplete="new-password">
+        </label>
+        <label class="field">
+          <span class="field-label">Source admin user</span>
+          <input type="text" name="fence_user" class="mono" autocomplete="off" placeholder="pipeline's account">
+        </label>
+        <label class="field">
+          <span class="field-label">Source admin password</span>
+          <input type="password" name="fence_password" autocomplete="new-password">
+        </label>
+      </div>
+      <details class="advanced"><summary>Another server (full DSN)</summary>
+        <p class="muted small">Only when the cutover must reach a server other than the one in the pipeline's configuration (for example a replica that became the source). A DSN replaces the user and password fields of its side.</p>
+        <div class="field-grid">
+          <label class="field">
+            <span class="field-label">Target DSN</span>
+            <input type="password" name="target_dsn" class="mono" autocomplete="off" placeholder="mysql://strand_admin:***@target:3306/strand">
+          </label>
+          <label class="field">
+            <span class="field-label">Source DSN to fence</span>
+            <input type="password" name="fence_dsn" class="mono" autocomplete="off" placeholder="mysql://strand_admin:***@source:3306/">
+          </label>
+        </div>
+      </details>
 {{end}}

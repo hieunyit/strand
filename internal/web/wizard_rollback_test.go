@@ -20,8 +20,8 @@ func TestPromoteWizardRollback(t *testing.T) {
 	ok := promoteBody(map[string]string{"confirm_name": "orders", "app_role": "app_rw", "schemas": "app"})
 
 	// Input checks; force is not offered before a refusal.
-	if code, _ := e.act(c, csrf, "orders", ActPromoteRollback, map[string]string{"confirm_name": "orders", "target_dsn": leakTarget}); code != 400 {
-		t.Errorf("rollback without the source DSN: %d", code)
+	if code, _ := e.act(c, csrf, "orders", ActPromoteRollback, map[string]string{"confirm_name": "orders", "target_dsn": leakTarget, "target_password": "x"}); code != 400 {
+		t.Errorf("rollback with a target DSN and a target password: %d", code)
 	}
 	if code, _ := e.act(c, csrf, "orders", ActPromoteRollback, promoteBody(nil)); code == 200 {
 		t.Errorf("rollback without the typed name: %d", code)

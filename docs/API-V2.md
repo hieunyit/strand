@@ -120,13 +120,13 @@ Hai quy trình nhiều bước, giống trang Repair và Promote. `GET` trả b�
 | `POST /pipelines/{name}/repair/begin` `{"lag_threshold","table","confirm"}` | admin | Bắt đầu: chờ lag dưới ngưỡng |
 | `POST /pipelines/{name}/repair/stop`, `/repair/run` `{"confirm"}`, `/repair/start`, `/repair/abort` | admin | Dừng pipeline, chạy `strand repair`, chạy lại pipeline, đóng quy trình |
 | `GET /pipelines/{name}/promote` | viewer | Trạng thái promote, kể cả báo cáo rollback (bảng đã nhận ghi khi bị từ chối) |
-| `POST /pipelines/{name}/promote/plan` | admin | `strand promote --dry-run` (bắt buộc trước run) |
+| `POST /pipelines/{name}/promote/plan` | admin | `strand promote --dry-run` (bắt buộc trước run; kiểm quyền của tài khoản, thiếu thì job thoát 3) |
 | `POST /pipelines/{name}/promote/run` `{..., "confirm"}` | admin | `strand promote` |
 | `POST /pipelines/{name}/promote/failover` `{..., "confirm","confirm_again"}` | admin | Promote khi source chết (chỉ sau khi promote dừng chờ quyết định) |
 | `POST /pipelines/{name}/promote/abort` | admin | Đóng quy trình; tiến độ vẫn ở `_strand_promote` |
-| `POST /pipelines/{name}/promote/rollback` `{"target_dsn","fence_dsn","confirm"}` (+ `"force":true,"confirm_again"`) | admin | `strand promote rollback` (`--force` chỉ sau khi bị từ chối) |
+| `POST /pipelines/{name}/promote/rollback` `{"target_user","target_password","fence_user","fence_password","confirm"}` (+ `"force":true,"confirm_again"`) | admin | `strand promote rollback` (`--force` chỉ sau khi bị từ chối) |
 
-Body của plan/run/failover: `target_dsn`, `fence_dsn` (bỏ được khi failover), `catchup_timeout`, `fence_timeout`, `peak_rate`, `sync_interval`, `app_role`, `source_app_roles`, `schemas`, `objects_post`, `override_sequences` (`{"public.orders_id_seq": 123456}`). DSN chỉ được chuyển vào biến môi trường của job: không nằm trong argv, bản ghi job, audit hay response.
+Body của plan/run/failover: `target_user`, `target_password`, `fence_user`, `fence_password` (tài khoản promote trên chính các máy trong cấu hình pipeline; bỏ trống = tài khoản của pipeline), hoặc `target_dsn` / `fence_dsn` khi cần tới máy khác (không gửi cùng tài khoản của phía đó), `catchup_timeout`, `fence_timeout`, `peak_rate`, `sync_interval`, `app_role`, `source_app_roles`, `schemas`, `objects_post`, `override_sequences` (`{"public.orders_id_seq": 123456}`). DSN và mật khẩu chỉ được chuyển vào biến môi trường của job: không nằm trong argv, bản ghi job, audit hay response.
 
 ## 3b. Backup, người dùng, settings, công cụ
 

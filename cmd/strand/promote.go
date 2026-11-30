@@ -45,6 +45,8 @@ var (
 	promoteRename           map[string]string
 	promoteObjectsPost      bool
 	promoteObjectsFrom      string
+	promoteTargetFromCfg    bool
+	promoteFenceFromCfg     bool
 )
 
 // isPGDSN nhận diện DSN PostgreSQL dạng URL.
@@ -66,24 +68,41 @@ func newPromoteCmd() *cobra.Command {
 			if promoteFenceSourceDSN == "" {
 				promoteFenceSourceDSN = os.Getenv(envPromoteFenceDSN)
 			}
-			if err := normalizeDSNFlags(&promoteTargetDSN, &promoteFenceSourceDSN); err != nil {
-				return err
-			}
-			if promoteTargetDSN == "" {
-				return exitcode.New(exitcode.ErrBinlogConfigInvalid, exitcode.InvalidSyntax, "missing required flag --target", nil)
-			}
-			if promotePipelineID == "" {
-				promotePipelineID = "default"
-			}
-
-			targetEndpoint, fenceEndpoint := promoteTargetDSN, promoteFenceSourceDSN
-			var objectsSourceEndpoint string
-			// Use the saved bastions with the privileged DSNs supplied for cutover.
+			var pcfg *config.Config
 			if cfgPath != "" {
 				c, err := config.LoadFile(cfgPath)
 				if err != nil {
 					return err
 				}
+				pcfg = c
+			}
+			if err := resolvePromoteEndpoints(pcfg,
+				promoteEndpointSpec{"target", &promoteTargetDSN, promoteTargetFromCfg, envPromoteTargetUser, envPromoteTargetPassword},
+				promoteEndpointSpec{"fence", &promoteFenceSourceDSN, promoteFenceFromCfg, envPromoteFenceUser, envPromoteFencePassword},
+			); err != nil {
+				return err
+			}
+			if err := normalizeDSNFlags(&promoteTargetDSN, &promoteFenceSourceDSN); err != nil {
+				return err
+			}
+			if promoteTargetDSN == "" {
+				return exitcode.New(exitcode.ErrBinlogConfigInvalid, exitcode.InvalidSyntax, "missing required flag --target (or --target-from-config)", nil)
+			}
+			if promotePipelineID == "" {
+				promotePipelineID = "default"
+			}
+			// Engine of each side: from the config's kind when the connection comes from it (a PostgreSQL
+			// keyword/value DSN does not start with postgres://), from the DSN otherwise.
+			targetIsPG := isPGDSN(promoteTargetDSN) || (promoteTargetFromCfg && isPGConnKind(pcfg.Target.Kind))
+			fenceIsPG := func(endpoint string) bool {
+				return isPGDSN(endpoint) || (promoteFenceFromCfg && isPGConnKind(pcfg.Source.Kind))
+			}
+
+			targetEndpoint, fenceEndpoint := promoteTargetDSN, promoteFenceSourceDSN
+			var objectsSourceEndpoint string
+			// Use the saved bastions with the privileged DSNs supplied for cutover.
+			if pcfg != nil {
+				c := pcfg
 				// The pipeline id is the config's name (checkpoint and catch-up rows are keyed by it). With -c
 				// and no --pipeline the id stayed "default", so the catch-up check read another pipeline's rows.
 				if !cmd.Flags().Changed("pipeline") {
@@ -136,7 +155,7 @@ func newPromoteCmd() *cobra.Command {
 			// --objects-post: nạp định nghĩa trigger/event TRƯỚC khi đụng tới bất kỳ DB nào (đọc source không được thì dừng sớm).
 			var objectsSet *objects.Set
 			if promoteObjectsPost {
-				if promoteEngine == "pg" || promoteEngine == "postgres" || promoteEngine == "postgresql" || isPGDSN(promoteTargetDSN) {
+				if promoteEngine == "pg" || promoteEngine == "postgres" || promoteEngine == "postgresql" || targetIsPG {
 					return exitcode.New(errObjectsUnsupported, exitcode.Rejected, "--objects-post supports only a MySQL target", nil)
 				}
 				ocfg, err := objectsConfig()
@@ -161,14 +180,16 @@ func newPromoteCmd() *cobra.Command {
 			} else if engine == "mysql" {
 				isPG = false
 			} else {
-				// auto: nhận diện từ DSN (postgres:// hoặc postgresql://)
-				isPG = isPGDSN(promoteTargetDSN)
+				// auto: nhận diện từ DSN (postgres:// hoặc postgresql://) hoặc từ target.kind với --target-from-config
+				isPG = targetIsPG
 			}
 
 			logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 			var targetDriver promote.TargetDriver
 			var sourceDriver promote.SourceDriver
 			var mysqlFence *promote.MySQLSourceDriver // the MySQL source fenced by this run, if any
+			var privTargetDB, privSourceDB *sql.DB    // for the privilege check of --dry-run
+			privSourcePG := false
 			var stateStore promote.StateStore
 			var sequences []promote.SequenceInfo
 			var objectsHook func(ctx context.Context) error
@@ -181,6 +202,7 @@ func newPromoteCmd() *cobra.Command {
 					return fmt.Errorf("connect target DB (PG): %w", err)
 				}
 				defer targetDB.Close()
+				privTargetDB = targetDB
 
 				pgTargetDriver := promote.NewPGTargetDriver(targetDB, promoteAppRole).
 					WithSchemas(promoteSchemas...).
@@ -191,13 +213,14 @@ func newPromoteCmd() *cobra.Command {
 				// Kết nối Source DB (nếu có): PG→PG hoặc MySQL→PG, nhận diện theo DSN của --fence.
 				var pgSourceDB *sql.DB
 				if fenceEndpoint != "" {
-					if isPGDSN(fenceEndpoint) {
+					if fenceIsPG(fenceEndpoint) {
 						sourceDB, err := config.OpenSQL("pgx", fenceEndpoint)
 						if err != nil {
 							return exitcode.New(exitcode.ErrBinlogConfigInvalid, exitcode.InvalidSyntax, fmt.Sprintf("invalid --fence DSN: %v", err), err)
 						}
 						defer sourceDB.Close()
 						pgSourceDB = sourceDB
+						privSourceDB, privSourcePG = sourceDB, true
 						sourceDriver = promote.NewPGSourceDriver(sourceDB, promoteSourceAppRoles...)
 						if len(promoteSourceAppRoles) == 0 {
 							// review R06: không biết role ứng dụng thì fence chỉ là default_transaction_read_only
@@ -212,6 +235,7 @@ func newPromoteCmd() *cobra.Command {
 							return exitcode.New(exitcode.ErrBinlogConfigInvalid, exitcode.InvalidSyntax, fmt.Sprintf("invalid --fence DSN: %v", err), err)
 						}
 						defer sourceDB.Close()
+						privSourceDB = sourceDB
 						mySrc := promote.NewMySQLSourceDriver(sourceDB).WithAppUsers(promoteSourceAppRoles...).WithRename(promoteRename).
 							WithFenceTimeout(promoteFenceTimeout).WithLogger(logger)
 						defer mySrc.ReleaseFence()
@@ -253,6 +277,7 @@ func newPromoteCmd() *cobra.Command {
 					return fmt.Errorf("connect target DB: %w", err)
 				}
 				defer targetDB.Close()
+				privTargetDB = targetDB
 
 				myTargetDriver := promote.NewMySQLTargetDriver(targetDB)
 				myTargetDriver.WithPipeline(promotePipelineID)
@@ -266,6 +291,7 @@ func newPromoteCmd() *cobra.Command {
 						return exitcode.New(exitcode.ErrBinlogConfigInvalid, exitcode.InvalidSyntax, fmt.Sprintf("invalid --fence DSN: %v", err), err)
 					}
 					defer sourceDB.Close()
+					privSourceDB = sourceDB
 					mySrc := promote.NewMySQLSourceDriver(sourceDB).WithAppUsers(promoteSourceAppRoles...).WithRename(promoteRename).
 						WithFenceTimeout(promoteFenceTimeout).WithLogger(logger)
 					defer mySrc.ReleaseFence()
@@ -294,6 +320,28 @@ func newPromoteCmd() *cobra.Command {
 						return nil
 					}
 				}
+			}
+
+			if dryRun {
+				// The accounts given for the cutover must be able to do every step; the pipeline's own account
+				// usually cannot. Checked first and read-only, so a real run does not stop half way.
+				pc, err := checkPromotePrivileges(cmd.Context(), privTargetDB, isPG, privSourceDB, privSourcePG,
+					promoteAppRole, promoteSchemas, promoteSourceAppRoles)
+				if err != nil {
+					return err
+				}
+				for _, n := range pc.Notes {
+					fmt.Println("privilege check: note: " + n)
+				}
+				if len(pc.Missing) > 0 {
+					for _, m := range pc.Missing {
+						fmt.Println("privilege check: MISSING: " + m)
+					}
+					return exitcode.New("promote_privileges_missing", exitcode.Rejected,
+						"the promote accounts lack privileges: "+strings.Join(pc.Missing, "; ")+
+							" (use a promote account such as strand_admin, or grant these)", nil)
+				}
+				fmt.Println("privilege check: OK")
 			}
 
 			cfg := promote.Config{
@@ -367,6 +415,8 @@ func newPromoteCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&promoteTargetDSN, "target", "", "DSN của cơ sở dữ liệu target (hoặc biến môi trường "+envPromoteTargetDSN+")")
 	cmd.Flags().StringVar(&promoteFenceSourceDSN, "fence", "", "DSN của cơ sở dữ liệu source cần fence (hoặc biến môi trường "+envPromoteFenceDSN+")")
+	cmd.Flags().BoolVar(&promoteTargetFromCfg, "target-from-config", false, "Dùng kết nối target trong cấu hình (-c): host, port, database, TLS, SSH tunnel; tài khoản thay bằng "+envPromoteTargetUser+"/"+envPromoteTargetPassword+" nếu đặt")
+	cmd.Flags().BoolVar(&promoteFenceFromCfg, "fence-from-config", false, "Dùng kết nối source trong cấu hình (-c) để fence; tài khoản thay bằng "+envPromoteFenceUser+"/"+envPromoteFencePassword+" nếu đặt")
 	cmd.Flags().StringVar(&promotePipelineID, "pipeline", "default", "ID định danh của pipeline")
 	cmd.Flags().StringVar(&promoteOverrideSeqsJSON, "override-sequences", "", "JSON chỉ định giá trị cho các sequence độc lập khi source hỏng")
 	cmd.Flags().Float64Var(&promotePeakRate, "peak-rate", 1000, "Tốc độ cấp phát đỉnh r_peak (keys/giây)")

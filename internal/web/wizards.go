@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strand/internal/config"
 	"strand/internal/promote"
 	"strconv"
 	"strings"
@@ -246,7 +247,7 @@ func (s *Server) registerWizards() {
 	a.Register(Action{Name: ActRepairAbort, Run: func(ctx context.Context, srv *Server, req ActionRequest) (ActionResult, error) {
 		return srv.wizAbort(req, "repair")
 	}})
-	secret := []string{"target_dsn", "fence_dsn"}
+	secret := []string{"target_dsn", "fence_dsn", "target_password", "fence_password"}
 	a.Register(Action{Name: ActPromotePlan, SecretArgs: secret, Run: wizPromotePlan})
 	a.Register(Action{Name: ActPromoteRun, ConfirmName: true, SecretArgs: secret, Run: func(ctx context.Context, srv *Server, req ActionRequest) (ActionResult, error) {
 		return srv.wizPromoteRun(ctx, req, false)
@@ -466,23 +467,85 @@ func wizRepairStart(ctx context.Context, srv *Server, req ActionRequest) (Action
 
 // ---- Promote ----
 
+// promoteConnArgs builds the connection part of `strand promote` and `strand promote rollback`. By default
+// both sides use the pipeline's own connection (host, port, database, TLS, SSH tunnel from its config:
+// --target-from-config / --fence-from-config) with the account typed in the wizard (target_user,
+// target_password, fence_user, fence_password; empty: the pipeline's account). A full DSN (target_dsn,
+// fence_dsn) reaches another server instead. Secrets go through the job's environment only, never argv.
+func promoteConnArgs(a map[string]string) (argv, display, secretEnv []string, err error) {
+	clean := func(name string, max int) (string, error) {
+		v := a[name]
+		if name != "target_password" && name != "fence_password" {
+			v = strings.TrimSpace(v)
+		}
+		if len(v) > max || strings.IndexFunc(v, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+			return "", BadRequest("%s has invalid characters or is too long", name)
+		}
+		return v, nil
+	}
+	for _, side := range []struct{ prefix, flag, dsnEnv, userEnv, passEnv string }{
+		{"target", "target", "STRAND_PROMOTE_TARGET_DSN", "STRAND_PROMOTE_TARGET_USER", "STRAND_PROMOTE_TARGET_PASSWORD"},
+		{"fence", "fence", "STRAND_PROMOTE_FENCE_DSN", "STRAND_PROMOTE_FENCE_USER", "STRAND_PROMOTE_FENCE_PASSWORD"},
+	} {
+		dsn, err := clean(side.prefix+"_dsn", 4096)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		user, err := clean(side.prefix+"_user", 256)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		pass, err := clean(side.prefix+"_password", 1024)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if dsn != "" {
+			if user != "" || pass != "" {
+				return nil, nil, nil, BadRequest("give either %s_dsn (another server) or %s_user/%s_password (the pipeline's server), not both", side.prefix, side.prefix, side.prefix)
+			}
+			secretEnv = append(secretEnv, side.dsnEnv+"="+dsn)
+			display = append(display, "--"+side.flag+"=<env>")
+			continue
+		}
+		argv = append(argv, "--"+side.flag+"-from-config")
+		display = append(display, "--"+side.flag+"-from-config")
+		if user != "" {
+			secretEnv = append(secretEnv, side.userEnv+"="+user)
+		}
+		if pass != "" {
+			secretEnv = append(secretEnv, side.passEnv+"="+pass)
+		}
+	}
+	return argv, display, secretEnv, nil
+}
+
+// promoteConnSummary: "kind user@host:port/db" of a pipeline connection, without its password.
+func promoteConnSummary(kind, dsn, dsnEnv, host string, port int, user, database string, tunnel bool) string {
+	var out string
+	switch {
+	case dsnEnv != "" && dsn == "":
+		out = "DSN from environment variable " + dsnEnv
+	default:
+		out = config.Endpoint(kind, dsn, host, port, user, database)
+		if out == "" {
+			out = "(connection not readable from the config)"
+		}
+	}
+	out = kind + " " + out
+	if tunnel {
+		out += " via SSH tunnel"
+	}
+	return out
+}
+
 // promoteArgs dựng argv cho `strand promote`. display thay các DSN bằng <hidden>. opts là tùy chọn không bí mật.
 func promoteArgs(p *Pipeline, a map[string]string, failover, dry bool) (argv, display, secretEnv []string, opts map[string]string, err error) {
 	if p.Cfg == nil {
 		return nil, nil, nil, nil, BadRequest("pipeline config is not readable: %s", p.CfgErr)
 	}
-	target := strings.TrimSpace(a["target_dsn"])
-	fence := strings.TrimSpace(a["fence_dsn"])
-	for _, d := range []struct{ n, v string }{{"target_dsn", target}, {"fence_dsn", fence}} {
-		if len(d.v) > 4096 || strings.IndexFunc(d.v, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
-			return nil, nil, nil, nil, BadRequest("%s has invalid characters", d.n)
-		}
-	}
-	if target == "" {
-		return nil, nil, nil, nil, BadRequest("target_dsn is required (the promote DSN of the target, e.g. the strand_admin user)")
-	}
-	if fence == "" && !failover {
-		return nil, nil, nil, nil, BadRequest("fence_dsn is required: promote fences the old source through it. If the source is dead, run the promote and use the failover dialog when the CLI asks for a decision")
+	conn, connDisplay, secretEnv, err := promoteConnArgs(a)
+	if err != nil {
+		return nil, nil, nil, nil, err
 	}
 	id := p.Cfg.Name
 	if id == "" {
@@ -493,16 +556,8 @@ func promoteArgs(p *Pipeline, a map[string]string, failover, dry bool) (argv, di
 	case "postgres", "postgresql", "pg":
 		engine = "pg"
 	}
-	argv = []string{"promote", "-c", p.ConfigPath, "--pipeline=" + id, "--engine=" + engine}
-	display = append([]string(nil), argv...)
-	// DSN (có thể kèm mật khẩu) đi qua biến môi trường của tiến trình con, không qua argv: argv đọc được
-	// bằng ps bởi mọi user trên máy. Không ghi vào job record/audit.
-	secretEnv = append(secretEnv, "STRAND_PROMOTE_TARGET_DSN="+target)
-	display = append(display, "--target=<env>")
-	if fence != "" {
-		secretEnv = append(secretEnv, "STRAND_PROMOTE_FENCE_DSN="+fence)
-		display = append(display, "--fence=<env>")
-	}
+	argv = append([]string{"promote", "-c", p.ConfigPath, "--pipeline=" + id, "--engine=" + engine}, conn...)
+	display = append([]string{"promote", "-c", p.ConfigPath, "--pipeline=" + id, "--engine=" + engine}, connDisplay...)
 	opts = map[string]string{}
 	add := func(flag string, val string) {
 		argv = append(argv, "--"+flag+"="+val)
@@ -638,14 +693,9 @@ func rollbackArgs(p *Pipeline, a map[string]string, force bool) (argv, display, 
 	if p.Cfg == nil {
 		return nil, nil, nil, nil, BadRequest("pipeline config is not readable: %s", p.CfgErr)
 	}
-	target, fence := strings.TrimSpace(a["target_dsn"]), strings.TrimSpace(a["fence_dsn"])
-	for _, d := range []struct{ n, v string }{{"target_dsn", target}, {"fence_dsn", fence}} {
-		if d.v == "" {
-			return nil, nil, nil, nil, BadRequest("%s is required: rollback holds the target read-only and lifts the fence of the source", d.n)
-		}
-		if len(d.v) > 4096 || strings.IndexFunc(d.v, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
-			return nil, nil, nil, nil, BadRequest("%s has invalid characters", d.n)
-		}
+	conn, connDisplay, secretEnv, err := promoteConnArgs(a)
+	if err != nil {
+		return nil, nil, nil, nil, err
 	}
 	id := p.Cfg.Name
 	if id == "" {
@@ -656,9 +706,8 @@ func rollbackArgs(p *Pipeline, a map[string]string, force bool) (argv, display, 
 	case "postgres", "postgresql", "pg":
 		engine = "pg"
 	}
-	argv = []string{"promote", "rollback", "-c", p.ConfigPath, "--pipeline=" + id, "--engine=" + engine}
-	display = append(append([]string(nil), argv...), "--target=<env>", "--fence=<env>")
-	secretEnv = []string{"STRAND_PROMOTE_TARGET_DSN=" + target, "STRAND_PROMOTE_FENCE_DSN=" + fence}
+	argv = append([]string{"promote", "rollback", "-c", p.ConfigPath, "--pipeline=" + id, "--engine=" + engine}, conn...)
+	display = append([]string{"promote", "rollback", "-c", p.ConfigPath, "--pipeline=" + id, "--engine=" + engine}, connDisplay...)
 	opts = map[string]string{}
 	for _, o := range []struct{ key, flag string }{{"app_role", "app-role"}, {"schemas", "schemas"}, {"source_app_roles", "source-app-roles"}} {
 		v := strings.TrimSpace(a[o.key])
@@ -755,12 +804,16 @@ type wizardView struct {
 	Rollback *promote.RollbackReport `json:"rollback,omitempty"`
 	PlanInfo string                  `json:"promote_state,omitempty"`
 	Engine   string                  `json:"engine,omitempty"`
-	Opts     map[string]string       `json:"opts"`
-	Name     string                  `json:"-"`
-	View     PipelineView            `json:"-"`
-	Ctl      Controls                `json:"-"`
-	Head     HeadInfo                `json:"-"`
-	Can      map[string]bool         `json:"can"` // action nào hợp lệ ở bước hiện tại (UI)
+	// Promote: where the pipeline's own connections lead (user@host:port/db, no password). Promote and
+	// rollback use them unless the wizard gives a full DSN.
+	TargetConn string            `json:"target_connection,omitempty"`
+	SourceConn string            `json:"source_connection,omitempty"`
+	Opts       map[string]string `json:"opts"`
+	Name       string            `json:"-"`
+	View       PipelineView      `json:"-"`
+	Ctl        Controls          `json:"-"`
+	Head       HeadInfo          `json:"-"`
+	Can        map[string]bool   `json:"can"` // action nào hợp lệ ở bước hiện tại (UI)
 }
 
 const decisionMarker = "=== PROMOTE NEEDS OPERATOR DECISION ==="
@@ -834,6 +887,10 @@ func (s *Server) wizardView(ctx context.Context, p *Pipeline, kind string) (wiza
 	}
 	if p.Cfg != nil {
 		v.Engine = p.Cfg.Source.Kind + " to " + p.Cfg.Target.Kind
+		if kind == "promote" {
+			v.TargetConn, v.SourceConn = promoteConnSummary(p.Cfg.Target.Kind, p.Cfg.Target.DSN, p.Cfg.Target.DSNEnv, p.Cfg.Target.Host, p.Cfg.Target.Port, p.Cfg.Target.User, p.Cfg.Target.Database, p.Cfg.Target.SSHTunnel != nil),
+				promoteConnSummary(p.Cfg.Source.Kind, p.Cfg.Source.DSN, p.Cfg.Source.DSNEnv, p.Cfg.Source.Host, p.Cfg.Source.Port, p.Cfg.Source.User, p.Cfg.Source.Database, p.Cfg.Source.SSHTunnel != nil)
+		}
 	}
 	if st != nil && st.JobID != "" && s.jobRunner() != nil {
 		if j, ok := s.jobRunner().Get(st.JobID); ok {

@@ -25,6 +25,8 @@ var (
 	rollbackSchemas        []string
 	rollbackSourceAppRoles []string
 	rollbackForce          bool
+	rollbackTargetFromCfg  bool
+	rollbackFenceFromCfg   bool
 )
 
 // strand promote rollback: undo a promote whose target took no writes (spec: promote rollback decision
@@ -46,19 +48,32 @@ Stop the application's writes to the target (and point it back to the source) be
 			if rollbackFenceDSN == "" {
 				rollbackFenceDSN = os.Getenv(envPromoteFenceDSN)
 			}
-			if err := normalizeDSNFlags(&rollbackTargetDSN, &rollbackFenceDSN); err != nil {
-				return err
-			}
-			if rollbackTargetDSN == "" || rollbackFenceDSN == "" {
-				return exitcode.New(exitcode.ErrBinlogConfigInvalid, exitcode.InvalidSyntax,
-					"rollback needs --target and --fence (the source whose fence is lifted)", nil)
-			}
-			targetEndpoint, fenceEndpoint := rollbackTargetDSN, rollbackFenceDSN
+			var pcfg *config.Config
 			if cfgPath != "" {
 				c, err := config.LoadFile(cfgPath)
 				if err != nil {
 					return err
 				}
+				pcfg = c
+			}
+			if err := resolvePromoteEndpoints(pcfg,
+				promoteEndpointSpec{"target", &rollbackTargetDSN, rollbackTargetFromCfg, envPromoteTargetUser, envPromoteTargetPassword},
+				promoteEndpointSpec{"fence", &rollbackFenceDSN, rollbackFenceFromCfg, envPromoteFenceUser, envPromoteFencePassword},
+			); err != nil {
+				return err
+			}
+			if err := normalizeDSNFlags(&rollbackTargetDSN, &rollbackFenceDSN); err != nil {
+				return err
+			}
+			if rollbackTargetDSN == "" || rollbackFenceDSN == "" {
+				return exitcode.New(exitcode.ErrBinlogConfigInvalid, exitcode.InvalidSyntax,
+					"rollback needs --target and --fence (the source whose fence is lifted), or --target-from-config and --fence-from-config", nil)
+			}
+			targetIsPG := isPGDSN(rollbackTargetDSN) || (rollbackTargetFromCfg && isPGConnKind(pcfg.Target.Kind))
+			fenceIsPG := isPGDSN(rollbackFenceDSN) || (rollbackFenceFromCfg && isPGConnKind(pcfg.Source.Kind))
+			targetEndpoint, fenceEndpoint := rollbackTargetDSN, rollbackFenceDSN
+			if pcfg != nil {
+				c := pcfg
 				if !cmd.Flags().Changed("pipeline") {
 					rollbackPipelineID = c.Name
 				} else if rollbackPipelineID != c.Name {
@@ -88,7 +103,7 @@ Stop the application's writes to the target (and point it back to the source) be
 			}
 
 			engine := strings.ToLower(strings.TrimSpace(rollbackEngine))
-			isPG := engine == "pg" || engine == "postgres" || engine == "postgresql" || (engine == "auto" && isPGDSN(rollbackTargetDSN))
+			isPG := engine == "pg" || engine == "postgres" || engine == "postgresql" || (engine == "auto" && targetIsPG)
 			logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 
 			var tgt promote.TargetDriver
@@ -117,7 +132,7 @@ Stop the application's writes to the target (and point it back to the source) be
 			}
 
 			var src promote.SourceDriver
-			if isPGDSN(fenceEndpoint) {
+			if fenceIsPG {
 				db, err := config.OpenSQL("pgx", fenceEndpoint)
 				if err != nil {
 					return exitcode.New(exitcode.ErrBinlogConfigInvalid, exitcode.InvalidSyntax, fmt.Sprintf("invalid --fence DSN: %v", err), err)
@@ -175,6 +190,8 @@ Stop the application's writes to the target (and point it back to the source) be
 	}
 	cmd.Flags().StringVar(&rollbackTargetDSN, "target", "", "DSN of the target, a promote account (or env "+envPromoteTargetDSN+")")
 	cmd.Flags().StringVar(&rollbackFenceDSN, "fence", "", "DSN of the source whose fence is lifted (or env "+envPromoteFenceDSN+")")
+	cmd.Flags().BoolVar(&rollbackTargetFromCfg, "target-from-config", false, "Use the target connection of the config (-c); the account comes from "+envPromoteTargetUser+"/"+envPromoteTargetPassword+" when set")
+	cmd.Flags().BoolVar(&rollbackFenceFromCfg, "fence-from-config", false, "Use the source connection of the config (-c); the account comes from "+envPromoteFenceUser+"/"+envPromoteFencePassword+" when set")
 	cmd.Flags().StringVar(&rollbackPipelineID, "pipeline", "default", "pipeline name (default: name in -c)")
 	cmd.Flags().StringVar(&rollbackEngine, "engine", "auto", "target engine: mysql | pg | auto (from the DSN)")
 	cmd.Flags().StringVar(&rollbackAppRole, "app-role", "app_rw", "PostgreSQL target: application role held read-only again")
