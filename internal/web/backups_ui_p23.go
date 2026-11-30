@@ -488,6 +488,11 @@ func (s *Server) enrichJobViews(ctx context.Context, views []backupJobView) {
 
 // ---- legacy job -> connection ----
 
+// convertConnectionRequest is the body of turning a job's inline connection into a saved connection.
+type convertConnectionRequest struct {
+	Name string `json:"name"`
+}
+
 // apiBackupJobConvertConnection turns the inline connection of a legacy built-in job into a saved
 // connection (environment-mode: the job already names its password variable) and points the job at it.
 // Admin only (the fail-closed RBAC default for a write route); audited; no secret is read or returned.
@@ -495,9 +500,7 @@ func (s *Server) apiBackupJobConvertConnection(w http.ResponseWriter, r *http.Re
 	if !s.needDB(w) {
 		return
 	}
-	var req struct {
-		Name string `json:"name"`
-	}
+	var req convertConnectionRequest
 	if r.ContentLength != 0 && !decodeStrict(w, r, &req) {
 		return
 	}

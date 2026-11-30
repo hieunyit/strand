@@ -82,7 +82,7 @@ func (s *Server) openAPIDocument() map[string]any {
 		case rt.Response != nil && status != http.StatusNoContent:
 			ok["content"] = map[string]any{"application/json": map[string]any{"schema": g.schemaOf(reflect.TypeOf(rt.Response))}}
 		}
-		if status == http.StatusAccepted {
+		if _, job := rt.Response.(v2JobAccepted); job && status == http.StatusAccepted {
 			ok["headers"] = map[string]any{"Location": map[string]any{"description": "the job: /api/v2/jobs/{id}", "schema": map[string]any{"type": "string"}}}
 		}
 		responses := map[string]any{strconv.Itoa(status): ok}

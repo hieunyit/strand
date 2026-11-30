@@ -367,16 +367,19 @@ func (s *Server) closeTunnels() {
 	}
 }
 
+// tunnelOpenRequest is the body of opening an SSH tunnel.
+type tunnelOpenRequest struct {
+	SSH          string `json:"ssh" doc:"Bastion host:port"`
+	User         string `json:"user"`
+	Remote       string `json:"remote" doc:"Database host:port as seen from the bastion"`
+	Listen       string `json:"listen" doc:"Local listen address (loopback)"`
+	IdentityFile string `json:"identity_file"`
+	KnownHosts   string `json:"known_hosts"`
+	Profile      string `json:"profile"`
+}
+
 func (s *Server) apiTunnelOpen(w http.ResponseWriter, r *http.Request, sess *Session) {
-	var req struct {
-		SSH          string `json:"ssh"`
-		User         string `json:"user"`
-		Remote       string `json:"remote"`
-		Listen       string `json:"listen"`
-		IdentityFile string `json:"identity_file"`
-		KnownHosts   string `json:"known_hosts"`
-		Profile      string `json:"profile"`
-	}
+	var req tunnelOpenRequest
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
@@ -512,10 +515,13 @@ func (s *Server) pageTunnelStop(w http.ResponseWriter, r *http.Request, sess *Se
 
 // ---- Spool Inspect Handlers ----
 
+// spoolInspectRequest is the body of a spool inspection.
+type spoolInspectRequest struct {
+	Pipeline string `json:"pipeline"`
+}
+
 func (s *Server) apiSpoolInspect(w http.ResponseWriter, r *http.Request, sess *Session) {
-	var req struct {
-		Pipeline string `json:"pipeline"`
-	}
+	var req spoolInspectRequest
 	if !decodeStrict(w, r, &req) {
 		return
 	}
@@ -769,11 +775,14 @@ func (s *Server) stopArchive(r *http.Request, id string) error {
 	return s.auditSensitive(r, "archive.stop", map[string]any{"pipeline": j.Pipeline, "job_id": id}, "ok")
 }
 
+// archiveStartRequest is the body of starting a CDC archive.
+type archiveStartRequest struct {
+	Pipeline string `json:"pipeline"`
+	To       string `json:"to" doc:"Archive destination"`
+}
+
 func (s *Server) apiArchiveStart(w http.ResponseWriter, r *http.Request, _ *Session) {
-	var req struct {
-		Pipeline string `json:"pipeline"`
-		To       string `json:"to"`
-	}
+	var req archiveStartRequest
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
@@ -786,10 +795,13 @@ func (s *Server) apiArchiveStart(w http.ResponseWriter, r *http.Request, _ *Sess
 	writeJSON(w, http.StatusAccepted, map[string]any{"running": true, "job_id": j.ID, "pipeline": j.Pipeline})
 }
 
+// archiveStopRequest is the body of stopping a CDC archive.
+type archiveStopRequest struct {
+	JobID string `json:"job_id"`
+}
+
 func (s *Server) apiArchiveStop(w http.ResponseWriter, r *http.Request, _ *Session) {
-	var req struct {
-		JobID string `json:"job_id"`
-	}
+	var req archiveStopRequest
 	if r.Body != nil {
 		_ = readJSON(r, &req)
 	}

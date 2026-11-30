@@ -1326,8 +1326,10 @@ func (s *Server) pageTunnel(w http.ResponseWriter, r *http.Request, sess *Sessio
 	s.renderTunnel(w, sess, view)
 }
 
-func (s *Server) renderTunnel(w http.ResponseWriter, sess *Session, view tunnelView) {
+// activeTunnels lists the open tunnels (closed ones are skipped).
+func (s *Server) activeTunnels() []tunnelItem {
 	s.tunnelMu.Lock()
+	defer s.tunnelMu.Unlock()
 	list := make([]tunnelItem, 0, len(s.tunnels))
 	for _, t := range s.tunnels {
 		if t.Forward == nil {
@@ -1339,8 +1341,11 @@ func (s *Server) renderTunnel(w http.ResponseWriter, sess *Session, view tunnelV
 			list = append(list, t.Item)
 		}
 	}
-	s.tunnelMu.Unlock()
-	view.Tunnels = list
+	return list
+}
+
+func (s *Server) renderTunnel(w http.ResponseWriter, sess *Session, view tunnelView) {
+	view.Tunnels = s.activeTunnels()
 
 	s.render(w, "tunnel", sess, pageData{
 		Title:  "SSH Tunnels",

@@ -176,8 +176,8 @@ func TestAPIv2OpsPromote(t *testing.T) {
 
 	n := len(e.fakeCalls())
 	for _, b := range []string{
-		`{` + dsns + `}`,                                     // run without confirm
-		`{` + dsns + `,"confirm":"wrong"}`,                   // wrong name
+		`{` + dsns + `}`,                                       // run without confirm
+		`{` + dsns + `,"confirm":"wrong"}`,                     // wrong name
 		`{"fence_dsn":"` + leakFence + `","confirm":"orders"}`, // no target
 	} {
 		if resp, body := e.v2Post(c, csrf, "/pipelines/orders/promote/run", b); resp.StatusCode != 400 || strings.Contains(body, "Leaky") {

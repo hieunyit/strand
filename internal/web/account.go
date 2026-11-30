@@ -296,11 +296,14 @@ func (s *Server) apiAccountGet(w http.ResponseWriter, r *http.Request, sess *Ses
 	writeJSON(w, http.StatusOK, map[string]any{"user": u})
 }
 
+// accountPasswordRequest is the body of changing one's own password.
+type accountPasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
 func (s *Server) apiAccountChangePassword(w http.ResponseWriter, r *http.Request, sess *Session) {
-	var body struct {
-		CurrentPassword string `json:"current_password"`
-		NewPassword     string `json:"new_password"`
-	}
+	var body accountPasswordRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return

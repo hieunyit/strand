@@ -385,11 +385,14 @@ func (s *Server) apiUserGet(w http.ResponseWriter, r *http.Request, _ *Session) 
 	writeJSON(w, http.StatusOK, map[string]any{"user": u})
 }
 
+// userRoleRequest is the body of a role change.
+type userRoleRequest struct {
+	Role store.Role `json:"role" doc:"viewer, operator or admin"`
+}
+
 func (s *Server) apiUserSetRole(w http.ResponseWriter, r *http.Request, sess *Session) {
 	username := r.PathValue("username")
-	var body struct {
-		Role store.Role `json:"role"`
-	}
+	var body userRoleRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
@@ -469,6 +472,11 @@ func (s *Server) apiUserEnable(w http.ResponseWriter, r *http.Request, sess *Ses
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// userPasswordRequest is the body of an admin password reset.
+type userPasswordRequest struct {
+	Password string `json:"password" doc:"New password (password policy applies). Empty: a password is generated and returned once as generated_password."`
+}
+
 func (s *Server) apiUserResetPassword(w http.ResponseWriter, r *http.Request, sess *Session) {
 	username := r.PathValue("username")
 	ctx, cancel := dbCtx()
@@ -480,9 +488,7 @@ func (s *Server) apiUserResetPassword(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 
-	var body struct {
-		Password string `json:"password"`
-	}
+	var body userPasswordRequest
 	_ = json.NewDecoder(r.Body).Decode(&body)
 
 	pw := body.Password

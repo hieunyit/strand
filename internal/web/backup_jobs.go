@@ -552,13 +552,16 @@ func (s *Server) apiBackupJobGet(w http.ResponseWriter, r *http.Request, _ *Sess
 	writeJSON(w, http.StatusOK, out)
 }
 
+// backupJobRequest is the body of creating or replacing a backup job.
+type backupJobRequest struct {
+	backup.Job
+	EncryptionMode string `json:"encryption_mode"`
+}
+
 // decodeBackupJob decodes a job body strictly and also reports which top-level fields the request carried
 // (a policy-managed field the client omitted keeps following the policy).
 func (s *Server) decodeBackupJob(w http.ResponseWriter, r *http.Request) (backup.Job, map[string]bool, string, bool) {
-	var bodyJob struct {
-		backup.Job
-		EncryptionMode string `json:"encryption_mode"`
-	}
+	var bodyJob backupJobRequest
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid backup job JSON")

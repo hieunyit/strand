@@ -403,13 +403,16 @@ func (s *Server) apiRuleCreate(w http.ResponseWriter, r *http.Request, _ *Sessio
 	}
 }
 
+// ruleUpdateRequest is the body of enabling or disabling a notification rule.
+type ruleUpdateRequest struct {
+	Enabled *bool `json:"enabled"`
+}
+
 func (s *Server) apiRuleUpdate(w http.ResponseWriter, r *http.Request, _ *Session) {
 	if !s.needDB(w) {
 		return
 	}
-	var req struct {
-		Enabled *bool `json:"enabled"`
-	}
+	var req ruleUpdateRequest
 	if !decodeStrict(w, r, &req) {
 		return
 	}

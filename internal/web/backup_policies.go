@@ -373,14 +373,17 @@ func schedulePreview(sc backup.Schedule, after time.Time, n int) ([]previewRun, 
 	return out, nil
 }
 
+// schedulePreviewRequest is the body of a schedule preview.
+type schedulePreviewRequest struct {
+	backup.Schedule
+	Count int        `json:"count" doc:"Number of run times to list"`
+	After *time.Time `json:"after"`
+}
+
 // apiSchedulePreview returns the next runs of a schedule in its time zone (the UI shows it under the
 // schedule field). Body: the schedule object, optionally with "count" (1-20, default 5) and "after".
 func (s *Server) apiSchedulePreview(w http.ResponseWriter, r *http.Request, _ *Session) {
-	var req struct {
-		backup.Schedule
-		Count int        `json:"count"`
-		After *time.Time `json:"after"`
-	}
+	var req schedulePreviewRequest
 	if !decodeStrict(w, r, &req) {
 		return
 	}

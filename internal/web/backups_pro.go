@@ -222,13 +222,16 @@ func decodeStrict(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+// legalHoldRequest is the body of setting or clearing a legal hold.
+type legalHoldRequest struct {
+	Hold bool `json:"hold"`
+}
+
 func (s *Server) apiBackupLegalHold(w http.ResponseWriter, r *http.Request, _ *Session) {
 	if !s.needDB(w) {
 		return
 	}
-	var req struct {
-		Hold bool `json:"hold"`
-	}
+	var req legalHoldRequest
 	if !decodeStrict(w, r, &req) {
 		return
 	}
@@ -291,13 +294,16 @@ func (s *Server) apiBackupVerifyOne(w http.ResponseWriter, r *http.Request, _ *S
 	writeJSON(w, http.StatusAccepted, map[string]any{"process_id": pid})
 }
 
+// backupCopyRequest is the body of copying a restore point.
+type backupCopyRequest struct {
+	Repository string `json:"repository" doc:"Destination repository id"`
+}
+
 func (s *Server) apiBackupCopy(w http.ResponseWriter, r *http.Request, _ *Session) {
 	if !s.needDB(w) {
 		return
 	}
-	var req struct {
-		Repository string `json:"repository"`
-	}
+	var req backupCopyRequest
 	if !decodeStrict(w, r, &req) {
 		return
 	}

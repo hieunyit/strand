@@ -2,7 +2,7 @@
 
 Cập nhật: 2026-11-30.
 
-API v2 (`/api/v2`) là API chuẩn của Strand Web: mọi thao tác trên UI và các lệnh quản trị của CLI đều làm được qua API (đã có: token, pipeline, vòng đời, trạng thái, job, thao tác vận hành, schema, objects, repair, promote; các nhóm còn lại xem mục 7). `/api/v1` vẫn chạy cho script cũ ([WEB-API.md](WEB-API.md)) nhưng không thêm tính năng mới.
+API v2 (`/api/v2`) là API chuẩn của Strand Web: mọi thao tác trên UI và các lệnh quản trị của CLI đều làm được qua API (đã có: token, pipeline, vòng đời, trạng thái, job, thao tác vận hành, schema, objects, repair, promote, backup, người dùng, tài khoản, settings, tunnel, archive, công cụ; còn lại xem mục 7). `/api/v1` vẫn chạy cho script cũ ([WEB-API.md](WEB-API.md)) nhưng không thêm tính năng mới.
 
 - **Tài liệu tương tác (Swagger UI):** `https://<strand-web>/api/docs` (cần đăng nhập). Bấm **Authorize**, dán API token, rồi "Try it out" để gọi thật với quyền của token.
 - **Spec OpenAPI 3.1:** `GET /api/v2/openapi.json`. Dùng với Postman, Insomnia, hoặc sinh client (`openapi-generator`). Spec được sinh từ chính bảng route trong code nên luôn khớp với server đang chạy.
@@ -128,6 +128,22 @@ Hai quy trình nhiều bước, giống trang Repair và Promote. `GET` trả b�
 
 Body của plan/run/failover: `target_dsn`, `fence_dsn` (bỏ được khi failover), `catchup_timeout`, `fence_timeout`, `peak_rate`, `sync_interval`, `app_role`, `source_app_roles`, `schemas`, `objects_post`, `override_sequences` (`{"public.orders_id_seq": 123456}`). DSN chỉ được chuyển vào biến môi trường của job: không nằm trong argv, bản ghi job, audit hay response.
 
+## 3b. Backup, người dùng, settings, công cụ
+
+Các route này chạy đúng handler của `/api/v1` (cùng kiểm tra, audit, dữ liệu), trả lỗi theo định dạng v2, và **quyền của mỗi route là quyền của route `/api/v1` tương ứng**. Danh sách nằm trong `items`; các trường phụ của v1 vẫn giữ (ví dụ `events` của notification rules, `overridable_fields` của policies). Danh sách nhỏ phân trang bằng `limit`/`cursor` như mục 2; `/backups` và `/backup-activity` tự phân trang với `next_cursor` của chúng. Thân response của từng mục giữ nguyên như v1.
+
+| Nhóm | Endpoint | Ghi chú quyền |
+| --- | --- | --- |
+| Backup jobs | `GET`/`POST /backup-jobs`, `GET`/`PUT`/`DELETE /backup-jobs/{id}`, `GET /backup-jobs/{id}/runs`, `POST /backup-jobs/{id}/start\|stop\|run\|verify\|prune\|retention-preview\|convert-connection`, `POST /backup-runs/{id}/cancel` | xem: viewer; chạy, bật/tắt lịch, verify, xem trước retention, hủy: operator; prune, tạo/sửa/xóa: admin |
+| Restore point | `GET /backups`, `/backups/summary`, `/backups/{id}`, `/status`, `/checks`, `/manifest`; `POST /backups/{id}/legal-hold\|verify\|copy`; `DELETE /backups/{id}`; `POST /backup-restores` | verify: operator; operator chỉ xóa được restore point chưa hoàn tất; legal hold, copy, restore: admin |
+| Kết nối, repository, policy | `/backup-connections`, `/backup-repositories`, `/backup-policies` (CRUD, `POST .../test`, `POST /backup-policies/{id}/preview`), `POST /backup-schedules/preview` | test kết nối/repository: operator; tạo/sửa/xóa: admin |
+| Thông báo | `/backup-notify-channels` (CRUD, `POST .../{id}/test`), `/backup-notify-rules` (`GET`, `POST`, `PUT` bật/tắt, `DELETE`) | admin |
+| Báo cáo | `GET /backup-rpo`, `/backup-reports/compliance` (`.csv`), `/backup-tools`, `/backup-keys`, `/backup-activity` | tools, keys, activity: admin |
+| Người dùng | `GET`/`POST /users`, `GET`/`DELETE /users/{username}`, `PUT /users/{username}/role`, `POST /users/{username}/disable\|enable\|reset-password`, `DELETE /users/{username}/tokens` | admin; admin cuối cùng không bị hạ quyền/tắt/xóa được |
+| Tài khoản | `GET /account`, `POST /account/password`, `GET /account/sessions`, `POST /account/sessions/signout-others` | mọi người dùng |
+| Settings | `GET`/`PUT /settings`, `GET /overview`, `GET /config/schema` | settings: admin |
+| Công cụ | `GET`/`POST /tunnels`, `DELETE /tunnels/{id}`, `POST /archive/start\|stop`, `POST /tools/spool-inspect`, `POST /connections/test`, `POST /source/databases` | tunnel, archive, spool: admin; test kết nối: operator |
+
 ## 4. Job
 
 | Endpoint | Quyền | Việc |
@@ -172,7 +188,7 @@ curl -s "${H[@]}" $STRAND/api/v2/jobs/$JOB | jq .job.exit_code
 
 - **Giai đoạn 1 (xong):** khung v2, Swagger, API token, pipeline, vòng đời, trạng thái, job.
 - **Giai đoạn 2 (xong):** throttle, snapshot add, checkpoint rewind, doctor/plan/verify (cả MongoDB), schema, objects, export, promote (và rollback), repair.
-- **Giai đoạn 3:** backup, người dùng, settings, tunnel, archive, tools.
+- **Giai đoạn 3 (xong):** backup, người dùng, tài khoản, settings, tunnel, archive, tools.
 - **Giai đoạn 4:** seed qua API, header `Deprecation` trên `/api/v1`.
 
 Những việc vẫn cần CLI trên máy chủ: cài đặt (`scripts/install.sh`, `strand web init`), khôi phục khi không còn admin (`strand web user enable`), và tiến trình `strand sync` (API điều khiển nó).
