@@ -289,6 +289,7 @@ groups:
         expr: strand_lag_seconds{phase="synced"} > 5      # = lag_slo của pipeline
         for: 5m
       - alert: StrandRetentionRisk
+        # NaN khi không đo (ngoài bootstrap) nên không báo; giá trị âm (đã purge) vẫn báo
         expr: strand_retention_headroom_seconds < 3600
       - alert: StrandVerifyMismatch
         expr: increase(strand_verify_mismatch_total[15m]) > 0

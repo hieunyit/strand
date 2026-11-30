@@ -19,8 +19,9 @@ groups:
         annotations:
           summary: "{{ $labels.pipeline }}: lag {{ $value | humanizeDuration }} above lag_slo"
       - alert: StrandRetentionRisk
-        # Only set during the initial copy (0 outside it): the source may purge binlog/WAL not read yet.
-        expr: strand_retention_headroom_seconds > 0 and strand_retention_headroom_seconds < 3600
+        # NaN where not measured (MySQL: outside the initial copy), so this stays quiet; a negative value
+        # (logs still needed were already purged) fires. Do not add "> 0": it would hide that case.
+        expr: strand_retention_headroom_seconds < 3600
         labels: { severity: page }
         annotations:
           summary: "{{ $labels.pipeline }}: {{ $value | humanizeDuration }} before the source purges logs still needed"

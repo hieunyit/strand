@@ -1399,7 +1399,7 @@ Các trần trên tính theo kích thước dữ liệu; RSS thực tế khoản
 | `strand_spool_bytes`, `strand_spool_capacity_bytes` | pipeline, tier | Spool đang dùng / trần |
 | `strand_snapshot_ranges` | pipeline, table, state | Số range snapshot theo trạng thái |
 | `strand_seed_progress_ratio` | pipeline, table | Tiến độ bootstrap từng bảng (0..1) |
-| `strand_retention_headroom_seconds` | pipeline | Source MySQL, chỉ trong bootstrap: thời gian còn lại trước khi binlog cần đọc bị xóa |
+| `strand_retention_headroom_seconds` | pipeline | Source MySQL, chỉ trong bootstrap: thời gian còn lại trước khi binlog cần đọc bị xóa (âm: đã bị xóa). Ngoài bootstrap là NaN |
 | `strand_verify_mismatch_total`, `strand_verify_unverifiable_hot_total` | pipeline, table | Row lệch / row quá nóng khi verify |
 | `strand_verify_incomplete_total` | pipeline | Lần verify (sau seed hoặc `--mode delta`) kết thúc incomplete: vượt giới hạn ghi khóa, lỗi mã hóa khóa, bảng không verify theo khóa được, hoặc verify sau seed không chạy xong |
 | `strand_fenced_total` | pipeline | Số lần bị instance khác thay thế |
@@ -1445,7 +1445,7 @@ Mẫu sẵn trong repo:
 Cảnh báo nên đặt:
 
 - Lag vượt `lag_slo` kéo dài.
-- `retention_headroom` sắp về 0 (chỉ có giá trị trong bootstrap; ngoài bootstrap gauge bằng 0).
+- `retention_headroom` sắp về 0 hoặc âm: `strand_retention_headroom_seconds < 3600` (ngoài bootstrap gauge là NaN nên rule không báo; đừng thêm `> 0`, sẽ bỏ sót trường hợp đã bị xóa).
 - p95 apply batch hoặc COMMIT tăng kéo dài; writer phải chờ kết nối target (`go_sql_wait_duration_seconds_total`).
 - Governor chạm hard limit lâu trong khi lag tăng.
 - Spool trên 80% trần.

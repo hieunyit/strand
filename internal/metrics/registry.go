@@ -192,7 +192,7 @@ func NewMetrics(reg *prometheus.Registry) *Metrics {
 
 		RetentionHeadroomSeconds: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "strand_retention_headroom_seconds",
-			Help: "Khoảng an toàn retention log của source trước khi bị purge tính bằng giây.",
+			Help: "Khoảng an toàn retention log của source trước khi bị purge tính bằng giây (âm: đã bị purge; NaN: không đo, ví dụ ngoài bootstrap).",
 		}, []string{"pipeline"}),
 
 		VerifyMismatchTotal: prometheus.NewCounterVec(prometheus.CounterOpts{

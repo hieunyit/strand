@@ -538,7 +538,7 @@ Metric được expose ở `:9464/metrics` theo định dạng Prometheus, scrap
 | `strand_spool_bytes` | gauge | `tier` (local\|bucket) | Mới |
 | `strand_snapshot_ranges` | gauge | `table`, `state` | Mới |
 | `strand_seed_progress_ratio` | gauge | `table` | Mới |
-| `strand_retention_headroom_seconds` | gauge | — | Mới |
+| `strand_retention_headroom_seconds` | gauge (âm: log cần đọc đã bị purge; NaN: không đo, ví dụ ngoài bootstrap) | — | Mới |
 | `strand_verify_mismatch_total`, `strand_verify_unverifiable_hot_total` | counter | `table` | Mới |
 | `strand_fenced_total` | counter | — | Mới (SG-1) |
 
@@ -548,7 +548,7 @@ Metric được expose ở `:9464/metrics` theo định dạng Prometheus, scrap
 | --- | --- |
 | `StrandCompactionStuck` | `strand_checkpoint_compaction_lag_seconds > 5` trong 1 phút |
 | `StrandLagSLO` | `strand_lag_seconds{phase="synced"} > lag_slo` trong 5 phút |
-| `StrandRetentionRisk` | `strand_retention_headroom_seconds < 3600` |
+| `StrandRetentionRisk` | `strand_retention_headroom_seconds < 3600`. Gauge chỉ có giá trị khi đo được (MySQL: trong bootstrap); ngoài lúc đó là NaN nên rule không báo. Không đổi gauge về 0 hay lọc `> 0`: 0 làm rule báo nhầm, còn `> 0` bỏ sót trường hợp headroom âm |
 | `StrandSpoolNearFull` | `sum(strand_spool_bytes) / spool capacity > 0.8` |
 | `StrandVerifyMismatch` | `increase(strand_verify_mismatch_total[15m]) > 0` |
 | `StrandFenced` | `increase(strand_fenced_total[5m]) > 0` |

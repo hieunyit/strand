@@ -3031,14 +3031,16 @@ func (p *Pipeline) monitor(ctx context.Context) {
 	}
 }
 
-// setRetentionHeadroom: strand_retention_headroom_seconds chỉ có nghĩa trong bootstrap. Ra khỏi bootstrap
-// gauge về 0 (trước đây giữ giá trị cuối của bootstrap, nên alert StrandRetentionRisk báo mãi sau khi
-// bản sao ban đầu đã xong).
+// setRetentionHeadroom: strand_retention_headroom_seconds chỉ có nghĩa trong bootstrap. Ngoài bootstrap
+// (và trước lần đo đầu tiên) gauge là NaN: "không đo", để rule StrandRetentionRisk `< 3600` không báo
+// (NaN < 3600 là false trong PromQL) mà headroom âm (binlog cần đọc đã bị purge) vẫn báo. Trước đây gauge
+// giữ giá trị cuối của bootstrap nên alert báo mãi sau khi bản sao ban đầu đã xong; giá trị 0 thay thế
+// cũng sai vì 0 < 3600.
 func (p *Pipeline) setRetentionHeadroom(phase string, headroom float64, ok bool) {
 	g := p.metrics.RetentionHeadroomSeconds.WithLabelValues(p.id)
 	switch {
 	case phase != "bootstrap":
-		g.Set(0)
+		g.Set(math.NaN())
 	case ok:
 		g.Set(headroom)
 	}
@@ -3131,7 +3133,7 @@ func (p *Pipeline) updateMetrics() {
 	m.FencedTotal.WithLabelValues(p.id).Add(0)
 	m.ApplyTxnTotal.WithLabelValues(p.id).Add(0)
 	m.ApplyRowsTotal.WithLabelValues(p.id).Add(0)
-	m.RetentionHeadroomSeconds.WithLabelValues(p.id)
+	m.RetentionHeadroomSeconds.WithLabelValues(p.id).Set(math.NaN()) // chưa đo: xem setRetentionHeadroom
 	m.GovernorZone.WithLabelValues(p.id)
 	m.GovernorPressure.WithLabelValues(p.id, "replica_lag")
 	m.BreakerOpen.WithLabelValues(p.id)

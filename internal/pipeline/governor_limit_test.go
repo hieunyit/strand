@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -45,8 +46,9 @@ func TestGovernorHardLimitIsTheEffectiveOne(t *testing.T) {
 	}
 }
 
-// strand_retention_headroom_seconds is only meaningful during bootstrap: once synced it drops to 0
-// instead of keeping the last bootstrap value (which kept StrandRetentionRisk firing).
+// strand_retention_headroom_seconds is only meaningful during bootstrap: outside it the gauge is NaN, so
+// the StrandRetentionRisk rule (`< 3600`) stays quiet, instead of keeping the last bootstrap value (which
+// kept the alert firing) or 0 (which fires it too); a negative headroom during bootstrap is kept as is.
 func TestRetentionHeadroomResetsAfterBootstrap(t *testing.T) {
 	p := &Pipeline{id: "rh", metrics: metrics.NewMetrics(prometheus.NewRegistry())}
 	read := func() float64 {
@@ -64,8 +66,12 @@ func TestRetentionHeadroomResetsAfterBootstrap(t *testing.T) {
 	if v := read(); v != 1800 {
 		t.Fatalf("headroom after a failed read %v", v)
 	}
+	p.setRetentionHeadroom("bootstrap", -120, true) // binlog already purged: must stay visible to the alert
+	if v := read(); v != -120 {
+		t.Fatalf("negative headroom %v", v)
+	}
 	p.setRetentionHeadroom("synced", 0, false)
-	if v := read(); v != 0 {
-		t.Fatalf("headroom after bootstrap %v, want 0", v)
+	if v := read(); !math.IsNaN(v) {
+		t.Fatalf("headroom after bootstrap %v, want NaN", v)
 	}
 }
