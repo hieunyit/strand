@@ -189,6 +189,7 @@ func (s *Server) v2BackupRoutes() []v2Route {
 			body(backup.RetentionPolicy{}).describe("Optional body: an edited retention policy to preview instead of the saved one."),
 		r("POST", "/backup-jobs/{id}/convert-connection", "POST /api/v1/backup-jobs/{id}/convert-connection", tJobs, "Save the inline connection of a job as a backup connection", s.apiBackupJobConvertConnection).
 			body(convertConnectionRequest{}),
+		r("GET", "/backup-runs/{id}", "GET /api/v1/backup-runs/{id}", tJobs, "Get a backup run with its step-by-step log", s.apiBackupRunGet),
 		r("POST", "/backup-runs/{id}/cancel", "POST /api/v1/backup-runs/{id}/cancel", tJobs, "Cancel a running backup", s.apiBackupRunCancel),
 
 		r("GET", "/backups", "GET /api/v1/backups", tRPs, "List restore points", nil).list(s.apiBackups, "backups", false).

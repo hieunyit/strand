@@ -56,9 +56,7 @@ func (e *Env) storeLog(ctx context.Context, job backup.Job, repo *Repository, en
 		}
 	}
 	key := repo.Key(safeSegment(job.Source), "archives", safeSegment(job.ID), seg.Name)
-	if enc.Format() == backup.FormatSBK1 {
-		key += ".sbk"
-	}
+	key += backup.FormatExt(enc.Format())
 	rec := backup.Record{ID: seg.ID, Source: job.Source, Engine: job.Engine(), Tool: "strand", Bucket: repo.Bucket, ObjectKey: key,
 		ManifestURI: repo.URI(key), Status: backup.StatusQueued, CreatedAt: e.now(), JobID: job.ID, Repository: repo.ID,
 		Method: seg.Method, Kind: backup.KindLog}
@@ -87,9 +85,7 @@ func (e *Env) storeLog(ctx context.Context, job backup.Job, repo *Repository, en
 	}
 	m.Details["seq"] = strconv.FormatUint(seg.Seq, 10)
 	m.Format, m.PlainBytes, m.PlainSHA256, m.VersionID = res.Format, res.Plain.PlainBytes, res.Plain.PlainSHA256, res.Object.VersionID
-	if enc.Compress {
-		m.Compression = backup.CompressionZstd
-	}
+	m.Compression = enc.Compression()
 	if enc.Key != nil {
 		m.KeyID = enc.Key.ID
 	}

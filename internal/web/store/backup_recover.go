@@ -9,6 +9,9 @@ import (
 // BackupJobExecutionLock names the lock every process holds while it runs a job (scheduled run, Run now,
 // custom wrapper): from BeginBackupJobRun until FinishBackupJobRun. A PostgreSQL advisory lock dies with its
 // session, so a crashed process no longer holds it.
+// RunInterruptedMessage closes the run of a job recovered after its process died.
+const RunInterruptedMessage = "interrupted: the process running this backup stopped (crash, kill or restart) before it finished"
+
 func BackupJobExecutionLock(jobID string) string { return "backup-job-execution:" + jobID }
 
 // RecoverStaleBackupJobRun marks a run of the job that is recorded as running but has no live process

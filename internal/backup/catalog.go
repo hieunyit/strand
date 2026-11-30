@@ -98,7 +98,7 @@ type Record struct {
 	Kind        string `json:"kind,omitempty"`       // full (default), incremental, log
 	ParentID    string `json:"parent_id,omitempty"`  // incremental: the backup it is based on
 	CopyOf      string `json:"copy_of,omitempty"`    // replica in another repository of this backup
-	Format      string `json:"format,omitempty"`     // raw (default) or sbk1 (compressed and/or encrypted)
+	Format      string `json:"format,omitempty"`     // raw (default), sbk1 (compressed and/or encrypted) or gzip (.gz file)
 	Compression string `json:"compression,omitempty"`
 	KeyID       string `json:"key_id,omitempty"` // encryption key id (never the key)
 	PlainBytes  int64  `json:"plain_bytes,omitempty"`
@@ -490,17 +490,21 @@ func validateManaged(r Record) error {
 func validateMeta(m Meta) error {
 	bad := func(reason string) error { return fmt.Errorf("%w: %s", ErrInvalid, reason) }
 	switch m.Format {
-	case "", FormatRaw, FormatSBK1:
+	case "", FormatRaw, FormatSBK1, FormatGzip:
 	default:
-		return bad("format must be raw or sbk1")
+		return bad("format must be raw, sbk1 or gzip")
 	}
-	if m.Compression != "" && m.Compression != CompressionZstd {
-		return bad("compression must be zstd")
+	if !ValidCompression(m.Compression) {
+		return bad("compression must be one of " + strings.Join(Compressions, ", "))
 	}
 	if m.KeyID != "" && !keyIDRE.MatchString(m.KeyID) {
 		return bad("invalid key_id")
 	}
-	if (m.Compression != "" || m.KeyID != "") && m.Format != FormatSBK1 {
+	if m.Format == FormatGzip {
+		if m.Compression != CompressionGzip || m.KeyID != "" {
+			return bad("format gzip is an unencrypted gzip-compressed payload")
+		}
+	} else if (m.Compression != "" || m.KeyID != "") && m.Format != FormatSBK1 {
 		return bad("compressed or encrypted payloads use format sbk1")
 	}
 	if m.PlainBytes < 0 || (m.PlainSHA256 != "" && !sha256RE.MatchString(m.PlainSHA256)) {

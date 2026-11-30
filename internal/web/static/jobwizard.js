@@ -26,7 +26,7 @@
   };
   var TEST_RESTORE_METHODS = ['mysqldump', 'mariadb-dump', 'pg_dump'];
   var OVERRIDABLE = ['schedule', 'window_minutes', 'jitter_seconds', 'retention', 'log_archive', 'log_flush_seconds', 'repository', 'replicate_to', 'compress',
-    'compress_level', 'encrypt', 'verify_every_seconds', 'verify_sample_percent', 'test_restore', 'retry_max', 'retry_backoff_seconds'];
+    'compression', 'compress_level', 'encrypt', 'verify_every_seconds', 'verify_sample_percent', 'test_restore', 'retry_max', 'retry_backoff_seconds'];
 
   var S = {
     step: 1, reached: 1, done: {}, test: null, testConn: '', methodTouched: false, nameTouched: false,
@@ -197,10 +197,10 @@
     if (p.replicate_to && !S.touched.replicate_to) { setv('replicate_to', p.replicate_to); }
     setc('customize', false);
     U.writeSchedule(root, p.schedule); setv('window_minutes', p.window_minutes || 0); setv('jitter_seconds', p.jitter_seconds || 0); U.writeRetention(root, p.retention);
-    setv('compress_level', p.compress_level || 0);
+    setv('compress_level', p.compress_level || 0); setv('compression', p.compression || '');
   }
   function applyCustomDefaults() {
-    setc('log_archive', false); setc('compress', true); setv('encryption_mode', '');
+    setc('log_archive', false); setc('compress', true); setv('compression', ''); setv('encryption_mode', '');
     setv('verify_every', 604800); setc('test_restore', false); setv('retry_max', 0); setc('customize', false);
     U.writeSchedule(root); setv('window_minutes', 240); setv('jitter_seconds', 0);
     U.writeRetention(root, { keep_daily: 7, keep_weekly: 4 });
@@ -388,6 +388,7 @@
     if (want('compress')) { body.compress = chk('compress'); }
     if (!isCustomJob()) { body.encryption_mode = v('encryption_mode'); }
     if (!p) { body.compress_level = n('compress_level'); } else if (n('compress_level') !== (p.compress_level || 0)) { body.compress_level = n('compress_level'); }
+    if (!p) { body.compression = v('compression'); } else if (v('compression') !== (p.compression || '')) { body.compression = v('compression'); }
     if (want('verify_every_seconds')) { body.verify_every_seconds = n('verify_every'); if (body.verify_every_seconds) { body.verify_sample_percent = n('verify_sample'); } }
     if (want('retry_max')) { body.retry_max = n('retry_max'); body.retry_backoff_seconds = body.retry_max > 0 ? n('retry_backoff') : 0; }
     body.bandwidth_kbps = n('bandwidth_kbps');
@@ -521,7 +522,7 @@
       if (v('replicate_to')) { var r2 = repoById(v('replicate_to')); out.push(['Second copy', r2 ? r2.name || r2.id : v('replicate_to')]); }
     }
     out.push(['Encryption', effectiveEncryption() ? 'On' : 'Off']);
-    out.push(['Compression', chk('compress') ? 'On' : 'Off']);
+    out.push(['Compression', chk('compress') ? (v('compression') || 'zstd') + (v('compression') === 'gzip' && !effectiveEncryption() ? ' (standard .gz file)' : '') : 'Off']);
     var ve = n('verify_every');
     out.push(['Verify', ve ? (ve === 86400 ? 'Daily' : ve === 604800 ? 'Weekly' : ve === 2592000 ? 'Monthly' : 'Every ' + Math.round(ve / 60) + ' min') + (chk('test_restore') ? ' + test restore' : '') : 'Never']);
     out.push(['Retries', n('retry_max') ? n('retry_max') + ' with ' + n('retry_backoff') + ' s back-off' : 'None']);
@@ -694,7 +695,7 @@
     U.writeRetention(root, JOB.retention || {}); setv('lock_days', (JOB.retention && JOB.retention.lock_days) || 0);
     setc('customize', !!p && (ov.indexOf('schedule') >= 0 || ov.indexOf('retention') >= 0 || ov.indexOf('window_minutes') >= 0 || ov.indexOf('jitter_seconds') >= 0));
     setc('log_archive', JOB.log_archive); setc('compress', JOB.compress); setv('encryption_mode', p && ov.indexOf('encrypt') < 0 ? 'inherit' : JOB.encrypt ? 'on' : 'off');
-    setv('compress_level', JOB.compress_level || 0); setv('bandwidth_kbps', JOB.bandwidth_kbps || 0);
+    setv('compress_level', JOB.compress_level || 0); setv('compression', JOB.compression || ''); setv('bandwidth_kbps', JOB.bandwidth_kbps || 0);
     setRepo(JOB.repository || ''); setv('replicate_to', JOB.replicate_to || '');
     setv('verify_every', JOB.verify_every_seconds || 0);
     if (JOB.verify_every_seconds && !$$('option', f('verify_every')).some(function (o) { return Number(o.value) === JOB.verify_every_seconds; })) {

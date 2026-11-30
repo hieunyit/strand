@@ -1005,6 +1005,13 @@ func (p *PG) RecoverBackupJobRun(ctx context.Context, id string, expectedUpdated
 		next_run_at=$3 WHERE id=$1`, id, now, next); err != nil {
 		return false, p.wrap(err)
 	}
+	// Its run history row too: the process that would have finished it is gone.
+	if _, err := tx.ExecContext(ctx, `UPDATE backup_runs SET status='interrupted', finished_at=$2,
+		duration=GREATEST(0, (EXTRACT(EPOCH FROM ($2 - started_at)) * 1e9)::bigint), error_message=$3,
+		log = log || $4 WHERE job_id=$1 AND status='running'`, id, now, RunInterruptedMessage,
+		now.UTC().Format("2006-01-02 15:04:05.000")+" "+RunInterruptedMessage+"\n"); err != nil {
+		return false, p.wrap(err)
+	}
 	if err := tx.Commit(); err != nil {
 		return false, p.wrap(err)
 	}

@@ -909,7 +909,9 @@ func (s *Server) backupMaintenanceTick(ctx context.Context) {
 			continue
 		}
 		if j.RunFinishedAt != nil && j.LastRunStatus != "" && j.LastRunStatus != backup.RunStatusRunning {
-			if ok, _ := s.db.st.MarkBackupJobNotified(ctx, j.ID, *j.RunFinishedAt); ok {
+			// An operator's cancel is not a failure to alert on (the operator knows); it is still marked
+			// notified so it is not looked at again.
+			if ok, _ := s.db.st.MarkBackupJobNotified(ctx, j.ID, *j.RunFinishedAt); ok && j.LastRunStatus != backup.RunStatusCancelled {
 				kind := "failure"
 				switch j.LastRunStatus {
 				case backup.RunStatusSucceeded:
@@ -935,6 +937,8 @@ func (s *Server) backupMaintenanceTick(ctx context.Context) {
 			if grace < 5*time.Minute {
 				grace = 5 * time.Minute
 			}
+			// A run may start up to jitter_seconds after its due time, and anywhere inside its window.
+			grace += time.Duration(j.JitterSeconds)*time.Second + time.Duration(j.WindowMinutes)*time.Minute
 			if now.Sub(*j.NextRunAt) > grace {
 				if ok, _ := s.db.st.MarkBackupJobMissed(ctx, j.ID, *j.NextRunAt); ok {
 					go s.notifyBackupEvent(runner.Event{Kind: "missed", Job: j.ID, JobName: j.Name, Source: j.Source, At: now,

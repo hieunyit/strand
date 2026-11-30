@@ -92,17 +92,24 @@ func runManagedBuiltinJob(ctx context.Context, cmd *cobra.Command, st store.Stor
 			return err
 		}
 		_, err = runTrackedBackupJob(lockCtx, st, current, func(runCtx context.Context) error {
+			runLog := backup.RunLogFrom(runCtx)
+			if runLog != nil {
+				env.Log = io.MultiWriter(cmd.OutOrStdout(), runLog)
+				logBackupJobPlan(runLog, current)
+			}
 			if current.ConnectionID != "" {
 				c, ok, err := st.GetBackupConnection(runCtx, current.ConnectionID)
 				if err != nil {
 					return err
 				}
 				if ok && c.SSHTunnel != nil {
+					runLog.Printf("opening SSH tunnel through %s to %s:%d", c.SSHTunnel.Host, current.Conn.Host, current.Conn.Port)
 					addrHost, addrPort, closeTunnel, err := openManagedBackupTunnel(runCtx, st, c)
 					if err != nil {
 						return fmt.Errorf("open ssh tunnel: %w", err)
 					}
 					defer closeTunnel()
+					runLog.Printf("SSH tunnel open: the database is reached at %s:%d", addrHost, addrPort)
 					current.Conn.TLSServerName, current.Conn.Host, current.Conn.Port = current.Conn.Host, addrHost, addrPort
 				}
 			}
@@ -116,16 +123,33 @@ func runManagedBuiltinJob(ctx context.Context, cmd *cobra.Command, st store.Stor
 				BytesWritten: rec.Bytes,
 			})
 			if current.ReplicateTo != "" {
-				if _, err := env.Copy(runCtx, rec, current.ReplicateTo); err != nil {
+				runLog.Printf("copying backup %s to repository %s", rec.ID, current.ReplicateTo)
+				cp, err := env.Copy(runCtx, rec, current.ReplicateTo)
+				if err != nil {
 					return fmt.Errorf("backup %s completed but replication to %s failed: %w", rec.ID, current.ReplicateTo, err)
 				}
+				runLog.Printf("copy %s stored in repository %s", cp.ID, current.ReplicateTo)
 			}
 			if current.Retention.Enabled() {
+				runLog.Printf("applying retention (%s)", retentionSummary(current.Retention))
 				res, err := env.PruneJob(runCtx, current, false)
 				if err != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "retention: %v\n", err)
-				} else if len(res.Expired) > 0 || len(res.Errors) > 0 {
-					fmt.Fprintf(cmd.OutOrStdout(), "retention: expired %d backup(s), %d error(s)\n", len(res.Expired), len(res.Errors))
+					runLog.Printf("retention failed: %v", err)
+				} else {
+					if len(res.Expired) > 0 || len(res.Errors) > 0 {
+						fmt.Fprintf(cmd.OutOrStdout(), "retention: expired %d backup(s), %d error(s)\n", len(res.Expired), len(res.Errors))
+					}
+					runLog.Printf("retention: %d backup(s) expired, %d error(s)", len(res.Expired), len(res.Errors))
+					for _, id := range res.Expired {
+						runLog.Printf("retention: expired %s", id)
+					}
+					for _, id := range res.Skipped {
+						runLog.Printf("retention: %s kept for now (in use by a restore or verification)", id)
+					}
+					for _, e := range res.Errors {
+						runLog.Printf("retention error: %v", e)
+					}
 				}
 			}
 			return nil
@@ -137,6 +161,71 @@ func runManagedBuiltinJob(ctx context.Context, cmd *cobra.Command, st store.Stor
 		}
 		return err
 	})
+}
+
+// logBackupJobPlan writes what a run is about to do: method, server, scope, repository and encoding.
+func logBackupJobPlan(l *backup.RunLog, j backup.Job) {
+	scope := "all databases"
+	if len(j.Conn.Databases) > 0 {
+		scope = "databases " + strings.Join(j.Conn.Databases, ", ")
+	}
+	if j.Method == backup.MethodPGBaseBackup {
+		scope = "whole cluster"
+	}
+	server := fmt.Sprintf("%s:%d", j.Conn.Host, j.Conn.Port)
+	if j.Conn.URIEnv != "" {
+		server = "URI from " + j.Conn.URIEnv
+	}
+	l.Printf("job %s: %s backup of %s (%s) as %s, %s", j.ID, j.Method, j.Source, server, orDash(j.Conn.User), scope)
+	tls := j.Conn.TLSMode
+	if tls == "" {
+		tls = "default"
+	}
+	comp := "off"
+	if j.Compress {
+		comp = backup.CompressionName(j.Compression)
+		if j.CompressLevel > 0 {
+			comp += fmt.Sprintf(" level %d", j.CompressLevel)
+		}
+	}
+	enc := "off"
+	if j.Encrypt {
+		enc = "on (AES-256-GCM)"
+	}
+	bw := "unlimited"
+	if j.BandwidthKBps > 0 {
+		bw = fmt.Sprintf("%d KB/s", j.BandwidthKBps)
+	}
+	l.Printf("repository %s, TLS %s, compression %s, encryption %s, upload bandwidth %s", orDash(j.Repository), tls, comp, enc, bw)
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// retentionSummary is a short description of a retention policy ("keep last 5, daily 7").
+func retentionSummary(r backup.RetentionPolicy) string {
+	var parts []string
+	add := func(n int, what string) {
+		if n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", what, n))
+		}
+	}
+	add(r.KeepLast, "keep last")
+	add(r.KeepHourly, "hourly")
+	add(r.KeepDaily, "daily")
+	add(r.KeepWeekly, "weekly")
+	add(r.KeepMonthly, "monthly")
+	add(r.KeepYearly, "yearly")
+	add(r.KeepWithinDays, "everything within days")
+	add(r.MaxAgeDays, "max age days")
+	if len(parts) == 0 {
+		return "keep everything"
+	}
+	return strings.Join(parts, ", ")
 }
 
 // runManagedBuiltinSchedule is the scheduler loop of a built-in-method job: it runs while the job keeps
@@ -248,15 +337,30 @@ without deleting anything. Legal hold and S3 Object Lock retention always win.`,
 	return cmd
 }
 
-// pushEncoding holds the --compress/--encrypt flags of push and schedule (one command per process).
-var pushEncoding struct {
+// pushEncodingFlags are the --compress/--compression/--encrypt flags of push and schedule.
+type pushEncodingFlags struct {
 	compress, encrypt bool
 	level             int
+	compression       string
+}
+
+// pushEncoding holds the flags (one command per process).
+var pushEncoding pushEncodingFlags
+
+// options are the encoding options of the flags. The key is a placeholder: Format and Compression only
+// depend on whether one is used.
+func (p pushEncodingFlags) options() backup.EncodeOptions {
+	o := backup.EncodeOptions{Compress: p.compress, Algorithm: p.compression, Level: p.level}
+	if p.encrypt {
+		o.Key = &backup.Key{}
+	}
+	return o
 }
 
 func addPushEncodingFlags(cmd *cobra.Command) {
-	cmd.Flags().BoolVar(&pushEncoding.compress, "compress", false, "compress the payload with zstd before upload")
-	cmd.Flags().IntVar(&pushEncoding.level, "compress-level", 0, "zstd level 1 (fastest) - 4 (best); 0 = default")
+	cmd.Flags().BoolVar(&pushEncoding.compress, "compress", false, "compress the payload before upload (algorithm: --compression)")
+	cmd.Flags().StringVar(&pushEncoding.compression, "compression", backup.CompressionZstd, "compression algorithm with --compress: zstd or gzip (an unencrypted gzip payload is a standard .gz file)")
+	cmd.Flags().IntVar(&pushEncoding.level, "compress-level", 0, "compression level 1 (fastest) - 4 (best); 0 = default")
 	cmd.Flags().BoolVar(&pushEncoding.encrypt, "encrypt", false, "encrypt the payload (AES-256-GCM) with the active key of STRAND_BACKUP_ENCRYPTION_KEYS")
 }
 
@@ -268,7 +372,7 @@ func uploadPushPayload(ctx context.Context, obj interface {
 		info, err := obj.Upload(ctx, key, src, size, "")
 		return info, nil, err
 	}
-	opt := backup.EncodeOptions{Compress: pushEncoding.compress, Level: pushEncoding.level}
+	opt := backup.EncodeOptions{Compress: pushEncoding.compress, Algorithm: pushEncoding.compression, Level: pushEncoding.level}
 	if pushEncoding.encrypt {
 		keys, err := backup.LoadKeyring(os.Getenv)
 		if err != nil {
@@ -286,10 +390,7 @@ func uploadPushPayload(ctx context.Context, obj interface {
 	if err != nil {
 		return info, nil, err
 	}
-	m := backup.Meta{Format: backup.FormatSBK1, PlainBytes: st.PlainBytes, PlainSHA256: st.PlainSHA256}
-	if opt.Compress {
-		m.Compression = backup.CompressionZstd
-	}
+	m := backup.Meta{Format: opt.Format(), Compression: opt.Compression(), PlainBytes: st.PlainBytes, PlainSHA256: st.PlainSHA256}
 	if opt.Key != nil {
 		m.KeyID = opt.Key.ID
 	}

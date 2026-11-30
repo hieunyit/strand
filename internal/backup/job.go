@@ -98,15 +98,17 @@ type ConnSpec struct {
 
 // JobOptions are the managed-backup settings of a job (stored as JSON).
 type JobOptions struct {
-	Method        string          `json:"method,omitempty"`
-	Source        string          `json:"source,omitempty"` // source identity recorded in the catalog
-	Conn          ConnSpec        `json:"conn"`
-	Repository    string          `json:"repository,omitempty"`
-	Retention     RetentionPolicy `json:"retention"`
-	Compress      bool            `json:"compress,omitempty"`
-	CompressLevel int             `json:"compress_level,omitempty"`
-	Encrypt       bool            `json:"encrypt,omitempty"`
-	BandwidthKBps int             `json:"bandwidth_kbps,omitempty"` // upload limit, 0 = unlimited
+	Method     string          `json:"method,omitempty"`
+	Source     string          `json:"source,omitempty"` // source identity recorded in the catalog
+	Conn       ConnSpec        `json:"conn"`
+	Repository string          `json:"repository,omitempty"`
+	Retention  RetentionPolicy `json:"retention"`
+	Compress   bool            `json:"compress,omitempty"`
+	// Compression is the algorithm when Compress is set: zstd (default when empty), gzip or lz4.
+	Compression   string `json:"compression,omitempty"`
+	CompressLevel int    `json:"compress_level,omitempty"`
+	Encrypt       bool   `json:"encrypt,omitempty"`
+	BandwidthKBps int    `json:"bandwidth_kbps,omitempty"` // upload limit, 0 = unlimited
 	// FullEvery: physical methods take a full backup every N runs and incrementals in between (0/1 = full).
 	FullEvery int `json:"full_every,omitempty"`
 	// LogArchive runs continuous log archiving (binlog/WAL/oplog) for point-in-time recovery.
@@ -321,6 +323,9 @@ func ValidateJob(j Job) error {
 	}
 	if j.CompressLevel < 0 || j.CompressLevel > 4 {
 		return bad("compress_level must be between 0 and 4")
+	}
+	if !ValidCompression(j.Compression) {
+		return bad("compression must be one of " + strings.Join(Compressions, ", "))
 	}
 	if j.BandwidthKBps < 0 || j.BandwidthKBps > 100<<20 {
 		return bad("bandwidth_kbps is out of range")

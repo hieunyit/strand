@@ -477,6 +477,7 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("GET /backups", s.auth(false, s.pageBackups))
 	mux.Handle("GET /backups/jobs", s.auth(false, s.pageBackupsJobs))
 	mux.Handle("GET /backups/jobs/{id}", s.auth(false, s.pageBackupsJobDetail))
+	mux.Handle("GET /backups/runs/{id}", s.auth(false, s.pageBackupRunDetail))
 	mux.Handle("GET /backups/catalog", s.auth(false, s.pageBackupsCatalog))
 	mux.Handle("GET /backups/catalog/{id}", s.auth(false, s.pageBackupsCatalogDetail))
 	mux.Handle("GET /backups/restore", s.auth(false, s.pageBackupsRestore))
@@ -496,6 +497,7 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("POST /api/v1/backup-jobs/{id}/resume", s.auth(true, s.apiBackupJobStart))
 	mux.Handle("POST /api/v1/backup-jobs/{id}/run", s.auth(true, s.apiBackupJobRun))
 	mux.Handle("POST /api/v1/backup-runs/{id}/cancel", s.auth(true, s.apiBackupRunCancel))
+	mux.Handle("GET /api/v1/backup-runs/{id}", s.auth(true, s.apiBackupRunGet))
 	for _, tab := range []string{"", "tables", "checkpoint", "errors", "config", "logs", "jobs", "schema", "objects"} {
 		tab := tab
 		p := "GET /pipelines/{name}"

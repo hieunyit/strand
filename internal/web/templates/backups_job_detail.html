@@ -58,7 +58,7 @@
         <tr><th>Databases</th><td class="wrap">{{if .Body.Job.Job.Conn.Databases}}{{join .Body.Job.Job.Conn.Databases ", "}}{{else}}Determined by the selected backup method{{end}}</td></tr>
         <tr><th>Next run</th><td>{{if .Body.Job.Job.NextRunAt}}{{ts .Body.Job.Job.NextRunAt}}{{else}}-{{end}}</td></tr>
         <tr><th>Retention</th><td>{{if .Body.Job.Job.Retention.Enabled}}Keep daily: {{.Body.Job.Job.Retention.KeepDaily}}, weekly: {{.Body.Job.Job.Retention.KeepWeekly}}{{else}}Default policy{{end}}</td></tr>
-        <tr><th>Compression</th><td>{{if .Body.Job.Job.Compress}}Enabled (sbk1){{else}}Raw / off{{end}}</td></tr>
+        <tr><th>Compression</th><td>{{if .Body.Job.Job.Compress}}{{or .Body.Job.Job.Compression "zstd"}}{{if and (eq .Body.Job.Job.Compression "gzip") (not .Body.Job.Job.Encrypt)}} (standard .gz file){{end}}{{else}}Raw / off{{end}}</td></tr>
         <tr><th>Encryption</th><td>{{template "job-protection" .Body.Protection}}</td></tr>
       </tbody>
     </table></div>
@@ -119,7 +119,8 @@
           {{end}}
         </td>
         <td class="r nowrap">
-          {{if .LogURL}}<a class="btn small ghost" href="{{.LogURL}}">Process log</a>{{else}}<span class="muted small">Log unavailable</span>{{end}}
+          <a class="btn small ghost" href="/backups/runs/{{.ID}}">Run log</a>
+          {{if .LogURL}}<a class="btn small ghost" href="{{.LogURL}}">Process log</a>{{end}}
           {{if and $.Body.CanWrite (eq .Status "running")}}
           <button type="button" class="btn small danger" data-run-action="cancel" data-id="{{.ID}}">Cancel</button>
           {{end}}
@@ -192,7 +193,7 @@
       <tr><th>Interval</th><td>{{.Body.Job.Job.EverySeconds}} seconds ({{div .Body.Job.Job.EverySeconds 3600}}h)</td></tr>
       <tr><th>Destination bucket</th><td>{{.Body.Job.Job.Bucket}}</td></tr>
       <tr><th>Prefix</th><td>{{.Body.Job.Job.Prefix}}</td></tr>
-      <tr><th>Compression</th><td>{{if .Body.Job.Job.Compress}}Yes{{else}}No{{end}}</td></tr>
+      <tr><th>Compression</th><td>{{if .Body.Job.Job.Compress}}Yes ({{or .Body.Job.Job.Compression "zstd"}}){{else}}No{{end}}</td></tr>
       <tr><th>Encryption</th><td>{{template "job-protection" .Body.Protection}}</td></tr>
       <tr><th>Consecutive failures</th><td>{{.Body.Job.Job.ConsecutiveFailures}}</td></tr>
       <tr><th>Retry max</th><td>{{.Body.Job.Job.RetryMax}}</td></tr>

@@ -28,6 +28,8 @@ type Env struct {
 	Repo func(ctx context.Context, id string) (backup.Repo, bool, error)
 	Keys *backup.Keyring
 	Log  io.Writer
+	// ProgressEvery is how often a running backup logs its progress (default 30s).
+	ProgressEvery time.Duration
 	// Audit records an operation; a failure makes the operation fail (fail-closed).
 	Audit func(ctx context.Context, action, result string, detail map[string]any) error
 	Now   func() time.Time
@@ -97,7 +99,7 @@ func (e *Env) OpenRecordRepository(ctx context.Context, rec backup.Record) (*Rep
 }
 
 func (e *Env) encodeOptions(job backup.Job) (backup.EncodeOptions, error) {
-	opt := backup.EncodeOptions{Compress: job.Compress, Level: job.CompressLevel}
+	opt := backup.EncodeOptions{Compress: job.Compress, Algorithm: job.Compression, Level: job.CompressLevel}
 	if job.Encrypt {
 		if e.Keys == nil || e.Keys.Active == nil {
 			return opt, errors.New("job requires encryption but no key is configured (STRAND_BACKUP_ENCRYPTION_KEYS)")
@@ -133,10 +135,7 @@ func payloadName(method, format string) string {
 	if name == "" {
 		name = "artifact"
 	}
-	if format == backup.FormatSBK1 {
-		name += ".sbk"
-	}
-	return name
+	return name + backup.FormatExt(format)
 }
 
 // RunJob takes one backup with a built-in method and returns its complete catalog record.
@@ -159,6 +158,7 @@ func (e *Env) RunJob(ctx context.Context, job backup.Job) (rec backup.Record, er
 	if err != nil {
 		return backup.Record{}, err
 	}
+	e.logf("repository %s opened: %s", orDefault(repo.ID, "(job bucket)"), repo.URI(""))
 	enc, err := e.encodeOptions(job)
 	if err != nil {
 		return backup.Record{}, err
@@ -186,7 +186,8 @@ func (e *Env) RunJob(ctx context.Context, job backup.Job) (rec backup.Record, er
 	if _, _, err := e.Catalog.UpdateStatus(ctx, id, backup.StatusUploading, nil); err != nil {
 		return fail(err)
 	}
-	e.logf("backup %s: %s %s backup of %s to %s", id, job.Method, kind, job.Source, repo.URI(key))
+	e.logf("backup %s: %s %s backup of %s to %s (format %s%s)", id, job.Method, kind, job.Source, repo.URI(key), enc.Format(),
+		map[bool]string{true: ", compression " + enc.Compression(), false: ""}[enc.Compress])
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	started := e.now()
@@ -206,6 +207,16 @@ func (e *Env) RunJob(ctx context.Context, job backup.Job) (rec backup.Record, er
 		return fail(err)
 	}
 	ended := e.now()
+	took := ended.Sub(started)
+	ratio := ""
+	if res.Object.Size > 0 && res.Plain.PlainBytes > 0 {
+		ratio = fmt.Sprintf(", %.1fx smaller", float64(res.Plain.PlainBytes)/float64(res.Object.Size))
+	}
+	e.logf("uploaded %s of backup data as %s stored%s in %s (%s)", humanBytes(res.Plain.PlainBytes), humanBytes(res.Object.Size), ratio,
+		took.Round(time.Millisecond), rate(res.Plain.PlainBytes, took))
+	if p := meta.Position; p.GTIDSet != "" || p.BinlogFile != "" || p.LSN != "" || p.OplogTS != "" {
+		e.logf("consistent position: %s", describePosition(p))
+	}
 	meta.StartTime, meta.EndTime = &started, &ended
 	if meta.Details == nil {
 		meta.Details = map[string]string{}
@@ -232,9 +243,7 @@ func (e *Env) RunJob(ctx context.Context, job backup.Job) (rec backup.Record, er
 // version and Object Lock retention) into m.
 func applyPayloadMeta(m *backup.Meta, res PayloadResult, enc backup.EncodeOptions) {
 	m.Format, m.PlainBytes, m.PlainSHA256, m.VersionID = res.Format, res.Plain.PlainBytes, res.Plain.PlainSHA256, res.Object.VersionID
-	if enc.Compress {
-		m.Compression = backup.CompressionZstd
-	}
+	m.Compression = enc.Compression()
 	if enc.Key != nil {
 		m.KeyID = enc.Key.ID
 	}
@@ -250,6 +259,7 @@ func (e *Env) finalize(ctx context.Context, repo *Repository, rec backup.Record,
 	if _, _, err := e.Catalog.UpdateStatus(ctx, rec.ID, backup.StatusVerifying, nil); err != nil {
 		return fail(err)
 	}
+	e.logf("verifying %s: object size and checksum", repo.URI(rec.ObjectKey))
 	head, err := repo.Store.HeadVersion(ctx, rec.ObjectKey, rec.VersionID)
 	if err != nil {
 		return fail(fmt.Errorf("verify uploaded payload: %w", err))
@@ -268,6 +278,7 @@ func (e *Env) finalize(ctx context.Context, repo *Repository, rec backup.Record,
 		if err != nil {
 			return fail(fmt.Errorf("read-back verification: %w", err))
 		}
+		e.logf("read-back verification ok: the stored payload decodes to the recorded SHA-256")
 	}
 	manifest := rec
 	manifest.Bytes, manifest.SHA256, manifest.Status = size, sha, backup.StatusComplete
@@ -284,6 +295,7 @@ func (e *Env) finalize(ctx context.Context, repo *Repository, rec backup.Record,
 	if err != nil {
 		return fail(fmt.Errorf("upload manifest sidecar: %w", err))
 	}
+	e.logf("manifest written: %s", rec.ManifestURI)
 	// The sidecar says complete before the catalog does (Finalize needs the manifest URI). If a later
 	// step fails, do not leave a "complete" manifest next to a failed record: a repository re-indexed
 	// from its manifests would resurrect the failed backup.
@@ -306,7 +318,7 @@ func (e *Env) finalize(ctx context.Context, repo *Repository, rec backup.Record,
 	if err != nil {
 		return fail(fmt.Errorf("finalize catalog record: %w", err))
 	}
-	e.logf("backup %s complete: %d bytes stored (%d plaintext)", rec.ID, size, rec.PlainBytes)
+	e.logf("backup %s complete: %d bytes stored (%d plaintext), sha256 %s", rec.ID, size, rec.PlainBytes, sha)
 	return out, nil
 }
 
@@ -353,6 +365,7 @@ func (e *Env) stream(ctx context.Context, job backup.Job, repo *Repository, key 
 			}
 			inv = MySQLDumpAllInvocation(e.Getenv, tool, job.Conn, flavor, apps)
 			noteExcluded(meta.Details, excluded)
+			e.logf("all databases: %s (left out: %s)", strings.Join(apps, ", "), orDefault(strings.Join(excluded, ", "), "none"))
 		} else {
 			inv = MySQLDumpInvocation(e.Getenv, tool, job.Conn, flavor)
 		}
@@ -413,7 +426,9 @@ func (e *Env) stream(ctx context.Context, job backup.Job, repo *Repository, key 
 		return meta, PayloadResult{}, err
 	}
 	defer proc.Close()
-	tap := &headTap{r: proc, max: 4 << 20}
+	counted, stopProgress := e.trackProgress(ctx, filepath.Base(inv.Tool), proc)
+	defer stopProgress()
+	tap := &headTap{r: counted, max: 4 << 20}
 	var output io.Reader = tap
 	var archiveResult chan error
 	var archiveInput *io.PipeReader
@@ -470,6 +485,8 @@ func (e *Env) stream(ctx context.Context, job backup.Job, repo *Repository, key 
 		meta.Position = ParseMySQLDumpHeader(tap.buf.Bytes())
 		if meta.Position.GTIDSet == "" && meta.Position.BinlogFile == "" {
 			e.logf("warning: the dump contains no binlog position (binary logging disabled?); it cannot anchor point-in-time recovery")
+		} else {
+			e.logf("dump header: %s", describePosition(meta.Position))
 		}
 	case backup.MethodPGBaseBackup:
 		start, end, tl := ParsePGBaseBackupLog(proc.rawStderr())
@@ -484,6 +501,35 @@ func (e *Env) stream(ctx context.Context, job backup.Job, repo *Repository, key 
 		}
 	}
 	return meta, res, nil
+}
+
+func orDefault(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+// describePosition is a one-line description of a backup's log position.
+func describePosition(p backup.Position) string {
+	var parts []string
+	if p.BinlogFile != "" {
+		parts = append(parts, fmt.Sprintf("binlog %s:%d", p.BinlogFile, p.BinlogPos))
+	}
+	if p.GTIDSet != "" {
+		g := p.GTIDSet
+		if len(g) > 200 {
+			g = g[:200] + "..."
+		}
+		parts = append(parts, "GTID "+g)
+	}
+	if p.LSN != "" {
+		parts = append(parts, "LSN "+p.LSN)
+	}
+	if p.OplogTS != "" {
+		parts = append(parts, "oplog "+p.OplogTS)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func storeBackupObjects(details map[string]string, objs []string) {

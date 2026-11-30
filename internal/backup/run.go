@@ -75,6 +75,8 @@ type Run struct {
 	ErrorMessage string        `json:"error_message,omitempty"`
 	ProcessID    string        `json:"process_id,omitempty"`
 	Attempt      int           `json:"attempt"`
+	// Log is the step-by-step log of the run (filled by GetBackupRun only, not in lists).
+	Log string `json:"log,omitempty"`
 }
 
 // Remediation returns the actionable remediation advice for this run's error code.
@@ -103,14 +105,24 @@ func NormalizeErrorCode(err error) string {
 	diskFull := strings.Contains(msg, "no space left on device") || strings.Contains(msg, "disk full") || strings.Contains(msg, "disk_full")
 	var repoErr *RepositoryError
 	switch {
-	case strings.Contains(msg, "cancel") || errors.Is(err, context.Canceled):
+	// Only Strand's own cancellation: "canceling statement due to statement timeout" or "... conflict with
+	// recovery" from the database is not an operator cancel.
+	case errors.Is(err, context.Canceled) || strings.Contains(msg, "context canceled") || strings.Contains(msg, "cancelled by operator"):
 		return ErrCodeCancelled
-	case strings.Contains(msg, "deadline exceeded") || strings.Contains(msg, "timeout") || errors.Is(err, context.DeadlineExceeded):
+	case strings.Contains(msg, "deadline exceeded") || strings.Contains(msg, "timeout") || strings.Contains(msg, "timed out") || errors.Is(err, context.DeadlineExceeded):
 		return ErrCodeTimeout
 	case errors.As(err, &repoErr) && !diskFull:
 		// The object store refused or failed the upload (its 403 "Access Denied" is not a database
 		// credential problem).
 		return ErrCodeRepoUnreachable
+	case (strings.Contains(msg, "fork/exec") || strings.Contains(msg, "exec:")) && strings.Contains(msg, "permission denied"):
+		// The native tool cannot be executed.
+		return ErrCodeToolMissing
+	case strings.Contains(msg, "you need (at least one of)") || strings.Contains(msg, "command denied") ||
+		strings.Contains(msg, "privilege") || strings.Contains(msg, "permission denied for") || strings.Contains(msg, "must be superuser") ||
+		(strings.Contains(msg, "access denied for user") && strings.Contains(msg, "to database")):
+		// The account logged in but lacks a grant (MySQL error 1227/1142, PostgreSQL 42501).
+		return ErrCodePermission
 	case strings.Contains(msg, "access denied") || strings.Contains(msg, "authentication failed") || strings.Contains(msg, "password") || strings.Contains(msg, "bad auth") || strings.Contains(msg, "credentials"):
 		return ErrCodeAuthFailed
 	case strings.Contains(msg, "permission") || strings.Contains(msg, "privilege") || strings.Contains(msg, "super") || strings.Contains(msg, "denied"):

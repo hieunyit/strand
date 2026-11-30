@@ -111,6 +111,9 @@
           <div><label for="wiz-compress"><b>Compress</b> <span class="badge override small" data-override="compress" hidden>overridden</span></label></div>
         </div>
           <div class="field-grid">
+            <label class="field"><span class="field-label">Compression format <span class="badge override small" data-override="compression" hidden>overridden</span></span>
+              <select name="compression"><option value="">zstd (default)</option><option value="gzip">gzip (.gz / .tar.gz)</option></select>
+              <span class="field-hint">gzip without encryption stores a standard file: gunzip dump.sql.gz, tar -xzf base.tar.gz. Encrypted backups are always .sbk.</span><span class="field-error" hidden></span></label>
             <label class="field"><span class="field-label">Compression level (0-4) <span class="opt">optional</span></span><input type="number" name="compress_level" min="0" max="4" value="0"><span class="field-error" hidden></span></label>
             <label class="field"><span class="field-label">Bandwidth limit (KB/s) <span class="opt">optional</span></span><input type="number" name="bandwidth_kbps" min="0" value="0"><span class="field-hint">0 = unlimited.</span><span class="field-error" hidden></span></label>
             <label class="field"><span class="field-label">Object Lock days <span class="opt">optional</span></span><input type="number" name="lock_days" min="0" value="0"><span class="field-hint">Needs an Object Lock repository.</span><span class="field-error" hidden></span></label>

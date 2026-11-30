@@ -334,6 +334,10 @@ type Store interface {
 	UpdateBackupRun(ctx context.Context, r backup.Run) (bool, error)
 	GetBackupRun(ctx context.Context, id string) (backup.Run, bool, error)
 	ListBackupRuns(ctx context.Context, f BackupRunFilter) ([]backup.Run, error)
+	// SetBackupRunLog replaces the step-by-step log of a run (false when the run does not exist).
+	SetBackupRunLog(ctx context.Context, id, log string) (bool, error)
+	// FinishBackupRun closes a running run; a run that is already finished (by its process, a cancel or
+	// crash recovery) is left alone and false is returned.
 	FinishBackupRun(ctx context.Context, id string, finishedAt time.Time, status string, bytesRead, bytesWritten int64, duration time.Duration, backupID, errorCode, errorMessage string) (backup.Run, bool, error)
 
 	// Locked runs fn while holding an exclusive, cross-instance lock (advisory lock) named by key.

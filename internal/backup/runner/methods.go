@@ -422,6 +422,9 @@ type Process struct {
 	done        chan struct{}
 	killTimer   *time.Timer
 	exited      bool
+
+	log     io.Writer // step log (start command, exit status)
+	started time.Time
 }
 
 // capped keeps the last part of stderr (for errors and position parsing) and forwards it to log. Secrets
@@ -652,7 +655,12 @@ func Start(ctx context.Context, getenv Getenv, inv Invocation, stdin io.Reader, 
 	cmd.Dir = dir
 	cmd.Stdin = stdin
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	p := &Process{cmd: cmd, dir: dir, done: make(chan struct{}), stderr: &capped{max: 256 << 10, log: log, hide: secretsOf(inv)}}
+	hide := secretsOf(inv)
+	var toolLog io.Writer
+	if log != nil {
+		toolLog = &linePrefixer{w: log, prefix: "[" + filepath.Base(path) + "] "}
+	}
+	p := &Process{cmd: cmd, dir: dir, done: make(chan struct{}), stderr: &capped{max: 256 << 10, log: toolLog, hide: hide}, log: log}
 	cmd.Stderr = p.stderr
 	if p.stdout, err = cmd.StdoutPipe(); err != nil {
 		os.RemoveAll(dir)
@@ -661,6 +669,16 @@ func Start(ctx context.Context, getenv Getenv, inv Invocation, stdin io.Reader, 
 	if err := cmd.Start(); err != nil {
 		os.RemoveAll(dir)
 		return nil, fmt.Errorf("start %s: %w", inv.Tool, err)
+	}
+	p.started = time.Now()
+	if log != nil {
+		line := path + " " + strings.Join(args, " ")
+		for _, h := range hide {
+			if h != "" {
+				line = strings.ReplaceAll(line, h, "xxxxx")
+			}
+		}
+		fmt.Fprintf(log, "started %s (pid %d): %s\n", filepath.Base(path), cmd.Process.Pid, line)
 	}
 	go func() {
 		select {
@@ -713,6 +731,14 @@ func (p *Process) Wait() error {
 		}
 		close(p.done)
 		p.lifecycleMu.Unlock()
+		if p.log != nil {
+			took := time.Since(p.started).Round(time.Millisecond)
+			if err != nil {
+				fmt.Fprintf(p.log, "%s exited after %s: %v\n", filepath.Base(p.cmd.Path), took, err)
+			} else {
+				fmt.Fprintf(p.log, "%s finished after %s\n", filepath.Base(p.cmd.Path), took)
+			}
+		}
 		if err != nil {
 			tail := strings.TrimSpace(p.stderr.String())
 			if len(tail) > 2000 {
@@ -740,6 +766,34 @@ func (p *Process) Close() error {
 	p.kill()
 	_ = p.Wait()
 	return os.RemoveAll(p.dir)
+}
+
+// linePrefixer prefixes every line written through it (a tool's stderr in the run log).
+type linePrefixer struct {
+	mu      sync.Mutex
+	w       io.Writer
+	prefix  string
+	midLine bool
+}
+
+func (l *linePrefixer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var b bytes.Buffer
+	for _, c := range p {
+		if !l.midLine {
+			b.WriteString(l.prefix)
+			l.midLine = true
+		}
+		b.WriteByte(c)
+		if c == '\n' {
+			l.midLine = false
+		}
+	}
+	if _, err := l.w.Write(b.Bytes()); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 // headTap records the first max bytes passing through (for dump header parsing).

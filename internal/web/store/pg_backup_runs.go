@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"strand/internal/backup"
@@ -56,7 +57,7 @@ func (p *PG) FinishBackupRun(ctx context.Context, id string, finishedAt time.Tim
 	query := `UPDATE backup_runs SET
 		finished_at = $1, status = $2, bytes_read = $3, bytes_written = $4,
 		duration = $5, backup_id = $6, error_code = $7, error_message = $8
-		WHERE id = $9
+		WHERE id = $9 AND status = 'running'
 		RETURNING id, job_id, trigger, started_at, finished_at, status,
 			bytes_read, bytes_written, duration, backup_id, error_code, error_message, process_id, attempt`
 	var r backup.Run
@@ -80,13 +81,13 @@ func (p *PG) FinishBackupRun(ctx context.Context, id string, finishedAt time.Tim
 
 func (p *PG) GetBackupRun(ctx context.Context, id string) (backup.Run, bool, error) {
 	query := `SELECT id, job_id, trigger, started_at, finished_at, status,
-		bytes_read, bytes_written, duration, backup_id, error_code, error_message, process_id, attempt
+		bytes_read, bytes_written, duration, backup_id, error_code, error_message, process_id, attempt, log
 		FROM backup_runs WHERE id = $1`
 	var r backup.Run
 	var dur int64
 	err := p.db.QueryRowContext(ctx, query, id).Scan(
 		&r.ID, &r.JobID, &r.Trigger, &r.StartedAt, &r.FinishedAt, &r.Status,
-		&r.BytesRead, &r.BytesWritten, &dur, &r.BackupID, &r.ErrorCode, &r.ErrorMessage, &r.ProcessID, &r.Attempt,
+		&r.BytesRead, &r.BytesWritten, &dur, &r.BackupID, &r.ErrorCode, &r.ErrorMessage, &r.ProcessID, &r.Attempt, &r.Log,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return backup.Run{}, false, nil
@@ -96,6 +97,16 @@ func (p *PG) GetBackupRun(ctx context.Context, id string) (backup.Run, bool, err
 	}
 	r.Duration = time.Duration(dur)
 	return r, true, nil
+}
+
+func (p *PG) SetBackupRunLog(ctx context.Context, id, log string) (bool, error) {
+	// PostgreSQL text cannot hold NUL bytes (a tool may print one).
+	res, err := p.db.ExecContext(ctx, `UPDATE backup_runs SET log = $1 WHERE id = $2`, strings.ReplaceAll(log, "\x00", ""), id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func (p *PG) ListBackupRuns(ctx context.Context, f BackupRunFilter) ([]backup.Run, error) {

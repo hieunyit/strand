@@ -33,7 +33,7 @@ func unimplementedWarn(k string) string { return config.UnimplementedWarning(k) 
 
 var pageNames = []string{
 	"overview", "pipelines", "detail", "jobs", "job", "backups", "backups_jobs", "backups_job_detail",
-	"backups_catalog", "backups_catalog_detail", "backups_restore", "wizard", "new_pipeline", "settings",
+	"backups_run_detail", "backups_catalog", "backups_catalog_detail", "backups_restore", "wizard", "new_pipeline", "settings",
 	"mcp", "schema", "spool_inspect", "archive", "tunnel", "db_admin", "error", "users", "account",
 	"backups_repositories", "backups_repository_detail", "backups_notifications", "backups_keys", "backups_activity", "backups_reports",
 	"table_detail",
@@ -628,6 +628,8 @@ func defaultBreadcrumbs(page, title, active string) []BreadcrumbItem {
 	case "backups_jobs":
 		return []BreadcrumbItem{{Label: "Home", URL: "/"}, {Label: "Backups", URL: "/backups"}, {Label: "Jobs", URL: ""}}
 	case "backups_job_detail":
+		return []BreadcrumbItem{{Label: "Home", URL: "/"}, {Label: "Backups", URL: "/backups"}, {Label: "Jobs", URL: "/backups/jobs"}, {Label: title, URL: ""}}
+	case "backups_run_detail":
 		return []BreadcrumbItem{{Label: "Home", URL: "/"}, {Label: "Backups", URL: "/backups"}, {Label: "Jobs", URL: "/backups/jobs"}, {Label: title, URL: ""}}
 	case "backups_catalog":
 		return []BreadcrumbItem{{Label: "Home", URL: "/"}, {Label: "Backups", URL: "/backups"}, {Label: "Restore points", URL: ""}}

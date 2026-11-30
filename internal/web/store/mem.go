@@ -882,6 +882,16 @@ func (m *Mem) RecoverBackupJobRun(_ context.Context, id string, expectedUpdatedA
 		j.NextRunAt = nil
 	}
 	m.backupJobs[id] = cloneBackupJob(j)
+	for rid, r := range m.backupRuns {
+		if r.JobID == id && r.Status == string(backup.RunStatusRunning) {
+			r.Status, r.FinishedAt, r.ErrorMessage = string(backup.RunStatusInterrupted), &finished, RunInterruptedMessage
+			if d := finished.Sub(r.StartedAt); d > 0 {
+				r.Duration = d
+			}
+			r.Log += finished.UTC().Format("2006-01-02 15:04:05.000") + " " + RunInterruptedMessage + "\n"
+			m.backupRuns[rid] = r
+		}
+	}
 	return true, nil
 }
 

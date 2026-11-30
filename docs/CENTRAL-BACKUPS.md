@@ -425,15 +425,51 @@ echo 'STRAND_BACKUP_TOOLS_DIR=/opt/strand-tools' | sudo tee -a /etc/strand/web.e
 sudo systemctl restart strand-web
 ```
 
+### Run log
+
+Every run of a job keeps a step-by-step log, stored with the run (`backup_runs.log`,
+migration 028) and shown at **Backups → Jobs → Runs → Run log**
+(`/backups/runs/{id}`, refreshed every 5 seconds while the run is in progress) and
+by `GET /api/v1/backup-runs/{id}`. It records, with UTC timestamps:
+
+- the job: method, server, account, databases (for "All databases" the list that was
+  resolved and what was left out), repository, TLS, compression, encryption, bandwidth;
+- the SSH tunnel, when one is used;
+- the native tool's command line (passwords are never in argv) and pid, its own
+  output (stderr, prefixed `[mysqldump]`, `[pg_dump]`...), its exit status and duration;
+- progress every 30 seconds (bytes read, rate);
+- the upload (plaintext and stored size, compression ratio, rate), the consistent
+  position (binlog file/position, GTID set, LSN, oplog time);
+- verification (size/checksum, read-back), the manifest, the second copy and retention
+  (what expired, what was kept because it is in use);
+- the outcome, with the error code and its remediation hint.
+
+A custom (wrapper) job logs its command's output, not its arguments (they may hold
+secrets). The job's database password and password patterns (URLs, `password=`)
+are removed before the log is stored. The log keeps its first 64 KiB and its last
+192 KiB. A run whose process died (crash, kill, restart) is closed as `interrupted`
+when the job is recovered, instead of staying `running`.
+
 ### Compression and client-side encryption
 
-Payloads can be compressed (zstd, levels 1-4, multi-threaded) and encrypted
-(AES-256-GCM) on the Strand host before upload (`compress`/`encrypt` job
-options, `strand backup push --compress --encrypt`). Format "SBK1":
+Payloads can be compressed and encrypted (AES-256-GCM) on the Strand host before
+upload (`compress`, `compression`, `compress_level`, `encrypt` job and policy
+options; `strand backup push --compress --compression gzip --encrypt`).
+
+| `compression` | Not encrypted | Encrypted |
+|---|---|---|
+| `zstd` (default) | SBK1 stream, `dump.sql.sbk` | SBK1 stream |
+| `gzip` | standard gzip file: `dump.sql.gz`, `base.tar.gz`, `mydumper.tar.gz`, `dump.pgdump.gz` (format `gzip`) | SBK1 stream with gzip inside |
+
+A gzip backup without encryption is opened with the usual tools, without Strand:
+`gunzip dump.sql.gz`, `tar -xzf base.tar.gz`, `zcat dump.sql.gz | mysql`. Levels
+1 (fastest) to 4 (best) map to zstd fastest/default/better/best and gzip 1/6/7/9;
+both compress on every CPU. Methods whose output is a directory (mydumper,
+pg_basebackup) are already a tar stream, so gzip gives a `.tar.gz`. Format "SBK1":
 
 ```
-header = "STRNDBK1" | flags | chunk size | key id | salt(32) | key check(8)
-body   = zstd stream, then (if encrypted) 1 MiB frames: len | AES-256-GCM(frame)
+header = "STRNDBK1" | flags (zstd, AES-GCM, gzip) | chunk size | key id | salt(32) | key check(8)
+body   = zstd or gzip stream, then (if encrypted) 1 MiB frames: len | AES-256-GCM(frame)
 ```
 
 Each stream gets its own key: HKDF-SHA256(master key, random salt); frame nonces

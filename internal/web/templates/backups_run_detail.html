@@ -1,0 +1,33 @@
+{{define "content"}}
+<section class="card mb" id="run-detail">
+  <div class="cardhead">
+    <div>
+      <h2>Run <code>{{.Body.Run.ID}}</code></h2>
+      <div class="sub muted">
+        <span>Job <a href="/backups/jobs/{{.Body.Run.JobID}}?tab=runs"><b>{{if .Body.JobName}}{{.Body.JobName}}{{else}}{{.Body.Run.JobID}}{{end}}</b></a></span> &middot;
+        <span>Status <b class="badge small st-{{.Body.Run.Status}}">{{.Body.Run.Status}}</b></span> &middot;
+        <span>Trigger {{.Body.Run.Trigger}}, attempt {{.Body.Run.Attempt}}</span>
+      </div>
+    </div>
+  </div>
+  <dl class="job-summary">
+    <div><dt>Started</dt><dd>{{ts .Body.Run.StartedAt}}</dd></div>
+    <div><dt>Duration</dt><dd>{{if .Body.Running}}running{{else}}{{fmtDuration .Body.Run.Duration}}{{end}}</dd></div>
+    <div><dt>Bytes read</dt><dd>{{bytes64 .Body.Run.BytesRead}}</dd></div>
+    <div><dt>Bytes written</dt><dd>{{bytes64 .Body.Run.BytesWritten}}</dd></div>
+    <div><dt>Restore point</dt><dd>{{if .Body.Run.BackupID}}<a href="/backups/catalog/{{.Body.Run.BackupID}}"><code>{{.Body.Run.BackupID}}</code></a>{{else}}-{{end}}</dd></div>
+  </dl>
+  {{if .Body.Run.ErrorCode}}
+  <div class="text-bad mt"><b>{{.Body.Run.ErrorCode}}</b>: {{.Body.Run.ErrorMessage}}</div>
+  {{if .Body.RemediationHint}}<div class="sub muted small">Hint: {{.Body.RemediationHint}}</div>{{end}}
+  {{end}}
+</section>
+<section class="card">
+  <div class="cardhead"><h3>Log</h3>{{if .Body.Running}}<span class="muted small">Refreshes every 5 seconds while the run is in progress.</span>{{end}}</div>
+  {{if .Body.Run.Log}}
+  <pre class="code log wrapcode" id="run-log" tabindex="0" aria-label="Run log">{{.Body.Run.Log}}</pre>
+  {{else}}
+  <p class="muted">No log recorded for this run (runs started before this version, or a run that has not written its first lines yet).</p>
+  {{end}}
+</section>
+{{end}}

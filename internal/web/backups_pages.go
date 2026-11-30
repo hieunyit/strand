@@ -809,8 +809,17 @@ func (s *Server) apiBackupRunCancel(w http.ResponseWriter, r *http.Request, sess
 	}
 	now := time.Now().UTC()
 	dur := now.Sub(run.StartedAt)
-	_, _, _ = s.db.st.FinishBackupRun(r.Context(), run.ID, now, string(backup.RunStatusCancelled), run.BytesRead, run.BytesWritten, dur, run.BackupID, backup.ErrCodeCancelled, "cancelled by operator")
-	_, _ = s.db.st.FinishBackupJobRun(r.Context(), run.JobID, run.StartedAt, backup.RunStatusCancelled)
+	// Only a run that is still running becomes cancelled: one that finished while the cancel was on its way
+	// keeps its own outcome (a completed backup must not be shown as cancelled).
+	status := string(backup.RunStatusCancelled)
+	if _, closed, err := s.db.st.FinishBackupRun(r.Context(), run.ID, now, status, run.BytesRead, run.BytesWritten, dur, run.BackupID, backup.ErrCodeCancelled, "cancelled by operator"); err == nil && !closed {
+		if cur, ok, err := s.db.st.GetBackupRun(r.Context(), run.ID); err == nil && ok {
+			status = cur.Status
+		}
+	}
+	if status == string(backup.RunStatusCancelled) {
+		_, _ = s.db.st.FinishBackupJobRun(r.Context(), run.JobID, run.StartedAt, backup.RunStatusCancelled)
+	}
 	if s.audit != nil {
 		_ = s.audit.Log(AuditEntry{
 			IP:       s.clientIP(r),
@@ -821,5 +830,5 @@ func (s *Server) apiBackupRunCancel(w http.ResponseWriter, r *http.Request, sess
 			Detail:   map[string]any{"run_id": run.ID},
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "run_id": run.ID, "status": backup.RunStatusCancelled})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "run_id": run.ID, "status": status})
 }

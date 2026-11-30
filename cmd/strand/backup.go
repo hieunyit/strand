@@ -387,6 +387,7 @@ func runManagedBackupSchedule(ctx context.Context, cmd *cobra.Command, st interf
 
 type backupRunsStore interface {
 	CreateBackupRun(context.Context, backup.Run) error
+	SetBackupRunLog(context.Context, string, string) (bool, error)
 	FinishBackupRun(context.Context, string, time.Time, string, int64, int64, time.Duration, string, string, string) (backup.Run, bool, error)
 }
 
@@ -406,12 +407,7 @@ func runTrackedBackupJob(ctx context.Context, st interface {
 	var runStore backupRunsStore
 	if rs, ok := st.(backupRunsStore); ok {
 		runStore = rs
-		trig := backup.TriggerSchedule
-		if t, ok := ctx.Value("strand_backup_trigger").(string); ok && t != "" {
-			trig = t
-		} else if envTrig := os.Getenv("STRAND_BACKUP_TRIGGER"); envTrig != "" {
-			trig = envTrig
-		}
+		trig := backupRunTrigger(ctx)
 		procID := os.Getenv("STRAND_RUNNER_ID")
 		if procID == "" {
 			procID = strconv.Itoa(os.Getpid())
@@ -428,7 +424,23 @@ func runTrackedBackupJob(ctx context.Context, st interface {
 	}
 
 	runCtx, report := backup.ContextWithRunReport(ctx)
+	runLog := backup.NewRunLog()
+	runCtx = backup.ContextWithRunLog(runCtx, runLog)
+	saveLog := func(ctx context.Context, text string) {
+		if runStore != nil {
+			_, _ = runStore.SetBackupRunLog(ctx, runID, redactRunLog(text, job))
+		}
+	}
+	runLog.Printf("run %s of job %s (%s) started: trigger %s, attempt %d", runID, job.ID, job.Name, backupRunTrigger(ctx), job.ConsecutiveFailures+1)
+	persistCtx, stopPersist := context.WithCancel(ctx)
+	persisted := make(chan struct{})
+	go func() {
+		defer close(persisted)
+		runLog.Persist(persistCtx, 3*time.Second, saveLog)
+	}()
 	runErr := run(runCtx)
+	stopPersist()
+	<-persisted
 	status := backup.RunStatusSucceeded
 	runStatusStr := backup.RunStatusSuccess
 	var errCode, errMsg string
@@ -446,6 +458,16 @@ func runTrackedBackupJob(ctx context.Context, st interface {
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	dur := time.Since(startedAt)
+	if runErr != nil {
+		runLog.Printf("run %s: %s (%s) after %s: %v", runStatusStr, runID, errCode, dur.Round(time.Millisecond), runErr)
+		if hint := backup.RemediationHints[errCode]; hint != "" {
+			runLog.Printf("hint: %s", hint)
+		}
+	} else {
+		runLog.Printf("run %s %s after %s", runID, runStatusStr, dur.Round(time.Millisecond))
+	}
+	saveLog(finishCtx, runLog.String())
+	errMsg = redactRunLog(errMsg, job)
 	if runStore != nil {
 		var bytesRead, bytesWritten int64
 		var backupID string
@@ -458,6 +480,31 @@ func runTrackedBackupJob(ctx context.Context, st interface {
 	}
 	_, finishErr := st.FinishBackupJobRun(finishCtx, job.ID, startedAt, status)
 	return true, errors.Join(runErr, finishErr)
+}
+
+// backupRunTrigger is what started this run: schedule unless the context or STRAND_BACKUP_TRIGGER says.
+func backupRunTrigger(ctx context.Context) string {
+	if t, ok := ctx.Value("strand_backup_trigger").(string); ok && t != "" {
+		return t
+	}
+	if t := os.Getenv("STRAND_BACKUP_TRIGGER"); t != "" {
+		return t
+	}
+	return backup.TriggerSchedule
+}
+
+// redactRunLog removes passwords from a run's log or error before it is stored: the job's own database
+// password wherever it appears, and password patterns (URLs, key=value).
+func redactRunLog(text string, job backup.Job) string {
+	for _, env := range []string{job.Conn.PasswordEnv, job.Scratch.PasswordEnv} {
+		if env == "" {
+			continue
+		}
+		if pw := os.Getenv(env); len(pw) >= 4 {
+			text = strings.ReplaceAll(text, pw, "xxxxx")
+		}
+	}
+	return store.Redact(text)
 }
 
 func waitUntilBackupDue(ctx context.Context, due time.Time, keepRunning func() (bool, error)) (bool, error) {
@@ -519,16 +566,29 @@ func executeScheduledBackup(ctx context.Context, cmd *cobra.Command, args []stri
 	if forward != nil {
 		env = append(env, "STRAND_BACKUP_SOURCE_ADDR="+forward.Address())
 	}
-	err = runBackupCommand(ctx, args, env, cmd.OutOrStdout(), cmd.ErrOrStderr())
+	stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+	runLog := backup.RunLogFrom(ctx)
+	if runLog != nil {
+		// The command's arguments are not logged: a custom command may carry secrets in them.
+		stdout, stderr = io.MultiWriter(stdout, runLog), io.MultiWriter(stderr, runLog)
+		if len(args) > 0 {
+			runLog.Printf("running backup command %s (backup id %s, artifact %s)", filepath.Base(args[0]), id, artifactPath)
+		}
+	}
+	started := time.Now()
+	err = runBackupCommand(ctx, args, env, stdout, stderr)
 	if forward != nil {
 		_ = forward.Close()
 	}
 	if err != nil {
+		runLog.Printf("backup command failed after %s: %v", time.Since(started).Round(time.Millisecond), err)
 		return err
 	}
+	runLog.Printf("backup command finished after %s; publishing %s to bucket %s", time.Since(started).Round(time.Millisecond), artifactPath, bucket)
 	if err := publishScheduledBackup(ctx, cmd, id, manifestPath, artifactPath, bucket, prefix); err != nil {
 		return err
 	}
+	runLog.Printf("published backup %s", id)
 	if cleanupLocal {
 		cleanupArtifact(cmd, artifactPath)
 		cleanupArtifact(cmd, manifestPath)
@@ -1026,7 +1086,7 @@ func backupObjectKeys(prefix, id string, directory bool) (string, string) {
 		artifact += ".tar"
 	}
 	if pushEncoding.compress || pushEncoding.encrypt {
-		artifact += ".sbk"
+		artifact += backup.FormatExt(pushEncoding.options().Format())
 	}
 	return artifact, base + "/manifest.json"
 }

@@ -1,11 +1,13 @@
 package backup
 
-// Strand backup stream format "SBK1": optional streaming zstd compression and optional client-side
+// Strand backup stream format "SBK1": optional streaming compression (zstd or gzip) and optional client-side
 // AES-256-GCM encryption of a backup payload. Raw payloads (neither option) are stored byte-for-byte
-// without a header so native tools can read them directly.
+// without a header so native tools can read them directly, and so are gzip-compressed payloads that are not
+// encrypted (format "gzip": a standard .gz file, dump.sql.gz or base.tar.gz, that gunzip and tar -xzf read).
 //
 //	header  := magic "STRNDBK1" | flags u8 | chunk u32 BE | keyIDLen u8 | keyID | [salt 32 | keycheck 8]
-//	body    := zstd(plaintext)                       when only compressed
+//	flags   := bit 0 zstd | bit 1 AES-256-GCM | bit 2 gzip (at most one compression bit)
+//	body    := compress(plaintext)                   when only compressed (zstd or gzip stream)
 //	         | frame* (last frame flagged)           when encrypted (of the compressed bytes if compressed)
 //	frame   := len u32 BE | AES-256-GCM(streamKey, nonce = counter u88 BE | last u8, aad = header)
 //
@@ -31,24 +33,65 @@ import (
 	"hash"
 	"io"
 	"runtime"
+	"strings"
 
 	"github.com/klauspost/compress/zstd"
+	"github.com/klauspost/pgzip"
 )
 
 const (
-	streamMagic     = "STRNDBK1"
-	flagZstd        = 1 << 0
-	flagAESGCM      = 1 << 1
-	defaultChunk    = 1 << 20
-	maxChunk        = 16 << 20
-	saltLen         = 32
-	keyCheckLen     = 8
-	hkdfInfo        = "strand-backup-v1 aes-256-gcm"
-	keyCheckLabel   = "strand-backup-keycheck"
-	FormatRaw       = "raw"
-	FormatSBK1      = "sbk1"
+	streamMagic   = "STRNDBK1"
+	flagZstd      = 1 << 0
+	flagAESGCM    = 1 << 1
+	flagGzip      = 1 << 2
+	flagsCompress = flagZstd | flagGzip
+	defaultChunk  = 1 << 20
+	maxChunk      = 16 << 20
+	saltLen       = 32
+	keyCheckLen   = 8
+	hkdfInfo      = "strand-backup-v1 aes-256-gcm"
+	keyCheckLabel = "strand-backup-keycheck"
+	FormatRaw     = "raw"
+	FormatSBK1    = "sbk1"
+	// FormatGzip is a standard gzip file (compressed with gzip, not encrypted).
+	FormatGzip      = "gzip"
 	CompressionZstd = "zstd"
+	CompressionGzip = "gzip"
 )
+
+// Compressions are the compression algorithms of a backup payload (CompressionZstd is the default).
+var Compressions = []string{CompressionZstd, CompressionGzip}
+
+// ValidCompression reports whether name is a supported algorithm ("" means the default, zstd).
+func ValidCompression(name string) bool {
+	if name == "" {
+		return true
+	}
+	for _, c := range Compressions {
+		if c == name {
+			return true
+		}
+	}
+	return false
+}
+
+// CompressionName is the algorithm a payload is compressed with when compression is on: name, or zstd.
+func CompressionName(name string) string {
+	if name = strings.ToLower(strings.TrimSpace(name)); name == "" {
+		return CompressionZstd
+	}
+	return name
+}
+
+func compressionFlag(name string) (byte, error) {
+	switch CompressionName(name) {
+	case CompressionZstd:
+		return flagZstd, nil
+	case CompressionGzip:
+		return flagGzip, nil
+	}
+	return 0, fmt.Errorf("backup stream: unsupported compression %q (use %s)", name, strings.Join(Compressions, ", "))
+}
 
 var (
 	ErrWrongKey     = errors.New("backup stream: wrong encryption key")
@@ -61,7 +104,10 @@ var (
 // EncodeOptions selects the transformations applied by NewEncoder.
 type EncodeOptions struct {
 	Compress bool
-	// Level is the zstd level (1 fastest .. 4 best; 0 = default 2).
+	// Algorithm is the compression algorithm when Compress is set: zstd (default) or gzip.
+	Algorithm string
+	// Level is the compression level (1 fastest .. 4 best; 0 = default 2), mapped to each algorithm's own
+	// levels: zstd fastest/default/better/best, gzip 1/6/7/9.
 	Level int
 	// Key encrypts the stream when non-nil.
 	Key *Key
@@ -69,8 +115,30 @@ type EncodeOptions struct {
 	ChunkSize int
 }
 
+// Compression is the catalog compression of the options ("" when not compressed).
+func (o EncodeOptions) Compression() string {
+	if !o.Compress {
+		return ""
+	}
+	return CompressionName(o.Algorithm)
+}
+
+// FormatExt is the object name suffix of a payload format: .sbk for SBK1, .gz for gzip, none for raw.
+func FormatExt(format string) string {
+	switch format {
+	case FormatSBK1:
+		return ".sbk"
+	case FormatGzip:
+		return ".gz"
+	}
+	return ""
+}
+
 // Format reports the catalog format for the options.
 func (o EncodeOptions) Format() string {
+	if o.Key == nil && o.Compression() == CompressionGzip {
+		return FormatGzip
+	}
 	if o.Compress || o.Key != nil {
 		return FormatSBK1
 	}
@@ -88,7 +156,7 @@ type Encoder struct {
 	dst     io.Writer
 	plain   hash.Hash
 	n       int64
-	zw      *zstd.Encoder
+	zw      io.WriteCloser
 	enc     *frameWriter
 	sink    io.Writer // where (possibly compressed) bytes go
 	closed  bool
@@ -104,6 +172,14 @@ func NewEncoder(dst io.Writer, opt EncodeOptions) (*Encoder, error) {
 		e.raw, e.sink = true, dst
 		return e, nil
 	}
+	if opt.Format() == FormatGzip {
+		zw, err := newCompressor(dst, flagGzip, opt.Level)
+		if err != nil {
+			return nil, err
+		}
+		e.raw, e.sink, e.zw = true, dst, zw
+		return e, nil
+	}
 	chunk := opt.ChunkSize
 	if chunk <= 0 {
 		chunk = defaultChunk
@@ -113,7 +189,11 @@ func NewEncoder(dst io.Writer, opt EncodeOptions) (*Encoder, error) {
 	}
 	var flags byte
 	if opt.Compress {
-		flags |= flagZstd
+		f, err := compressionFlag(opt.Algorithm)
+		if err != nil {
+			return nil, err
+		}
+		flags |= f
 	}
 	header := new(bytes.Buffer)
 	header.WriteString(streamMagic)
@@ -157,22 +237,45 @@ func NewEncoder(dst io.Writer, opt EncodeOptions) (*Encoder, error) {
 		e.enc, e.sink = fw, fw
 	}
 	if opt.Compress {
-		level := zstd.SpeedDefault
-		switch opt.Level {
-		case 1:
-			level = zstd.SpeedFastest
-		case 3:
-			level = zstd.SpeedBetterCompression
-		case 4:
-			level = zstd.SpeedBestCompression
-		}
-		zw, err := zstd.NewWriter(e.sink, zstd.WithEncoderLevel(level), zstd.WithEncoderConcurrency(runtime.GOMAXPROCS(0)))
+		zw, err := newCompressor(e.sink, flags&flagsCompress, opt.Level)
 		if err != nil {
 			return nil, err
 		}
 		e.zw = zw
 	}
 	return e, nil
+}
+
+// newCompressor returns the writer of one compression flag at a level 1 (fastest) .. 4 (best), 0 = 2.
+func newCompressor(dst io.Writer, flag byte, level int) (io.WriteCloser, error) {
+	if level < 0 || level > 4 {
+		return nil, fmt.Errorf("backup stream: compression level %d is outside 0-4", level)
+	}
+	procs := runtime.GOMAXPROCS(0)
+	switch flag {
+	case flagZstd:
+		l := zstd.SpeedDefault
+		switch level {
+		case 1:
+			l = zstd.SpeedFastest
+		case 3:
+			l = zstd.SpeedBetterCompression
+		case 4:
+			l = zstd.SpeedBestCompression
+		}
+		return zstd.NewWriter(dst, zstd.WithEncoderLevel(l), zstd.WithEncoderConcurrency(procs))
+	case flagGzip:
+		l := [...]int{6, 1, 6, 7, 9}[level]
+		zw, err := pgzip.NewWriterLevel(dst, l)
+		if err != nil {
+			return nil, err
+		}
+		if err := zw.SetConcurrency(1<<20, procs); err != nil {
+			return nil, err
+		}
+		return zw, nil
+	}
+	return nil, fmt.Errorf("backup stream: unknown compression flag %#x", flag)
 }
 
 func (e *Encoder) Write(p []byte) (int, error) {
@@ -213,16 +316,18 @@ func (e *Encoder) Stats() StreamStats {
 // StreamHeader is the parsed SBK1 header.
 type StreamHeader struct {
 	Compressed bool
-	Encrypted  bool
-	KeyID      string
-	ChunkSize  int
+	// Compression is the algorithm of a compressed stream (zstd or gzip).
+	Compression string
+	Encrypted   bool
+	KeyID       string
+	ChunkSize   int
 }
 
 // Decoder reads the plaintext of a stored stream and verifies it while reading.
 type Decoder struct {
 	Header StreamHeader
 	r      io.Reader
-	zr     *zstd.Decoder
+	zr     io.Closer
 	plain  hash.Hash
 	n      int64
 	want   string
@@ -249,6 +354,15 @@ func NewDecoder(src io.Reader, opt DecodeOptions) (*Decoder, error) {
 		d.r = src
 		return d, nil
 	}
+	if opt.Format == FormatGzip {
+		zr, err := pgzip.NewReader(src)
+		if err != nil {
+			return nil, fmt.Errorf("%w: gzip: %v", ErrCorrupt, err)
+		}
+		d.Header = StreamHeader{Compressed: true, Compression: CompressionGzip}
+		d.zr, d.r = zr, zr
+		return d, nil
+	}
 	if opt.Format != FormatSBK1 {
 		return nil, fmt.Errorf("backup stream: unsupported format %q", opt.Format)
 	}
@@ -263,8 +377,12 @@ func NewDecoder(src io.Reader, opt DecodeOptions) (*Decoder, error) {
 		return nil, ErrNotEncrypted
 	}
 	flags := fixed[len(streamMagic)]
-	if flags&^(flagZstd|flagAESGCM) != 0 {
+	if flags&^(flagsCompress|flagAESGCM) != 0 {
 		return nil, fmt.Errorf("%w: unknown flags %#x", ErrCorrupt, flags)
+	}
+	comp := flags & flagsCompress
+	if comp&(comp-1) != 0 {
+		return nil, fmt.Errorf("%w: more than one compression flag %#x", ErrCorrupt, flags)
 	}
 	chunk := int(binary.BigEndian.Uint32(fixed[len(streamMagic)+1:]))
 	keyIDLen := int(fixed[len(fixed)-1])
@@ -273,7 +391,7 @@ func NewDecoder(src io.Reader, opt DecodeOptions) (*Decoder, error) {
 		return nil, fmt.Errorf("%w: key id: %v", ErrCorrupt, err)
 	}
 	header.Write(keyID)
-	d.Header = StreamHeader{Compressed: flags&flagZstd != 0, Encrypted: flags&flagAESGCM != 0, KeyID: string(keyID), ChunkSize: chunk}
+	d.Header = StreamHeader{Compressed: comp != 0, Compression: map[byte]string{flagZstd: CompressionZstd, flagGzip: CompressionGzip}[comp], Encrypted: flags&flagAESGCM != 0, KeyID: string(keyID), ChunkSize: chunk}
 	var body io.Reader = br
 	if d.Header.Encrypted {
 		if chunk <= 0 || chunk > maxChunk {
@@ -306,15 +424,48 @@ func NewDecoder(src io.Reader, opt DecodeOptions) (*Decoder, error) {
 	} else if keyIDLen != 0 {
 		return nil, fmt.Errorf("%w: key id on an unencrypted stream", ErrCorrupt)
 	}
-	if d.Header.Compressed {
+	compressed := body
+	switch comp {
+	case flagZstd:
 		zr, err := zstd.NewReader(body, zstd.WithDecoderConcurrency(0), zstd.WithDecoderMaxWindow(1<<30))
 		if err != nil {
 			return nil, err
 		}
+		d.zr, body = zr.IOReadCloser(), zr
+	case flagGzip:
+		zr, err := pgzip.NewReader(body)
+		if err != nil {
+			return nil, fmt.Errorf("%w: gzip: %v", ErrCorrupt, err)
+		}
 		d.zr, body = zr, zr
+	}
+	if comp != 0 {
+		body = &endChecked{r: body, src: compressed}
 	}
 	d.r = body
 	return d, nil
+}
+
+// endChecked reports bytes left after the compressed stream ends as corruption, and reads the source to
+// its end so an encrypted stream's final frame is always checked.
+type endChecked struct {
+	r, src io.Reader
+}
+
+func (c *endChecked) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if !errors.Is(err, io.EOF) {
+		return n, err
+	}
+	var one [1]byte
+	m, serr := io.ReadFull(c.src, one[:])
+	if m > 0 {
+		return n, fmt.Errorf("%w: data after the end of the compressed stream", ErrCorrupt)
+	}
+	if serr != nil && !errors.Is(serr, io.EOF) {
+		return n, serr
+	}
+	return n, io.EOF
 }
 
 func (d *Decoder) Read(p []byte) (int, error) {

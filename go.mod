@@ -14,6 +14,7 @@ require (
 )
 
 require (
+	github.com/klauspost/pgzip v1.2.7
 	go.mongodb.org/mongo-driver/v2 v2.10.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/term v0.48.0

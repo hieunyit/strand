@@ -441,6 +441,7 @@ func Run(t *testing.T, mk func(t *testing.T) store.Store) {
 	t.Run("backup_slots", func(t *testing.T) { runBackupSlots(t, mk(t)) })
 	t.Run("backup_retry", func(t *testing.T) { runBackupRetry(t, mk(t)) })
 	t.Run("backup_runs", func(t *testing.T) { runBackupRuns(t, mk(t)) })
+	t.Run("backup_run_log_and_recovery", func(t *testing.T) { runBackupRunLogAndRecovery(t, mk(t)) })
 	t.Run("backup_repo_stored", func(t *testing.T) { runBackupRepoStored(t, mk(t)) })
 	t.Run("backup_notify", func(t *testing.T) { runBackupNotify(t, mk(t)) })
 	t.Run("backup_rpo_state", func(t *testing.T) { runBackupRPOState(t, mk(t)) })

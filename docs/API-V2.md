@@ -134,7 +134,7 @@ Các route này chạy đúng handler của `/api/v1` (cùng kiểm tra, audit, 
 
 | Nhóm | Endpoint | Ghi chú quyền |
 | --- | --- | --- |
-| Backup jobs | `GET`/`POST /backup-jobs`, `GET`/`PUT`/`DELETE /backup-jobs/{id}`, `GET /backup-jobs/{id}/runs`, `POST /backup-jobs/{id}/start\|stop\|run\|verify\|prune\|retention-preview\|convert-connection`, `POST /backup-runs/{id}/cancel` | xem: viewer; chạy, bật/tắt lịch, verify, xem trước retention, hủy: operator; prune, tạo/sửa/xóa: admin |
+| Backup jobs | `GET`/`POST /backup-jobs`, `GET`/`PUT`/`DELETE /backup-jobs/{id}`, `GET /backup-jobs/{id}/runs`, `GET /backup-runs/{id}` (kèm log), `POST /backup-jobs/{id}/start\|stop\|run\|verify\|prune\|retention-preview\|convert-connection`, `POST /backup-runs/{id}/cancel` | xem: viewer; chạy, bật/tắt lịch, verify, xem trước retention, hủy: operator; prune, tạo/sửa/xóa: admin |
 | Restore point | `GET /backups`, `/backups/summary`, `/backups/{id}`, `/status`, `/checks`, `/manifest`; `POST /backups/{id}/legal-hold\|verify\|copy`; `DELETE /backups/{id}`; `POST /backup-restores` | verify: operator; operator chỉ xóa được restore point chưa hoàn tất; legal hold, copy, restore: admin |
 | Kết nối, repository, policy | `/backup-connections`, `/backup-repositories`, `/backup-policies` (CRUD, `POST .../test`, `POST /backup-policies/{id}/preview`), `POST /backup-schedules/preview` | test kết nối/repository: operator; tạo/sửa/xóa: admin |
 | Thông báo | `/backup-notify-channels` (CRUD, `POST .../{id}/test`), `/backup-notify-rules` (`GET`, `POST`, `PUT` bật/tắt, `DELETE`) | admin |

@@ -3,6 +3,7 @@ package backup
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 )
 
@@ -28,6 +29,7 @@ type Policy struct {
 	Repository    string `json:"repository,omitempty"`
 	ReplicateTo   string `json:"replicate_to,omitempty"`
 	Compress      bool   `json:"compress,omitempty"`
+	Compression   string `json:"compression,omitempty"` // zstd (default when empty), gzip or lz4
 	CompressLevel int    `json:"compress_level,omitempty"`
 	Encrypt       bool   `json:"encrypt,omitempty"`
 	// Verification.
@@ -81,6 +83,9 @@ func (p Policy) Validate() error {
 	if p.CompressLevel < 0 || p.CompressLevel > 4 {
 		return bad("compress_level must be between 0 and 4")
 	}
+	if !ValidCompression(p.Compression) {
+		return bad("compression must be one of " + strings.Join(Compressions, ", "))
+	}
 	if p.VerifyEverySeconds != 0 && (p.VerifyEverySeconds < 300 || p.VerifyEverySeconds > 365*24*3600) {
 		return bad("verify_every_seconds must be between 300 and one year")
 	}
@@ -115,7 +120,7 @@ func BuiltinPolicies() []Policy {
 
 // Overridable job fields (names used in Job.Overrides).
 var overridable = []string{"schedule", "window_minutes", "jitter_seconds", "retention", "log_archive", "log_flush_seconds",
-	"repository", "replicate_to", "compress", "compress_level", "encrypt", "verify_every_seconds", "verify_sample_percent",
+	"repository", "replicate_to", "compress", "compression", "compress_level", "encrypt", "verify_every_seconds", "verify_sample_percent",
 	"test_restore", "retry_max", "retry_backoff_seconds"}
 
 // OverridableFields lists the field names a job can override.
@@ -209,6 +214,8 @@ var policyFields = []policyField{
 		func(j *Job, p Policy) { j.ReplicateTo = p.ReplicateTo }, func(p Policy) bool { return p.ReplicateTo != "" }},
 	{"compress", func(j Job) any { return j.Compress }, func(p Policy) any { return p.Compress },
 		func(j *Job, p Policy) { j.Compress = p.Compress }, always},
+	{"compression", func(j Job) any { return j.Compression }, func(p Policy) any { return p.Compression },
+		func(j *Job, p Policy) { j.Compression = p.Compression }, always},
 	{"compress_level", func(j Job) any { return j.CompressLevel }, func(p Policy) any { return p.CompressLevel },
 		func(j *Job, p Policy) { j.CompressLevel = p.CompressLevel }, always},
 	{"encrypt", func(j Job) any { return j.Encrypt }, func(p Policy) any { return p.Encrypt },

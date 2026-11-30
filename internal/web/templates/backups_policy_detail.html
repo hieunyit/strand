@@ -18,7 +18,7 @@
         <dt>Start window</dt><dd>{{if .Body.Policy.WindowMinutes}}{{.Body.Policy.WindowMinutes}} min (later runs are marked missed){{else}}no limit{{end}}</dd>
         <dt>Retention</dt><dd>{{.Body.Policy.Words}}</dd>
         <dt>PITR</dt><dd>{{if .Body.Policy.LogArchive}}on{{if .Body.Policy.RPOMinutes}}, RPO target {{.Body.Policy.RPOMinutes}} min{{end}}{{else}}off{{end}}</dd>
-        <dt>Compression</dt><dd>{{if .Body.Policy.Compress}}on{{else}}off{{end}}</dd>
+        <dt>Compression</dt><dd>{{if .Body.Policy.Compress}}on ({{or .Body.Policy.Compression "zstd"}}){{else}}off{{end}}</dd>
         <dt>Encryption</dt><dd>{{if .Body.Policy.Encrypt}}on{{else}}off{{end}}</dd>
         <dt>Verify</dt><dd>{{.Body.Policy.VerifyTxt}}{{if .Body.Policy.TestRestore}} with test restore{{end}}</dd>
         <dt>Retries</dt><dd>{{if .Body.Policy.RetryMax}}{{.Body.Policy.RetryMax}} (back-off {{.Body.Policy.RetryBackoffSeconds}} s){{else}}none{{end}}</dd>

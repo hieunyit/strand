@@ -428,6 +428,7 @@
     body.repository = pv(f, 'repository');
     body.replicate_to = pv(f, 'replicate_to');
     body.compress = pc(f, 'compress');
+    body.compression = body.compress ? pv(f, 'compression') : '';
     body.encrypt = pc(f, 'encrypt');
     body.verify_every_seconds = pn(f, 'verify_every');
     body.test_restore = pc(f, 'test_restore');
@@ -444,6 +445,7 @@
     f.elements.namedItem('log_archive').checked = !!p.log_archive; set('rpo_minutes', p.rpo_minutes || 0);
     set('repository', p.repository || ''); set('replicate_to', p.replicate_to || '');
     f.elements.namedItem('compress').checked = !!p.compress; f.elements.namedItem('encrypt').checked = !!p.encrypt;
+    set('compression', p.compression || '');
     var v = String(p.verify_every_seconds || 0);
     var sel = f.elements.namedItem('verify_every');
     if (!$$('option', sel).some(function (o) { return o.value === v; }) && p.verify_every_seconds) { var o = el('option', '', 'Every ' + Math.round(p.verify_every_seconds / 60) + ' min'); o.value = v; sel.appendChild(o); }

@@ -51,6 +51,7 @@ func (m *Mem) UpdateBackupRun(_ context.Context, r backup.Run) (bool, error) {
 	r.JobID = cur.JobID
 	r.Trigger = cur.Trigger
 	r.StartedAt = cur.StartedAt
+	r.Log = cur.Log
 	m.backupRuns[r.ID] = r
 	return true, nil
 }
@@ -61,7 +62,7 @@ func (m *Mem) FinishBackupRun(_ context.Context, id string, finishedAt time.Time
 	}
 	defer m.mu.Unlock()
 	r, ok := m.backupRuns[id]
-	if !ok {
+	if !ok || r.Status != string(backup.RunStatusRunning) {
 		return backup.Run{}, false, nil
 	}
 	r.FinishedAt = &finishedAt
@@ -85,6 +86,20 @@ func (m *Mem) GetBackupRun(_ context.Context, id string) (backup.Run, bool, erro
 	return r, ok, nil
 }
 
+func (m *Mem) SetBackupRunLog(_ context.Context, id, log string) (bool, error) {
+	if err := m.enter(); err != nil {
+		return false, err
+	}
+	defer m.mu.Unlock()
+	r, ok := m.backupRuns[id]
+	if !ok {
+		return false, nil
+	}
+	r.Log = log
+	m.backupRuns[id] = r
+	return true, nil
+}
+
 func (m *Mem) ListBackupRuns(_ context.Context, f BackupRunFilter) ([]backup.Run, error) {
 	if err := m.enter(); err != nil {
 		return nil, err
@@ -100,6 +115,7 @@ func (m *Mem) ListBackupRuns(_ context.Context, f BackupRunFilter) ([]backup.Run
 			(f.ProcessID != "" && r.ProcessID != f.ProcessID) {
 			continue
 		}
+		r.Log = ""
 		all = append(all, r)
 	}
 	sort.Slice(all, func(i, j int) bool {

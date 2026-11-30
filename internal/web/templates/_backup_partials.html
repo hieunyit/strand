@@ -173,6 +173,9 @@
           <label class="field"><span class="field-label">Second copy <span class="opt">optional</span></span>
             <select name="replicate_to"><option value="">None</option>{{range .Repos}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select><span class="field-error" hidden></span></label>
           <label class="check"><input type="checkbox" name="compress" checked><span>Compress</span></label>
+          <label class="field" data-show-if="compress"><span class="field-label">Compression format</span>
+            <select name="compression"><option value="">zstd (default)</option><option value="gzip">gzip (.gz / .tar.gz)</option></select>
+            <span class="field-hint">gzip without encryption stores a standard file that gunzip and tar read.</span><span class="field-error" hidden></span></label>
           <label class="check"><input type="checkbox" name="encrypt"><span>Encrypt<small class="field-hint">Needs STRAND_BACKUP_ENCRYPTION_KEYS on the Web service.</small></span></label>
         </div>
       </fieldset>

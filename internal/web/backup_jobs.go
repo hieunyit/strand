@@ -328,6 +328,9 @@ func (s *Server) startBackupProcessWithTrigger(j backup.Job, once bool, trigger 
 		"--artifact", j.ArtifactTemplate, "--manifest", j.ManifestTemplate, "--bucket", j.Bucket, "--job-id", j.ID)
 	if j.Compress {
 		args = append(args, "--compress")
+		if j.Compression != "" {
+			args = append(args, "--compression", j.Compression)
+		}
 	}
 	if j.Encrypt {
 		args = append(args, "--encrypt")

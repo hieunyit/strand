@@ -300,6 +300,8 @@ func jobField(j backup.Job, f string) any {
 		return j.ReplicateTo
 	case "compress":
 		return j.Compress
+	case "compression":
+		return j.Compression
 	case "compress_level":
 		return j.CompressLevel
 	case "encrypt":
