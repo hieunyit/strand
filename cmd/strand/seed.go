@@ -21,6 +21,20 @@ import (
 	"strand/internal/seed"
 )
 
+// Environment variables in place of --source / --target of seed plan and apply: a DSN with a password on
+// the command line is readable by every user of the host (ps). Strand Web passes them this way.
+const (
+	envSeedSourceDSN = "STRAND_SEED_SOURCE_DSN"
+	envSeedTargetDSN = "STRAND_SEED_TARGET_DSN"
+)
+
+// dsnFromEnv fills an empty DSN flag from the environment.
+func dsnFromEnv(dsn *string, env string) {
+	if *dsn == "" {
+		*dsn = os.Getenv(env)
+	}
+}
+
 // `strand seed plan` / `strand seed apply` (02 §9, §10; design §3.3).
 func newSeedCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "seed", Short: "Seed từ backup (chế độ B): plan kiểm SD-1..SD-4, apply điều phối restore"}
@@ -36,6 +50,8 @@ func newSeedCmd() *cobra.Command {
 		Use:   "plan",
 		Short: "Kiểm SD-1..SD-4 và ghi seed.json",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			dsnFromEnv(&sourceDSN, envSeedSourceDSN)
+			dsnFromEnv(&targetDSN, envSeedTargetDSN)
 			if err := normalizeDSNFlags(&sourceDSN, &targetDSN); err != nil {
 				return err
 			}
@@ -143,8 +159,8 @@ func newSeedCmd() *cobra.Command {
 	plan.Flags().StringVar(&backup, "backup", "", "Đường dẫn/URI bản backup")
 	plan.Flags().StringVar(&kind, "type", "", "xtrabackup | mydumper | mysqldump | clone | pgbackrest | walg")
 	pgf.register(plan)
-	plan.Flags().StringVar(&sourceDSN, "source", "", "DSN source (đọc gtid_purged, SD-2)")
-	plan.Flags().StringVar(&targetDSN, "target", "", "DSN target sau restore (đối chiếu P, SD-1; version, SD-4)")
+	plan.Flags().StringVar(&sourceDSN, "source", "", "DSN source (đọc gtid_purged, SD-2; hoặc biến môi trường "+envSeedSourceDSN+")")
+	plan.Flags().StringVar(&targetDSN, "target", "", "DSN target sau restore (đối chiếu P, SD-1; version, SD-4; hoặc biến môi trường "+envSeedTargetDSN+")")
 	plan.Flags().StringVar(&sourceArch, "source-arch", "", "Kiến trúc CPU của server tạo backup vật lý (vd x86_64, aarch64), SD-4; mặc định đọc từ --source")
 	plan.Flags().StringVar(&archiveUntil, "archive-until", "", "GTID set đã có trong archive binlog")
 	plan.Flags().StringSliceVar(&tables, "tables", nil, "Danh sách bảng")
@@ -161,6 +177,8 @@ func newSeedCmd() *cobra.Command {
 		Use:   "apply",
 		Short: "Điều phối restore/load rồi chuẩn bị target cho catch-up; chạy lại được khi bị ngắt",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			dsnFromEnv(&applyTarget, envSeedTargetDSN)
+			dsnFromEnv(&pfSource, envSeedSourceDSN)
 			if err := normalizeDSNFlags(&applyTarget, &pfSource); err != nil {
 				return err
 			}
@@ -263,7 +281,7 @@ func newSeedCmd() *cobra.Command {
 		},
 	}
 	apply.Flags().StringVar(&manifestPath, "manifest", "seed.json", "File seed.json")
-	apply.Flags().StringVar(&applyTarget, "target", "", "DSN target đã restore")
+	apply.Flags().StringVar(&applyTarget, "target", "", "DSN target đã restore (hoặc biến môi trường "+envSeedTargetDSN+")")
 	apply.Flags().BoolVar(&printOnly, "print-only", false, "Chỉ in các bước, không thực hiện")
 	apply.Flags().BoolVar(&pfOn, "prefetch", true, "Đọc log từ P vào spool trong lúc restore (02 §9)")
 	apply.Flags().StringVar(&pfSpool, "spool", "", "Thư mục spool prefetch (= <resources.spool.path>/prefetch của pipeline)")
@@ -272,7 +290,7 @@ func newSeedCmd() *cobra.Command {
 	apply.Flags().StringVar(&pfArchiveSchema, "archive-schema", "", "Đường dẫn file sidecar schema cho archive binlog (JSON)")
 	apply.Flags().Int64Var(&pfLocalHard, "spool-local-hard", 0, "Hard limit (byte) tầng local; vượt thì tràn sang --overflow")
 	apply.Flags().StringVar(&pfOverflow, "overflow", "", "Tầng bucket s3://bucket/prefix (endpoint/credential qua STRAND_S3_*)")
-	apply.Flags().StringVar(&pfSource, "source", "", "DSN source/replica để prefetch phần chưa archive")
+	apply.Flags().StringVar(&pfSource, "source", "", "DSN source/replica để prefetch phần chưa archive (hoặc biến môi trường "+envSeedSourceDSN+")")
 	apply.Flags().StringVar(&restoreCmd, "restore-cmd", "", "Lệnh restore chạy bằng sh -c song song với prefetch")
 
 	cmd.AddCommand(plan, apply)

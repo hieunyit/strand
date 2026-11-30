@@ -118,6 +118,7 @@ func (s *Server) v2Routes() []v2Route {
 	out = append(out, s.v2OpsRoutes()...)
 	out = append(out, s.v2AdminRoutes()...)
 	out = append(out, s.v2BackupRoutes()...)
+	out = append(out, s.v2SeedRoutes()...)
 	return out
 }
 

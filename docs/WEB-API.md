@@ -1,6 +1,6 @@
 # Strand Web API `/api/v1`
 
-> **API v1 (cũ).** Tích hợp mới nên dùng API v2: [API-V2.md](API-V2.md) (lỗi và phân trang thống nhất, API token có quyền và hạn dùng, Swagger UI ở `/api/docs`). v1 vẫn chạy nhưng không thêm tính năng.
+> **API v1 (cũ).** Tích hợp mới nên dùng API v2: [API-V2.md](API-V2.md) (lỗi và phân trang thống nhất, API token có quyền và hạn dùng, Swagger UI ở `/api/docs`). v1 vẫn chạy nhưng không thêm tính năng. Mọi response của `/api/v1/*` có header `Deprecation: @1795996800` (RFC 9745, từ 2026-11-30) và `Link: </api/v2/openapi.json>; rel="successor-version"`; chưa có ngày gỡ (không có `Sunset`).
 
 Cập nhật: 2026-11-29, ứng với nhánh `main` (commit d681703).
 

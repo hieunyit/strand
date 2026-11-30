@@ -244,6 +244,7 @@ func New(o Options) (*Server, error) {
 	s.registerConfigEditOps()
 	s.registerRegistryOps()
 	s.registerCLIOps()
+	s.registerSeedAPI()
 	s.pagesLang = make(map[string]map[string]*template.Template)
 	if s.pagesLang[LangEN], err = parsePagesForLang(LangEN); err != nil {
 		return nil, fmt.Errorf("templates (en): %w", err)
@@ -566,6 +567,10 @@ func (s *Server) routes() http.Handler {
 // secureCookies: cờ Secure cho cookie (web phục vụ TLS, hoặc cài đặt secure_cookies sau reverse proxy TLS).
 func (s *Server) secureCookies() bool { return s.tls || s.settingBool("secure_cookies") }
 
+// v1Deprecation is the Deprecation header of /api/v1 (RFC 9745: "@" + Unix time): deprecated since
+// API v2 covered every v1 endpoint (2026-11-30).
+var v1Deprecation = "@" + strconv.FormatInt(time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC).Unix(), 10)
+
 // secureHeaders thêm header bảo mật vào mọi phản hồi.
 func (s *Server) secureHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -579,6 +584,12 @@ func (s *Server) secureHeaders(next http.Handler) http.Handler {
 		}
 		if s.secureCookies() {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			// RFC 9745: /api/v1 is deprecated in favour of /api/v2 (no removal date yet, so no Sunset header).
+			h.Set("Deprecation", v1Deprecation)
+			h.Add("Link", `</api/docs>; rel="deprecation"; type="text/html"`)
+			h.Add("Link", `</api/v2/openapi.json>; rel="successor-version"; type="application/json"`)
 		}
 		next.ServeHTTP(w, r)
 	})

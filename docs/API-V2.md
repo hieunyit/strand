@@ -2,7 +2,7 @@
 
 Cập nhật: 2026-11-30.
 
-API v2 (`/api/v2`) là API chuẩn của Strand Web: mọi thao tác trên UI và các lệnh quản trị của CLI đều làm được qua API (đã có: token, pipeline, vòng đời, trạng thái, job, thao tác vận hành, schema, objects, repair, promote, backup, người dùng, tài khoản, settings, tunnel, archive, công cụ; còn lại xem mục 7). `/api/v1` vẫn chạy cho script cũ ([WEB-API.md](WEB-API.md)) nhưng không thêm tính năng mới.
+API v2 (`/api/v2`) là API chuẩn của Strand Web: mọi thao tác trên UI và các lệnh quản trị của CLI đều làm được qua API (đã có toàn bộ: token, pipeline, vòng đời, trạng thái, job, thao tác vận hành, schema, objects, repair, promote, backup, người dùng, tài khoản, settings, tunnel, archive, công cụ; còn lại xem mục 7). `/api/v1` vẫn chạy cho script cũ ([WEB-API.md](WEB-API.md)) nhưng không thêm tính năng mới.
 
 - **Tài liệu tương tác (Swagger UI):** `https://<strand-web>/api/docs` (cần đăng nhập). Bấm **Authorize**, dán API token, rồi "Try it out" để gọi thật với quyền của token.
 - **Spec OpenAPI 3.1:** `GET /api/v2/openapi.json`. Dùng với Postman, Insomnia, hoặc sinh client (`openapi-generator`). Spec được sinh từ chính bảng route trong code nên luôn khớp với server đang chạy.
@@ -144,6 +144,16 @@ Các route này chạy đúng handler của `/api/v1` (cùng kiểm tra, audit, 
 | Settings | `GET`/`PUT /settings`, `GET /overview`, `GET /config/schema` | settings: admin |
 | Công cụ | `GET`/`POST /tunnels`, `DELETE /tunnels/{id}`, `POST /archive/start\|stop`, `POST /tools/spool-inspect`, `POST /connections/test`, `POST /source/databases` | tunnel, archive, spool: admin; test kết nối: operator |
 
+## 3c. Seed từ backup
+
+| Endpoint | Quyền | Việc |
+| --- | --- | --- |
+| `POST /pipelines/{name}/seed/plan` | admin | `strand seed plan` thành job: kiểm SD-1..SD-4, ghi manifest. Body: `type` (`xtrabackup`, `mydumper`, `mysqldump`, `clone`; PG: `pgbackrest`, `walg`), `backup` (đường dẫn trên máy Strand Web), `source_dsn`, `target_dsn`, `tables`, `source_arch`, `archive_until`, `dump_log`, `allow_prerelease_tool`, `accept_unverified_lock_mode`; PG thêm `slot`, `backup_label`, `archive_info`, `tool_version`, `eta`, `retention_full`, `full_interval` |
+| `GET /pipelines/{name}/seed` | admin | Manifest của lần plan gần nhất (`<state_dir>/seed/<pipeline>/seed.json`) |
+| `POST /pipelines/{name}/seed/steps` | admin | `strand seed apply --print-only`: các lệnh restore native cần chạy |
+
+DSN chỉ vào biến môi trường của job (`STRAND_SEED_SOURCE_DSN`, `STRAND_SEED_TARGET_DSN`), không vào argv, bản ghi job, audit hay response. **Không có endpoint restore**: `seed apply` thật ghi đè dữ liệu target và `--restore-cmd` chạy lệnh shell tùy ý, nên vẫn chạy bằng CLI trên máy với tới target ([USAGE.md §7.5](USAGE.md)), rồi khởi động pipeline bằng `strand sync --start-at seed --seed-manifest <seed.json>` trên máy đó. `POST /pipelines/{name}/start` chưa truyền được `--seed-manifest`.
+
 ## 4. Job
 
 | Endpoint | Quyền | Việc |
@@ -189,6 +199,6 @@ curl -s "${H[@]}" $STRAND/api/v2/jobs/$JOB | jq .job.exit_code
 - **Giai đoạn 1 (xong):** khung v2, Swagger, API token, pipeline, vòng đời, trạng thái, job.
 - **Giai đoạn 2 (xong):** throttle, snapshot add, checkpoint rewind, doctor/plan/verify (cả MongoDB), schema, objects, export, promote (và rollback), repair.
 - **Giai đoạn 3 (xong):** backup, người dùng, tài khoản, settings, tunnel, archive, tools.
-- **Giai đoạn 4:** seed qua API, header `Deprecation` trên `/api/v1`.
+- **Giai đoạn 4 (xong):** seed plan và các bước restore qua API (restore thật vẫn bằng CLI), header `Deprecation` + `Link` successor trên `/api/v1`.
 
 Những việc vẫn cần CLI trên máy chủ: cài đặt (`scripts/install.sh`, `strand web init`), khôi phục khi không còn admin (`strand web user enable`), và tiến trình `strand sync` (API điều khiển nó).

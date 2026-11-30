@@ -859,8 +859,8 @@ Quy trình chung:
 Cờ `seed plan`:
 
 - `--type`, `--backup`: bắt buộc.
-- `--source`: DSN source; đọc `gtid_purged` hoặc slot.
-- `--target`: DSN target đã restore; đối chiếu P và phiên bản.
+- `--source`: DSN source; đọc `gtid_purged` hoặc slot. Hoặc biến môi trường `STRAND_SEED_SOURCE_DSN` (không lộ mật khẩu trong `ps`).
+- `--target`: DSN target đã restore; đối chiếu P và phiên bản. Hoặc `STRAND_SEED_TARGET_DSN`.
 - `--archive-until`: GTID set đã có trong archive binlog.
 - `--tables`, `--out` (mặc định `seed.json`), `--allow-prerelease-tool`.
 - `--source-arch`: kiến trúc CPU của server tạo backup vật lý (SD-4); mặc định đọc từ `--source`.
@@ -868,17 +868,19 @@ Cờ `seed plan`:
 - PG SD-2: WAL từ đầu backup tới P phải có liên tục trên timeline của backup. Lỗ giữa các dải, chỉ có min/max, hoặc archive có timeline mới hơn bắt đầu trước P (source có thể đã failover) đều bị từ chối `log_gap` (exit 5).
 - PG `--tables` (và `tables` trong `seed.json`): rỗng hoặc `*` = mọi bảng (mặc định của seed vật lý, vì restore vật lý chứa cả cluster); còn lại là pattern kiểu `pg_dump -t`: `schema.table`, `*`/`?` là wildcard, chữ ngoài ngoặc kép bị hạ về chữ thường, `"Tên"` giữ nguyên hoa/thường; tên không có schema hiểu là `public`. `sync --start-at seed` coi bảng khớp là đã có dữ liệu, bảng còn lại được snapshot logic.
 
+Qua Web API (admin): `POST /api/v2/pipelines/{name}/seed/plan` chạy `seed plan` thành job và lưu manifest ở `<state_dir>/seed/<pipeline>/seed.json` (`GET /api/v2/pipelines/{name}/seed`); `POST .../seed/steps` chạy `seed apply --print-only`. `seed apply` thật (restore ghi đè target, `--restore-cmd` chạy lệnh shell) chỉ chạy bằng CLI trên máy với tới target.
+
 Cờ `seed apply`:
 
 | Cờ | Mặc định | Ý nghĩa |
 | --- | --- | --- |
 | `--manifest` | `seed.json` | Manifest |
-| `--target` | bắt buộc | DSN target đã restore. Thiếu thì exit 2 ngay, trước khi chạy `--restore-cmd` (trừ `--print-only`/`--dry-run`) |
+| `--target` | bắt buộc | DSN target đã restore (hoặc `STRAND_SEED_TARGET_DSN`). Thiếu thì exit 2 ngay, trước khi chạy `--restore-cmd` (trừ `--print-only`/`--dry-run`) |
 | `--print-only` | false | Chỉ in các bước restore gợi ý |
 | `--restore-cmd` | rỗng | Lệnh restore (`sh -c`) chạy song song với prefetch |
 | `--prefetch` | true | MySQL: đọc binlog từ P vào spool trong lúc restore |
 | `--spool` | — | Phải là `<resources.spool.path>/prefetch`. Thiếu khi `--prefetch` bật: prefetch không chạy và lệnh in cảnh báo (binlog sau P không được giữ trong lúc restore) |
-| `--source` | rỗng | DSN source hoặc replica để prefetch |
+| `--source` | rỗng | DSN source hoặc replica để prefetch (hoặc `STRAND_SEED_SOURCE_DSN`) |
 | `--archive` | rỗng | Thư mục binlog archive |
 | `--archive-schema` | rỗng | File sidecar schema (JSON) cho archive binlog |
 | `--spool-local-hard`, `--overflow`, `--spool-hard` | 0, rỗng, 0 | Trần tầng local, tầng bucket, trần tổng (chạm thì exit 5 `prefetch_exhausted`) |
