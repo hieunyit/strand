@@ -868,7 +868,7 @@ Cờ `seed plan`:
 - PG SD-2: WAL từ đầu backup tới P phải có liên tục trên timeline của backup. Lỗ giữa các dải, chỉ có min/max, hoặc archive có timeline mới hơn bắt đầu trước P (source có thể đã failover) đều bị từ chối `log_gap` (exit 5).
 - PG `--tables` (và `tables` trong `seed.json`): rỗng hoặc `*` = mọi bảng (mặc định của seed vật lý, vì restore vật lý chứa cả cluster); còn lại là pattern kiểu `pg_dump -t`: `schema.table`, `*`/`?` là wildcard, chữ ngoài ngoặc kép bị hạ về chữ thường, `"Tên"` giữ nguyên hoa/thường; tên không có schema hiểu là `public`. `sync --start-at seed` coi bảng khớp là đã có dữ liệu, bảng còn lại được snapshot logic.
 
-Qua Web API (admin): `POST /api/v2/pipelines/{name}/seed/plan` chạy `seed plan` thành job và lưu manifest ở `<state_dir>/seed/<pipeline>/seed.json` (`GET /api/v2/pipelines/{name}/seed`); `POST .../seed/steps` chạy `seed apply --print-only`. `seed apply` thật (restore ghi đè target, `--restore-cmd` chạy lệnh shell) chỉ chạy bằng CLI trên máy với tới target.
+Qua Web API (admin): `POST /api/v2/pipelines/{name}/seed/plan` chạy `seed plan` thành job và lưu manifest ở `<state_dir>/seed/<pipeline>/seed.json` (`GET /api/v2/pipelines/{name}/seed`); `POST .../seed/steps` chạy `seed apply --print-only`. `seed apply` thật (restore ghi đè target, `--restore-cmd` chạy lệnh shell) chỉ chạy bằng CLI trên máy với tới target. Sau đó Start với "start at seed" (`POST .../start` `{"start_at":"seed"}`) dùng manifest ở `<state_dir>/seed/<pipeline>/seed.json`; với PG, `seed apply` ghi lại manifest nên hãy chạy nó với `--manifest` trỏ đúng file này (hoặc chép bản đã apply vào).
 
 Cờ `seed apply`:
 

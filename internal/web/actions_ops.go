@@ -456,6 +456,12 @@ func (s *Server) runLifecycle(ctx context.Context, p *Pipeline, verb string, sta
 	if p.CfgErr != "" {
 		return ActionResult{}, BadRequest("pipeline config is invalid: %s", p.CfgErr)
 	}
+	if verb != ActStop && len(startAt) > 0 && startAt[0] == "seed" {
+		// Checked before a restart stops the pipeline: the seed manifest must be where the API keeps it.
+		if _, err := os.Stat(s.seedManifestPath(p)); err != nil {
+			return ActionResult{}, BadRequest("start_at seed needs the seed manifest at %s: run the seed plan through the API, or pass it there to strand seed apply --manifest", s.seedManifestPath(p))
+		}
+	}
 	switch verb {
 	case ActStart:
 		res, err := s.bgStart(ctx, p, startAt...)
@@ -554,6 +560,10 @@ func (s *Server) bgStart(ctx context.Context, p *Pipeline, startAt ...string) (A
 	args := []string{"sync", "-c", p.ConfigPath, "--background"}
 	if len(startAt) > 0 && startAt[0] != "" {
 		args = append(args, "--start-at="+startAt[0])
+		if startAt[0] == "seed" {
+			// Without it sync reads seed.json from its working directory.
+			args = append(args, "--seed-manifest="+s.seedManifestPath(p))
+		}
 	}
 	if p.LogFile != "" {
 		args = append(args, "--log-file="+p.LogFile)

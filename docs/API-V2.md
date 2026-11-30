@@ -152,7 +152,7 @@ Các route này chạy đúng handler của `/api/v1` (cùng kiểm tra, audit, 
 | `GET /pipelines/{name}/seed` | admin | Manifest của lần plan gần nhất (`<state_dir>/seed/<pipeline>/seed.json`) |
 | `POST /pipelines/{name}/seed/steps` | admin | `strand seed apply --print-only`: các lệnh restore native cần chạy |
 
-DSN chỉ vào biến môi trường của job (`STRAND_SEED_SOURCE_DSN`, `STRAND_SEED_TARGET_DSN`), không vào argv, bản ghi job, audit hay response. **Không có endpoint restore**: `seed apply` thật ghi đè dữ liệu target và `--restore-cmd` chạy lệnh shell tùy ý, nên vẫn chạy bằng CLI trên máy với tới target ([USAGE.md §7.5](USAGE.md)), rồi khởi động pipeline bằng `strand sync --start-at seed --seed-manifest <seed.json>` trên máy đó. `POST /pipelines/{name}/start` chưa truyền được `--seed-manifest`.
+DSN chỉ vào biến môi trường của job (`STRAND_SEED_SOURCE_DSN`, `STRAND_SEED_TARGET_DSN`), không vào argv, bản ghi job, audit hay response. **Không có endpoint restore**: `seed apply` thật ghi đè dữ liệu target và `--restore-cmd` chạy lệnh shell tùy ý, nên vẫn chạy bằng CLI trên máy với tới target ([USAGE.md §7.5](USAGE.md)), rồi `POST /pipelines/{name}/start` với `{"start_at":"seed"}`: Strand Web chạy `sync --start-at seed --seed-manifest <state_dir>/seed/<pipeline>/seed.json`. Manifest phải nằm đúng chỗ đó (chạy `seed apply --manifest` với đường dẫn ấy, hoặc chép `seed.json` đã apply vào); thiếu thì start (và restart, trước khi dừng pipeline) bị từ chối 400. Chế độ systemd không nhận `start_at`.
 
 ## 4. Job
 

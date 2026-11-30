@@ -411,3 +411,33 @@ func TestOpsDeletePipeline(t *testing.T) {
 		t.Fatalf("orders.yaml still exists after delete")
 	}
 }
+
+// Start at a seed uses the manifest the seed API keeps; without one the start (and a restart, before it
+// stops the pipeline) is refused.
+func TestOpsStartAtSeedUsesTheSeedManifest(t *testing.T) {
+	e := opsEnv(t, false, nil)
+	c, csrf := e.loginOK()
+	cfg := filepath.Join(e.dir, "orders.yaml")
+	manifest := filepath.Join(e.srv.cfg.StateDir, "seed", "orders", "seed.json")
+	for _, v := range []string{"start", "restart"} {
+		if code, body := e.act(c, csrf, "orders", v, map[string]string{"start_at": "seed"}); code != 400 || !strings.Contains(toJSON(body), manifest) {
+			t.Fatalf("%s at seed without a manifest: %d %v", v, code, body)
+		}
+	}
+	if calls := e.fakeCalls(); len(calls) != 0 {
+		t.Fatalf("refused start ran strand: %v", calls)
+	}
+	if err := os.MkdirAll(filepath.Dir(manifest), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest, []byte(`{"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e.act(c, csrf, "orders", "start", map[string]string{"start_at": "seed"}); code != 200 {
+		t.Fatalf("start at seed: %d %v", code, body)
+	}
+	want := []string{"sync", "-c", cfg, "--background", "--start-at=seed", "--seed-manifest=" + manifest}
+	if got := e.fakeCalls()[0].Args; !reflect.DeepEqual(got, want) {
+		t.Fatalf("start argv %v, want %v", got, want)
+	}
+}
