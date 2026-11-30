@@ -90,6 +90,9 @@ type Metrics struct {
 	TableLastChange         *prometheus.GaugeVec
 	TableApplyDelay         *prometheus.GaugeVec
 	TableSchemaChangesTotal *prometheus.CounterVec
+
+	// Lưu lượng nguồn/đích, độ trễ apply, giới hạn governor (traffic.go).
+	Traffic
 }
 
 // NewMetrics khởi tạo và đăng ký đầy đủ 20 metric theo spec/02 §11.
@@ -100,6 +103,7 @@ func NewMetrics(reg *prometheus.Registry) *Metrics {
 
 	m := &Metrics{
 		Registry: reg,
+		Traffic:  newTraffic(),
 
 		LagSeconds: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "strand_lag_seconds",
@@ -278,7 +282,9 @@ func NewMetrics(reg *prometheus.Registry) *Metrics {
 		// can be watched from Prometheus like any other Go service.
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+		newProcessIOCollector(),
 	)
+	reg.MustRegister(m.Traffic.collectors()...)
 
 	return m
 }

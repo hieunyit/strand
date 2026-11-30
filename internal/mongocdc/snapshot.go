@@ -699,6 +699,7 @@ func (r *runner) readSnapshot(ctx context.Context, cursor *mongo.Cursor, resumeI
 			}
 		}
 		doc := append(bson.Raw(nil), raw...)
+		r.obs.snapshotRead(len(doc))
 		sb.docs = append(sb.docs, doc)
 		sb.lastID = bson.RawValue{Type: id.Type, Value: append([]byte(nil), id.Value...)}
 		size += len(doc)

@@ -352,6 +352,9 @@ type MySQLSnapshotter struct {
 	// SeenGTIDs (tùy chọn, chế độ GTID): tập GTID router đã xử lý. Gọi trong Barrier (router đứng yên).
 	// Xem waitRoutedVisible.
 	SeenGTIDs func() string
+	// OnRead (tùy chọn): số row và byte của mỗi chunk đọc xong (strand_snapshot_read_rows_total,
+	// strand_snapshot_read_bytes_total).
+	OnRead func(rows int, bytes int64)
 	// Pos (tùy chọn): watermark theo vị trí binlog thay cho GTID (source MySQL không GTID, xem PosWatermarks).
 	// Khác nil thì readChunkWatermarked không chờ GTID.
 	Pos PosWatermarks
@@ -1071,6 +1074,9 @@ func (s *MySQLSnapshotter) SnapshotAddKeys(
 		stat.Elapsed += diag.Read
 		stat.Bytes += read.Bytes
 		stat.ReadRows += int64(len(read.Rows))
+		if s.OnRead != nil {
+			s.OnRead(len(read.Rows), read.Bytes)
+		}
 		diag.Rows, diag.Bytes = len(read.Rows), read.Bytes
 		rows := read.Rows
 		var rest *Chunk

@@ -1,0 +1,100 @@
+# Prometheus alert rules for Strand pipelines (docs/USAGE.md §8.2).
+# Add this file to rule_files in prometheus.yml. Thresholds are starting points: tune them to the
+# pipeline (lag_slo, batch sizes, target latency).
+groups:
+  - name: strand-pipeline
+    rules:
+      # Names and conditions of spec/02 §11.
+      - alert: StrandCompactionStuck
+        expr: strand_checkpoint_compaction_lag_seconds > 5
+        for: 1m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.pipeline }}: checkpoint compaction has not succeeded for {{ $value | humanizeDuration }}"
+      - alert: StrandLagSLO
+        # 5 = governor.lag_slo of the pipeline (default 5s): change it per pipeline if needed.
+        expr: strand_lag_seconds{phase="synced"} > 5
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.pipeline }}: lag {{ $value | humanizeDuration }} above lag_slo"
+      - alert: StrandRetentionRisk
+        # Only set during the initial copy (0 outside it): the source may purge binlog/WAL not read yet.
+        expr: strand_retention_headroom_seconds > 0 and strand_retention_headroom_seconds < 3600
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.pipeline }}: {{ $value | humanizeDuration }} before the source purges logs still needed"
+      - alert: StrandSpoolNearFull
+        expr: strand_spool_bytes{tier="local"} / (strand_spool_capacity_bytes{tier="local"} > 0) > 0.8
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.pipeline }}: local spool {{ $value | humanizePercentage }} full"
+      - alert: StrandVerifyMismatch
+        expr: increase(strand_verify_mismatch_total[15m]) > 0
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.pipeline }}: verify found rows that differ ({{ $labels.table }})"
+      - alert: StrandFenced
+        expr: increase(strand_fenced_total[5m]) > 0
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.pipeline }}: replaced by another instance (two processes?)"
+      - alert: StrandBreakerOpen
+        expr: strand_breaker_open == 1
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.pipeline }}: governor breaker open for 10 minutes (source under pressure)"
+      - alert: StrandRowsNotWritten
+        expr: increase(strand_rows_not_written_total[15m]) > 0
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.pipeline }}: a batch had rows the writer did not write; the pipeline stopped"
+
+      # Latency, connection pools and load (new metrics).
+      - alert: StrandApplySlow
+        expr: |
+          histogram_quantile(0.95, sum by (pipeline, le) (rate(strand_apply_batch_duration_seconds_bucket[5m]))) > 5
+        for: 15m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.pipeline }}: p95 batch apply {{ $value | humanizeDuration }}"
+          description: "Compare strand_target_commit_duration_seconds: a slow COMMIT points at the target storage, a slow apply with a fast commit at locks or statement cost."
+      - alert: StrandCheckpointWriteSlow
+        expr: |
+          histogram_quantile(0.95, sum by (pipeline, le) (rate(strand_checkpoint_write_duration_seconds_bucket[5m]))) > 1
+        for: 15m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.pipeline }}: p95 checkpoint write {{ $value | humanizeDuration }}"
+      - alert: StrandTargetPoolWaiting
+        # Seconds spent waiting for a target connection per second.
+        expr: sum by (pipeline) (rate(go_sql_wait_duration_seconds_total{db_name=~"target.*"}[5m])) > 0.5
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.pipeline }}: writers wait for target connections ({{ $value }} s/s)"
+      - alert: StrandSourceAtHardLimit
+        expr: |
+          strand_governor_rate_tokens{resource="source_iops"}
+            >= on(pipeline) strand_governor_limit{kind="hard"} * 0.95
+        for: 30m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.pipeline }}: governor at the source hard limit for 30 minutes"
+          description: "The pipeline uses all the source IOPS it is allowed; if lag grows, raise resources.source.iops.hard or split the pipeline."
+      - alert: StrandMemoryHigh
+        # 2 GiB: set to ~80% of the container or MemoryMax limit (docs/USAGE.md §8.1).
+        expr: process_resident_memory_bytes{job="strand"} > 2 * 1024 * 1024 * 1024
+        for: 15m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.instance }}: RSS {{ $value | humanize1024 }}B"
+      - alert: StrandDown
+        # job="strand": the scrape job of the pipelines' observability.metrics endpoints.
+        expr: up{job="strand"} == 0
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.instance }}: Strand metrics endpoint down (process stopped or exited)"

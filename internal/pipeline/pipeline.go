@@ -103,7 +103,9 @@ type Pipeline struct {
 	tablesMu sync.RWMutex
 	// softRateBits: soft limit IOPS source hiện hành (math.Float64bits), dùng cho nhịp static.
 	softRateBits atomic.Uint64
-	throughput   rateMeter
+	// govHardRate: hard limit governor thực dùng (strand_governor_limit{kind="hard"}; 0 = không có).
+	govHardRate float64
+	throughput  rateMeter
 	// partRoots: cache partition lá → bảng gốc (source PG, pg_partition.go).
 	partRoots pgPartitionRoots
 	tables    map[model.TableID]*tableMeta
@@ -941,6 +943,11 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 	// --- Observability ---
 	p.metrics = metrics.NewMetrics(prometheus.NewRegistry())
 	p.health = metrics.NewHealthChecker(2 * time.Minute)
+	p.metrics.RegisterDBStats(p.id, "source", p.src)
+	p.metrics.RegisterDBStats(p.id, "target", p.dst)
+	if mysqlWriterDB != p.dst {
+		p.metrics.RegisterDBStats(p.id, "target_writer", mysqlWriterDB)
+	}
 	if addr := p.cfg.Observability.Metrics; addr != "" {
 		ms := metrics.NewServer(addr, p.metrics, p.health, p.log)
 		if err := ms.Start(); err != nil {
@@ -1014,6 +1021,8 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 	ccfg := checkpoint.DefaultCompactorConfig(p.id, p.epoch)
 	ccfg.Interval = durationOr(p.cfg.Checkpoint.FlushEvery, 500*time.Millisecond)
 	p.comp = checkpoint.NewCompactor(p.dst, p.store, p.id, p.srcEngine, p.dstEngine, ccfg)
+	cpWrite := p.metrics.CheckpointWriteDuration.WithLabelValues(p.id)
+	p.comp.SetWriteObserver(func(d time.Duration) { cpWrite.Observe(d.Seconds()) })
 	if (p.srcEngine == model.EnginePG || p.posMode) && !p.strict {
 		// Relaxed: row delta chỉ chứa LSN (hoặc khóa vị trí binlog) tường minh; coordinator dời mốc của row toàn cục tới
 		// phần scheduler đã commit, để lwd (và slot) tiến (02 §4 quy tắc 4).
@@ -1073,6 +1082,11 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 	}
 	p.snap.Pace = p.paceTable
 	p.snap.OnFlushed = p.noteSnapFlushed
+	snapRows, snapBytes := p.metrics.SnapshotReadRowsTotal.WithLabelValues(p.id), p.metrics.SnapshotReadBytesTotal.WithLabelValues(p.id)
+	p.snap.OnRead = func(rows int, bytes int64) {
+		snapRows.Add(float64(rows))
+		snapBytes.Add(float64(bytes))
+	}
 	p.snap.OnPhase = func(table model.TableID, startPK, endPK int64, phase string, elapsed time.Duration) {
 		p.log.Info("snapshot chunk phase", "table", table.String(), "start_pk", startPK, "end_pk", endPK,
 			"phase", phase, "duration", elapsed.Round(time.Millisecond).String())
@@ -1164,6 +1178,7 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 			MaxQueuedBytes: readerBufferedBytes,
 			CreateSlot:     p.cfg.Source.CreateSlot, Failover: p.cfg.Source.FailoverSlot,
 			ExportOnCreate: len(pending) > 0 && p.cfg.Source.CreateSlot,
+			OnReceive:      p.metrics.SourceTraffic(p.id),
 			// P3-01b: cung cấp metadata cột hiện tại để pgreader so sánh với RelationMessage của pgoutput.
 			TableSchema: func(schema, table string) ([]pgreader.ColumnMeta, bool) {
 				p.tablesMu.RLock()
@@ -1196,6 +1211,7 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 		mrd, err := mysqlreader.New(mysqlreader.Config{DSN: p.srcDSN, ServerID: p.cfg.Source.ServerID, Flavor: srcVer.SyncerFlavor(), CollationCharsets: charsets,
 			MaxBufferedBytes: readerBufferedBytes,
 			TableInfo:        mysqlreader.NewInfoSchemaProvider(p.src), SchemaHistory: p.state,
+			OnReceive: p.metrics.SourceTraffic(p.id),
 			RejectDisabledForeignKeys: func(schema, table string) bool {
 				return (len(p.cascade.signatures) > 0 || len(p.pgCascade.signatures) > 0) && p.table(model.TableID{Schema: schema, Table: table}) != nil
 			}})
@@ -2148,10 +2164,16 @@ func (p *Pipeline) applyStrictWith(ctx context.Context, id int, w batchWriter, b
 		// Gọi sau khi đến lượt commit: mọi batch có seq nhỏ hơn đã commit vào row toàn cục.
 		return p.strictGlobal(batch)
 	}, OnApplied: onApplied}
+	var st writer.ApplyStats
+	global.Stats = &st
+	start := time.Now()
 	err := w.ApplyBatch(ctx, batch, global)
 	for attempt := 1; err != nil && isRetryable(err) && attempt < 20 && ctx.Err() == nil; attempt++ {
 		time.Sleep(time.Duration(attempt*attempt) * 5 * time.Millisecond)
 		err = w.ApplyBatch(ctx, batch, global)
+	}
+	if err == nil {
+		p.observeApply(start, &st)
 	}
 	if err == nil && p.srcEngine == model.EnginePG {
 		// Row toàn cục vừa commit: lwd của nó là lwd bền vững cho slot.
@@ -2182,12 +2204,17 @@ func (p *Pipeline) applyRelaxed(ctx context.Context, id int, w batchWriter, batc
 	if err == nil {
 		// Deadlock / lock wait timeout ở target: cả transaction (dữ liệu + row delta) đã
 		// rollback, nên apply lại là an toàn (04 §4 "Khóa phía target: retry").
+		var st writer.ApplyStats
+		start := time.Now()
 		for attempt := 1; ; attempt++ {
-			err = w.ApplyBatch(ctx, batch, writer.DeltaRow{Applied: delta})
+			err = w.ApplyBatch(ctx, batch, writer.DeltaRow{Applied: delta, Stats: &st})
 			if err == nil || !isRetryable(err) || attempt >= 20 || ctx.Err() != nil {
 				break
 			}
 			time.Sleep(time.Duration(attempt*attempt) * 5 * time.Millisecond)
+		}
+		if err == nil {
+			p.observeApply(start, &st)
 		}
 	}
 	if err != nil && p.srcEngine == model.EnginePG && writer.IsPGUniqueViolation(err) && ctx.Err() == nil {
@@ -2329,6 +2356,20 @@ func (p *Pipeline) strictGlobal(b []*model.Txn) (string, error) {
 		s.Vouch(v, nil)
 	}
 	return p.strictApplied.(fmt.Stringer).String(), nil
+}
+
+// observeApply ghi số liệu của một batch đã commit: thời gian từ lần thử đầu tới commit, số row, thời
+// gian COMMIT, số câu lệnh và byte ước lượng gửi xuống target.
+func (p *Pipeline) observeApply(start time.Time, st *writer.ApplyStats) {
+	m := p.metrics
+	if m == nil {
+		return
+	}
+	m.ApplyBatchDuration.WithLabelValues(p.id).Observe(time.Since(start).Seconds())
+	m.ApplyBatchRows.WithLabelValues(p.id).Observe(float64(st.Rows))
+	m.TargetCommitDuration.WithLabelValues(p.id).Observe(st.Commit.Seconds())
+	m.TargetStatementsTotal.WithLabelValues(p.id).Add(float64(st.Statements))
+	m.TargetWriteBytesTotal.WithLabelValues(p.id).Add(float64(st.Bytes))
 }
 
 // finishBatch báo kết quả batch cho scheduler; false nếu worker phải dừng.
@@ -2982,10 +3023,24 @@ func (p *Pipeline) monitor(ctx context.Context) {
 				p.log.Warn("bootstrap_retention_risk: reader lag exceeds lag_slo during bootstrap; prioritising snapshot",
 					"code", "bootstrap_retention_risk", "lag_seconds", lag, "lag_slo", lagSLO.String())
 			}
-			if headroom, ok := p.retentionHeadroom(ctx); ok {
-				p.metrics.RetentionHeadroomSeconds.WithLabelValues(p.id).Set(headroom)
-			}
+			headroom, ok := p.retentionHeadroom(ctx)
+			p.setRetentionHeadroom(phase, headroom, ok)
+		} else {
+			p.setRetentionHeadroom(phase, 0, false)
 		}
+	}
+}
+
+// setRetentionHeadroom: strand_retention_headroom_seconds chỉ có nghĩa trong bootstrap. Ra khỏi bootstrap
+// gauge về 0 (trước đây giữ giá trị cuối của bootstrap, nên alert StrandRetentionRisk báo mãi sau khi
+// bản sao ban đầu đã xong).
+func (p *Pipeline) setRetentionHeadroom(phase string, headroom float64, ok bool) {
+	g := p.metrics.RetentionHeadroomSeconds.WithLabelValues(p.id)
+	switch {
+	case phase != "bootstrap":
+		g.Set(0)
+	case ok:
+		g.Set(headroom)
 	}
 }
 
@@ -3064,6 +3119,12 @@ func (p *Pipeline) updateMetrics() {
 	m.SpoolCapacityBytes.WithLabelValues(p.id, "bucket").Set(0)
 	if p.gov != nil && p.govAlgo == "static" {
 		m.GovernorRateTokens.WithLabelValues(p.id, "source_iops").Set(p.softRate())
+	}
+	if p.gov != nil {
+		m.GovernorLimit.WithLabelValues(p.id, "soft").Set(p.softRate())
+		if p.govHardRate > 0 {
+			m.GovernorLimit.WithLabelValues(p.id, "hard").Set(p.govHardRate)
+		}
 	}
 	m.VerifyMismatchTotal.WithLabelValues(p.id, "").Add(0)
 	m.VerifyUnverifiableHotTotal.WithLabelValues(p.id, "").Add(0)

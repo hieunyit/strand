@@ -353,6 +353,9 @@ Prometheus (`observability.metrics`):
 | `strand_apply_txn_total`, `strand_apply_rows_total` | target transactions / document writes (rate = docs/s) |
 | `strand_mongodb_events_total{op}` | change events applied by type (rate = events/s) |
 | `strand_mongodb_snapshot_docs_total` | documents copied (rate = snapshot docs/s) |
+| `strand_source_events_total`, `strand_source_read_bytes_total` | change events and bytes read from the change stream (rate = source MB/s) |
+| `strand_snapshot_read_rows_total`, `strand_snapshot_read_bytes_total` | documents and bytes read by the snapshot and re-copies |
+| `process_*`, `go_*` | process memory, CPU, disk I/O (`process_io_*_bytes_total`) and Go runtime |
 | `strand_seed_progress_ratio{table}`, `strand_snapshot_ranges{table,state}` | snapshot progress per collection |
 | `strand_retention_headroom_seconds` | source oplog window − lag |
 | `strand_mongodb_lookups_total` | update events resolved by a source read |

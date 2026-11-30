@@ -98,6 +98,8 @@ type Compactor struct {
 	// tập toàn cục (PGAppliedSet.Vouch) ngay trước khi ghi. Khi đặt, compaction chạy cả khi không
 	// có row delta nào, miễn là vouch làm đổi tập toàn cục (để lwd tiến khi mọi worker rảnh).
 	vouch func(global AppliedSet)
+	// onWrite (tùy chọn): thời gian ghi row toàn cục thành công (strand_checkpoint_write_duration_seconds).
+	onWrite func(time.Duration)
 
 	lastGlobal  AppliedSet // tập toàn cục đã commit gần nhất (để worker cắt delta)
 	lastErr     error      // lỗi của chu kỳ nền gần nhất (nil nếu thành công)
@@ -158,6 +160,13 @@ func (c *Compactor) SetVouch(fn func(global AppliedSet)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.vouch = fn
+}
+
+// SetWriteObserver gán hàm nhận thời gian của mỗi lần ghi row toàn cục thành công.
+func (c *Compactor) SetWriteObserver(fn func(time.Duration)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.onWrite = fn
 }
 
 // Compact thực hiện một chu kỳ compaction: đọc row delta, gộp vào row toàn cục, ghi lại với điều kiện epoch, rồi cắt tỉa delta.
@@ -291,6 +300,7 @@ func (c *Compactor) compactLocked(ctx context.Context) (AppliedSet, error) {
 		updateGlobalQuery = "UPDATE _strand_checkpoint SET applied = ?, updated_at = ? WHERE pipeline_id = ? AND epoch = ?"
 	}
 
+	writeStart := time.Now()
 	res, err := c.db.ExecContext(ctx, updateGlobalQuery, newGlobalStr, now, c.pipelineID, epoch)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update global checkpoint: %w", err)
@@ -301,6 +311,9 @@ func (c *Compactor) compactLocked(ctx context.Context) (AppliedSet, error) {
 	}
 	if affected != 1 {
 		return nil, exitcode.New(exitcode.ErrFenced, exitcode.Fenced, "checkpoint compaction fenced: epoch has changed", nil)
+	}
+	if c.onWrite != nil {
+		c.onWrite(time.Since(writeStart))
 	}
 
 	if c.stepHook != nil {

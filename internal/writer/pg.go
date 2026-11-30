@@ -334,7 +334,8 @@ func (w *PGWriter) applyTx(ctx context.Context, tx pgx.Tx, batch []*model.Txn, d
 	w.mu.Lock()
 	minRows := w.copyMinRows
 	w.mu.Unlock()
-	a := &pgApplier{w: w, ctx: ctx, tx: tx, tmp: make(map[model.TableID]string), copyMinRows: minRows}
+	var cnt txCount
+	a := &pgApplier{w: w, ctx: ctx, tx: countingTx{Tx: tx, n: &cnt}, tmp: make(map[model.TableID]string), copyMinRows: minRows}
 	var routed int64
 	for _, txn := range batch {
 		routed += txn.TotalRows()
@@ -351,7 +352,7 @@ func (w *PGWriter) applyTx(ctx context.Context, tx pgx.Tx, batch []*model.Txn, d
 		return err
 	}
 	if delta.Stats != nil {
-		delta.Stats.Rows = a.written
+		delta.Stats.Rows, delta.Stats.Statements, delta.Stats.Bytes = a.written, cnt.stmts, cnt.bytes
 	}
 
 	if o := delta.turn; o != nil {
@@ -403,8 +404,12 @@ func (w *PGWriter) applyTx(ctx context.Context, tx pgx.Tx, batch []*model.Txn, d
 	if txntrace.On && len(batch) > 0 {
 		txntrace.Put(txntrace.CommitStart, 0, 0, batch[0].Seq(), 0, 0)
 	}
+	commitStart := time.Now()
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("failed to commit batch transaction: %w", err)
+	}
+	if delta.Stats != nil {
+		delta.Stats.Commit = time.Since(commitStart)
 	}
 	if txntrace.On && len(batch) > 0 {
 		txntrace.Put(txntrace.CommitEnd, 0, 0, batch[0].Seq(), 0, 0)

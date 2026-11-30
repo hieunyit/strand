@@ -40,6 +40,10 @@ type Config struct {
 
 	// TableSchema trả về metadata cột của bảng pipeline đang có để so với RelationMessage (P3-01b).
 	TableSchema func(schema, table string) ([]ColumnMeta, bool)
+	// OnReceive (tùy chọn): gọi cho mỗi CopyData nhận trên kết nối replication: events = 1 với
+	// XLogData mang dữ liệu (0 với keepalive), bytes = kích thước message (metric
+	// strand_source_events_total / strand_source_read_bytes_total).
+	OnReceive func(events, bytes int)
 }
 
 // ColumnMeta mô tả một cột trong metadata bảng nguồn PG (tên, OID kiểu, typmod, cờ replica identity).

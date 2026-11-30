@@ -133,6 +133,7 @@ func (q *stmtQueue) execAffected(ctx context.Context, query string, args ...any)
 	if err := q.flush(ctx); err != nil {
 		return 0, err
 	}
+	q.count(len(query) + argsBytes(args))
 	if q.send != nil {
 		return -1, q.send(ctx, query, args...)
 	}

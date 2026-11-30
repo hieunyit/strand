@@ -182,6 +182,13 @@ func (r *Reader) readLoop(ctx context.Context, stop context.CancelFunc, out chan
 			if len(m.Data) == 0 {
 				continue
 			}
+			if r.cfg.OnReceive != nil {
+				ev := 0
+				if m.Data[0] == pglogrepl.XLogDataByteID && len(m.Data) > 25 { // 1 byte loại + 24 byte header XLogData
+					ev = 1
+				}
+				r.cfg.OnReceive(ev, len(m.Data))
+			}
 			switch m.Data[0] {
 			case pglogrepl.PrimaryKeepaliveMessageByteID:
 				pkm, err := pglogrepl.ParsePrimaryKeepaliveMessage(m.Data[1:])

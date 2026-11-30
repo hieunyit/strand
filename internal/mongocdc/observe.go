@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -36,6 +37,9 @@ const (
 type Observer struct {
 	pipeline string
 	started  time.Time
+
+	// Source traffic (lock-free: updated for every event and snapshot document).
+	sourceEvents, sourceBytes, snapReadDocs, snapReadBytes atomic.Int64
 
 	mu            sync.Mutex
 	phase         Phase
@@ -176,6 +180,18 @@ func (o *Observer) removeCollection(name string) {
 	o.mu.Unlock()
 }
 
+// received counts one change event of n bytes read from the source.
+func (o *Observer) received(n int) {
+	o.sourceEvents.Add(1)
+	o.sourceBytes.Add(int64(n))
+}
+
+// snapshotRead counts one document of n bytes read by the snapshot or a re-copy.
+func (o *Observer) snapshotRead(n int) {
+	o.snapReadDocs.Add(1)
+	o.snapReadBytes.Add(int64(n))
+}
+
 func (o *Observer) copied(name string, n int64) {
 	o.mu.Lock()
 	if c := o.colls[name]; c != nil {
@@ -282,6 +298,9 @@ type Snapshot struct {
 	DocRate        float64 // target document writes/s over the last minute
 	SnapshotRate   float64 // snapshot documents/s over the last minute
 	OplogWindow    time.Duration
+	// Source traffic: change events and bytes read from the stream, documents and bytes read by
+	// the snapshot (and re-copies).
+	SourceEvents, SourceBytes, SnapshotReadDocs, SnapshotReadBytes int64
 }
 
 // Snapshot returns the current state.
@@ -295,6 +314,8 @@ func (o *Observer) Snapshot() Snapshot {
 		Txns: o.txns, SnapshotDocs: o.snapshotDocs, Lookups: o.lookups, Retries: o.retries, LastRetryError: o.lastRetry,
 		Fenced: o.fencedCount, EventRate: o.eventRate.rate(now), DocRate: o.docRate.rate(now), SnapshotRate: o.snapRate.rate(now),
 		OplogWindow: o.oplogWindow, EventsByOp: make(map[string]int64, len(o.eventsByOp)),
+		SourceEvents: o.sourceEvents.Load(), SourceBytes: o.sourceBytes.Load(),
+		SnapshotReadDocs: o.snapReadDocs.Load(), SnapshotReadBytes: o.snapReadBytes.Load(),
 	}
 	for k, v := range o.eventsByOp {
 		s.EventsByOp[k] = v

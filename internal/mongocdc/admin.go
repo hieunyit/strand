@@ -372,6 +372,8 @@ type MetricsExporter struct {
 	lastTxns, lastDocs, lastSnap        int64
 	lastLookups, lastRetries, lastFence int64
 	lastOps                             map[string]int64
+	lastSrcEvents, lastSrcBytes         int64
+	lastSnapRows, lastSnapBytes         int64
 }
 
 // NewMetricsExporter registers the MongoDB counters on m.Registry.
@@ -423,6 +425,10 @@ func (e *MetricsExporter) Export() {
 	add(e.m.ApplyRowsTotal.WithLabelValues(p), s.DocWrites, &e.lastDocs)
 	add(e.m.FencedTotal.WithLabelValues(p), s.Fenced, &e.lastFence)
 	add(e.snapDocs, s.SnapshotDocs, &e.lastSnap)
+	add(e.m.SourceEventsTotal.WithLabelValues(p), s.SourceEvents, &e.lastSrcEvents)
+	add(e.m.SourceReadBytesTotal.WithLabelValues(p), s.SourceBytes, &e.lastSrcBytes)
+	add(e.m.SnapshotReadRowsTotal.WithLabelValues(p), s.SnapshotReadDocs, &e.lastSnapRows)
+	add(e.m.SnapshotReadBytesTotal.WithLabelValues(p), s.SnapshotReadBytes, &e.lastSnapBytes)
 	add(e.lookups, s.Lookups, &e.lastLookups)
 	add(e.retries, s.Retries, &e.lastRetries)
 	for op, n := range s.EventsByOp {

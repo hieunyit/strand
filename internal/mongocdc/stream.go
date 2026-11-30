@@ -409,7 +409,7 @@ func (r *runner) stream(ctx context.Context) (err error) {
 	}
 	// The reader goroutine fetches and copies events while the previous batch commits on
 	// the target (source reads and target writes overlap; the channel bounds memory).
-	items, readerDone, stopReader, budget := startReader(ctx, cs, cfg.readerBytes)
+	items, readerDone, stopReader, budget := startReader(ctx, cs, cfg.readerBytes, r.obs.received)
 	defer func() {
 		stopReader()
 		<-readerDone
@@ -613,7 +613,7 @@ func (r *runner) stream(ctx context.Context) (err error) {
 				cs = nil
 				return fmt.Errorf("reopen MongoDB change stream after invalidate: %w", err)
 			}
-			items, readerDone, stopReader, budget = startReader(ctx, cs, cfg.readerBytes)
+			items, readerDone, stopReader, budget = startReader(ctx, cs, cfg.readerBytes, r.obs.received)
 			continue
 		}
 		if err := flush(); err != nil {
@@ -645,7 +645,8 @@ const (
 
 // startReader: limit bounds the bytes of queued events (an event larger than limit
 // is charged as limit, so it still passes when the queue is empty).
-func startReader(parent context.Context, cs *mongo.ChangeStream, limit int64) (<-chan streamItem, <-chan struct{}, context.CancelFunc, *semaphore.Weighted) {
+// received (tùy chọn) nhận kích thước mỗi change event đọc được (strand_source_* metrics).
+func startReader(parent context.Context, cs *mongo.ChangeStream, limit int64, received func(bytes int)) (<-chan streamItem, <-chan struct{}, context.CancelFunc, *semaphore.Weighted) {
 	if limit <= 0 {
 		limit = readerBufferBytes
 	}
@@ -680,6 +681,9 @@ func startReader(parent context.Context, cs *mongo.ChangeStream, limit int64) (<
 				continue
 			}
 			raw := append(bson.Raw(nil), cs.Current...)
+			if received != nil {
+				received(len(raw))
+			}
 			if !send(streamItem{raw: raw, token: append(bson.Raw(nil), cs.ResumeToken()...)}) {
 				return
 			}

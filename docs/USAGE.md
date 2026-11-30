@@ -1409,13 +1409,45 @@ Các trần trên tính theo kích thước dữ liệu; RSS thực tế khoản
 | `strand_table_apply_delay_seconds` | pipeline, table | Thay đổi gần nhất của bảng: commit ở target trừ commit ở source |
 | `strand_table_schema_changes_total` | pipeline, table | Thay đổi schema cộng thêm Strand đã áp lên bảng ở target |
 | `strand_zero_date_replaced_total` | pipeline, table, column, policy | Zero date MySQL đã ghi thành `NULL`/`1970-01-01` (`tables.zero_date`, mục 3.2) |
+| `strand_source_events_total`, `strand_source_read_bytes_total` | pipeline | Message nhận từ luồng thay đổi của source và số byte: binlog event (MySQL), message WAL (PG; byte tính cả keepalive), change event (MongoDB) |
+| `strand_snapshot_read_rows_total`, `strand_snapshot_read_bytes_total` | pipeline | Row (MongoDB: document) và byte bản sao ban đầu đã đọc từ source; byte ước lượng theo giá trị row |
+| `strand_target_statements_total`, `strand_target_write_bytes_total` | pipeline | Câu lệnh dữ liệu của các batch đã commit ở target và byte ước lượng (chữ SQL + tham số, giá trị COPY; không phải byte thật trên dây). Không tính row delta/checkpoint. Chỉ target MySQL/PG |
+| `strand_apply_batch_duration_seconds` (histogram) | pipeline | Thời gian apply một batch, từ lần thử đầu tới commit (gồm retry và, ở strict, thời gian chờ lượt commit) |
+| `strand_apply_batch_rows` (histogram) | pipeline | Số row nguồn trong một batch đã commit |
+| `strand_target_commit_duration_seconds` (histogram) | pipeline | Thời gian câu `COMMIT` của transaction batch ở target |
+| `strand_checkpoint_write_duration_seconds` (histogram) | pipeline | Thời gian một lần ghi row checkpoint toàn cục khi gộp |
+| `strand_governor_limit` | pipeline, kind (`soft`\|`hard`) | Giới hạn IOPS source governor đang dùng, cùng đơn vị với `strand_governor_rate_tokens{resource="source_iops"}`. `hard` là giá trị thực dùng: onoff để trống thì 2 × soft; GRACE v2 nhỏ hơn soft thì 2 × soft; static không đặt thì không có series |
+| `go_sql_*` | pipeline, db_name (`source`\|`target`\|`target_writer`) | Pool kết nối `database/sql`: `go_sql_open_connections`, `go_sql_in_use_connections`, `go_sql_idle_connections`, `go_sql_max_open_connections`, `go_sql_wait_count_total`, `go_sql_wait_duration_seconds_total`, … `target_writer` chỉ có khi target MySQL dùng pool riêng cho cascade. Kết nối replication PG và MongoDB không qua pool này |
+| `process_io_read_bytes_total`, `process_io_write_bytes_total` | — | Byte process đọc/ghi xuống thiết bị lưu trữ (`/proc/self/io`, chỉ Linux): chủ yếu spool tràn ra đĩa và file tạm |
 
-Ngoài các metric `strand_*`, endpoint có metric chuẩn của Go runtime (`go_*`: GC, heap, goroutine) và của process (`process_*`: RSS, file descriptor, CPU) để theo dõi bộ nhớ và GC.
+Ngoài các metric `strand_*`, endpoint có metric chuẩn của Go runtime (`go_*`: GC, heap, goroutine) và của process (`process_*`: RSS, file descriptor, CPU, I/O đĩa) để theo dõi bộ nhớ và GC.
+
+PromQL thường dùng (thay `$p` bằng tên pipeline):
+
+| Câu hỏi | PromQL |
+| --- | --- |
+| Kéo từ source bao nhiêu MB/s | `rate(strand_source_read_bytes_total{pipeline="$p"}[5m]) / 1e6` |
+| Đẩy sang target bao nhiêu MB/s (ước lượng) | `rate(strand_target_write_bytes_total{pipeline="$p"}[5m]) / 1e6` |
+| Bản sao ban đầu đọc bao nhiêu row/s | `rate(strand_snapshot_read_rows_total{pipeline="$p"}[5m])` |
+| p95 thời gian apply một batch | `histogram_quantile(0.95, sum by (le) (rate(strand_apply_batch_duration_seconds_bucket{pipeline="$p"}[5m])))` |
+| Commit hay phần ghi dữ liệu chậm | so `strand_target_commit_duration_seconds` với `strand_apply_batch_duration_seconds` (cùng quantile) |
+| Pool target có phải chờ kết nối | `rate(go_sql_wait_duration_seconds_total{pipeline="$p",db_name="target"}[5m])` (giây chờ mỗi giây) |
+| Tải lên source so với giới hạn | `strand_governor_rate_tokens{pipeline="$p",resource="source_iops"} / on(pipeline) strand_governor_limit{pipeline="$p",kind="soft"}` |
+| Spool tràn ra đĩa | `rate(process_io_write_bytes_total[5m])` |
+
+Metric cấp máy (CPU, IOPS và băng thông đĩa, card mạng của cả host) không nằm trong Strand: lấy bằng [node_exporter](https://github.com/prometheus/node_exporter) trên host, hoặc cAdvisor khi chạy container, rồi ghép theo `instance`.
+
+Mẫu sẵn trong repo:
+
+- `deploy/grafana/strand-pipeline.json`: dashboard Grafana (chọn datasource Prometheus và pipeline): lag, lưu lượng source/target, bản sao ban đầu, apply/commit/checkpoint p50–p99, cỡ batch, pool kết nối, governor so với giới hạn, spool, bộ nhớ, I/O đĩa. Import qua *Dashboards → New → Import*.
+- `deploy/prometheus/strand-alerts.yml`: rule cảnh báo theo danh sách dưới đây. Thêm vào `rule_files` của Prometheus; ngưỡng là mức khởi đầu, chỉnh theo hệ thống.
 
 Cảnh báo nên đặt:
 
 - Lag vượt `lag_slo` kéo dài.
-- `retention_headroom` sắp về 0.
+- `retention_headroom` sắp về 0 (chỉ có giá trị trong bootstrap; ngoài bootstrap gauge bằng 0).
+- p95 apply batch hoặc COMMIT tăng kéo dài; writer phải chờ kết nối target (`go_sql_wait_duration_seconds_total`).
+- Governor chạm hard limit lâu trong khi lag tăng.
 - Spool trên 80% trần.
 - `verify_mismatch_total` tăng.
 - `zero_date_replaced_total` tăng ở bảng không mong có zero date.

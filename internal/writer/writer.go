@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"strand/internal/checkpoint"
 	"strand/internal/exitcode"
@@ -47,6 +48,11 @@ var errYieldTurn = errors.New("strict commit order: yield the turn and apply aga
 // ApplyStats: số liệu một lần ApplyBatch (F11).
 type ApplyStats struct {
 	Rows int64 // số row nguồn nằm trong câu lệnh đã chạy thành công
+	// Statements, Bytes: số câu lệnh dữ liệu và kích thước ước lượng (SQL + tham số) của chúng; không
+	// tính row delta và row checkpoint (metric strand_target_statements_total, _write_bytes_total).
+	Statements, Bytes int64
+	// Commit: thời gian COMMIT của transaction batch (strand_target_commit_duration_seconds).
+	Commit time.Duration
 }
 
 // RowsNotWrittenError (F11): batch có row đã được định tuyến tới writer nhưng không nằm trong câu lệnh
@@ -420,7 +426,7 @@ func (w *MySQLWriter) applyBatchOnce(ctx context.Context, batch []*model.Txn, de
 		return false, err
 	}
 	if delta.Stats != nil {
-		delta.Stats.Rows = q.written
+		delta.Stats.Rows, delta.Stats.Statements, delta.Stats.Bytes = q.written, q.stmts, q.payload
 	}
 
 	pid, wid, ep := resolveDelta(delta, w.pipelineID, w.workerID, w.epoch)
@@ -484,8 +490,12 @@ func (w *MySQLWriter) applyBatchOnce(ctx context.Context, batch []*model.Txn, de
 
 	// 4. Commit cả dữ liệu và delta
 	committing = true
+	commitStart := time.Now()
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("failed to commit batch transaction: %w", err)
+	}
+	if delta.Stats != nil {
+		delta.Stats.Commit = time.Since(commitStart)
 	}
 
 	// 5. Thông báo commit xong cho orderer (CP-5)
@@ -527,6 +537,8 @@ type stmtQueue struct {
 	handed  int64
 	written int64
 	pending int64
+	// stmts, payload: số câu lệnh dữ liệu đã đưa vào hàng đợi và kích thước ước lượng (ApplyStats).
+	stmts, payload int64
 }
 
 const (
@@ -609,9 +621,11 @@ func (q *stmtQueue) execRows(ctx context.Context, rows int64, query string, args
 			return err
 		}
 		q.written += rows
+		q.count(len(query) + argsBytes(args))
 		return nil
 	}
 	size := len(query) + argsBytes(args)
+	q.count(size)
 	// Câu mới làm lô vượt ngân sách: gửi phần đang chờ trước, để câu lớn đi một mình (review N13).
 	if q.n > 0 && q.bytes+size+2 > q.limit() {
 		if err := q.flush(ctx); err != nil {
@@ -631,6 +645,12 @@ func (q *stmtQueue) execRows(ctx context.Context, rows int64, query string, args
 		return q.flush(ctx)
 	}
 	return nil
+}
+
+// count ghi nhận một câu lệnh dữ liệu kích thước size (ApplyStats.Statements/Bytes).
+func (q *stmtQueue) count(size int) {
+	q.stmts++
+	q.payload += int64(size)
 }
 
 func (q *stmtQueue) flush(ctx context.Context) error {

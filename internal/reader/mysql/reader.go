@@ -61,6 +61,9 @@ type Config struct {
 	// khởi động lại binlog trước một DDL đang chạy lúc Strand dừng vẫn giải mã theo cấu trúc lúc đó.
 	// nil = không lưu (chỉ dùng information_schema hiện tại).
 	SchemaHistory SchemaHistoryStore
+	// OnReceive (tùy chọn): gọi cho mỗi binlog event nhận được với kích thước event (metric
+	// strand_source_events_total / strand_source_read_bytes_total).
+	OnReceive func(events, bytes int)
 }
 
 // MySQLReader hiện thực interface reader.Reader cho MySQL binlog.
@@ -315,6 +318,9 @@ func (r *MySQLReader) Start(ctx context.Context, from checkpoint.AppliedSet) (<-
 				}
 			}
 
+			if r.cfg.OnReceive != nil {
+				r.cfg.OnReceive(1, int(ev.Header.EventSize))
+			}
 			if !r.handleEvent(st, ev, emit) {
 				return
 			}

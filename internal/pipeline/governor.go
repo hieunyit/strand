@@ -16,6 +16,18 @@ import (
 // softRate trả soft limit IOPS source hiện hành (0 nếu governor chưa được dựng).
 func (p *Pipeline) softRate() float64 { return math.Float64frombits(p.softRateBits.Load()) }
 
+// effectiveHardRate: hard limit mà governor algo dùng với soft/hard cấu hình — onoff: chưa đặt thì
+// 2 × soft; GRACE v2: nhỏ hơn soft thì 2 × soft; static: như cấu hình (0 = không có).
+func effectiveHardRate(algo string, soft, hard float64) float64 {
+	switch {
+	case algo == "grace-v2" && hard < soft:
+		return 2 * soft
+	case algo != "grace-v2" && algo != "static" && hard <= 0:
+		return 2 * soft
+	}
+	return hard
+}
+
 // setSoftRate đổi soft limit nóng: governor (onoff/GRACE) và nhịp static cùng dùng giá trị mới.
 func (p *Pipeline) setSoftRate(r float64) {
 	p.softRateBits.Store(math.Float64bits(r))
@@ -99,6 +111,7 @@ func (p *Pipeline) setupGovernor(ctx context.Context) error {
 	}
 	p.softRateBits.Store(math.Float64bits(soft))
 	hard := float64(p.cfg.Resources.Source.IOPS.Hard)
+	p.govHardRate = effectiveHardRate(algo, soft, hard)
 	bcfg := governor.BreakerConfig{
 		MaxRatio:      p.cfg.Governor.Breaker.StrandQueryP99.MaxRatio,
 		MinP99:        breakerMinP99(p.cfg.Governor.Breaker.StrandQueryP99.MinLatency),
