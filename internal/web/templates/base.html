@@ -53,6 +53,7 @@
       <div class="navitems" id="navg-system">
       {{if .CanAdmin}}<a href="/users" class="{{if eq .Active "users"}}active{{end}}"{{if eq .Active "users"}} aria-current="page"{{end}}>{{icon "user"}}{{t "nav.users"}}</a>{{end}}
       <a href="{{sectionHome "system-settings" .CanAdmin}}" class="{{if eq .Section "system-settings"}}active{{end}}"{{if eq .Section "system-settings"}} aria-current="page"{{end}}>{{icon "config"}}{{t "nav.settings"}}</a>
+      <a href="/api/docs" title="{{t "nav.api_docs_hint"}}">{{icon "globe"}}{{t "nav.api_docs"}}</a>
       </div>
     </div>
   </nav>
@@ -73,6 +74,7 @@
         <div class="menu">
           <div class="who">{{t "top.signed_in_as"}} <b>{{if .CurrentUser.Username}}{{.CurrentUser.Username}}{{else}}admin{{end}}</b> <span class="badge small">{{if .CurrentUser.Role}}{{.CurrentUser.Role}}{{else}}admin{{end}}</span></div>
           <a class="menuitem" href="/account">{{icon "user"}}{{t "nav.my_account"}}</a>
+          <a class="menuitem" href="/api/docs">{{icon "globe"}}{{t "nav.api_docs"}}</a>
           {{if eq .CurrentUser.Role "admin"}}
           <a class="menuitem" href="/users">{{icon "user"}}{{t "nav.users"}}</a>
           {{end}}

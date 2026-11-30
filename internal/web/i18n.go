@@ -78,6 +78,8 @@ var messagesEn = map[string]string{
 	"nav.mcp":                  "MCP",
 	"nav.config_reference":     "Config reference",
 	"nav.my_account":           "My account",
+	"nav.api_docs":             "API docs",
+	"nav.api_docs_hint":        "REST API v2: interactive documentation (Swagger UI) and the OpenAPI document",
 	"nav.registered_pipelines": "Registered pipelines",
 	"nav.none_registered":      "none registered",
 
@@ -290,6 +292,8 @@ var messagesVi = map[string]string{
 	"nav.mcp":                  "MCP",
 	"nav.config_reference":     "Tài liệu cấu hình",
 	"nav.my_account":           "Tài khoản của tôi",
+	"nav.api_docs":             "Tài liệu API",
+	"nav.api_docs_hint":        "REST API v2: tài liệu tương tác (Swagger UI) và tài liệu OpenAPI",
 	"nav.registered_pipelines": "Pipeline đã đăng ký",
 	"nav.none_registered":      "Chưa có pipeline nào",
 
