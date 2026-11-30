@@ -207,17 +207,24 @@ func runRS1HeavyConcurrent(t *testing.T, tableName string, maxChunkBytes int64) 
 	var truncations atomic.Int64
 	snapshotter.OnTruncatedRead = func() { truncations.Add(1) }
 
-	var streamPos atomic.Value // model.Pos
+	// gtid_executed with a second uuid that sorts first (as after a failover): events must still be
+	// placed at the GTID of their own commit (see gtid_helpers_test.go).
+	addForeignGTID(t, srcDB)
+	uuid := serverUUID(t, srcDB)
+	// streamSeen: every GTID the stream has handled (the pipeline's seen set); the rendezvous waits until
+	// the chunk's high watermark is a subset of it, as Pipeline.rendezvous does.
+	var streamSeen atomic.Pointer[checkpoint.MySQLAppliedSet]
 	initGTID, err := snapshot.GetGlobalGTIDExecuted(srcDB)
 	if err != nil {
 		t.Fatalf("failed to get init gtid: %v", err)
 	}
-	streamPos.Store(snapshot.LatestPos(initGTID))
+	streamSeen.Store(snapshot.ParseMySQLGTIDSet(initGTID))
 
 	var streamMu sync.Mutex
 	type streamItem struct {
 		event *model.RowChange
 		pos   model.Pos
+		seen  *checkpoint.MySQLAppliedSet // gtid_executed right after the event's commit
 	}
 	streamQueue := make(chan streamItem, 5000)
 
@@ -267,8 +274,7 @@ func runRS1HeavyConcurrent(t *testing.T, tableName string, maxChunkBytes int64) 
 			if _, err := srcDB.Exec(query, args...); err == nil {
 				curGTID, err := snapshot.GetGlobalGTIDExecuted(srcDB)
 				if err == nil {
-					p := snapshot.LatestPos(curGTID)
-					streamQueue <- streamItem{event: &rc, pos: p}
+					streamQueue <- streamItem{event: &rc, pos: committedPos(t, uuid, curGTID), seen: snapshot.ParseMySQLGTIDSet(curGTID)}
 				}
 			}
 			time.Sleep(2 * time.Millisecond)
@@ -285,13 +291,20 @@ func runRS1HeavyConcurrent(t *testing.T, tableName string, maxChunkBytes int64) 
 			if action == snapshot.ActionApply {
 				_ = applyEventToTarget(ctx, dstDB, item.event, columnNames, pkCol)
 			}
-			streamPos.Store(item.pos)
+			streamSeen.Store(item.seen)
 			streamMu.Unlock()
 		}
 	}()
 
-	// Rendezvous waiter: chờ stream đạt hoặc vượt chunk high watermark
+	// Rendezvous waiter: chờ stream đã xử lý mọi GTID của chunk high watermark (high ⊆ seen)
 	rendezvousWaitFn := func(rCtx context.Context, high checkpoint.AppliedSet) error {
+		if high == nil {
+			return nil
+		}
+		h, ok := high.(*checkpoint.MySQLAppliedSet)
+		if !ok {
+			return fmt.Errorf("unexpected high watermark %T", high)
+		}
 		ticker := time.NewTicker(5 * time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -299,8 +312,7 @@ func runRS1HeavyConcurrent(t *testing.T, tableName string, maxChunkBytes int64) 
 			case <-rCtx.Done():
 				return rCtx.Err()
 			case <-ticker.C:
-				curPos := streamPos.Load().(model.Pos)
-				if snapshot.StreamHasReachedHigh(curPos, high) {
+				if h.IsSubsetOf(streamSeen.Load()) {
 					return nil
 				}
 			}

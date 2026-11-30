@@ -3,7 +3,6 @@ package snapshot
 import (
 	"database/sql"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -196,37 +195,4 @@ func GetGlobalGTIDExecuted(db *sql.DB) (string, error) {
 		return "", err
 	}
 	return gtid, nil
-}
-
-// LatestPos trích xuất vị trí Pos cao nhất từ chuỗi GTID executed.
-func LatestPos(gtidStr string) model.Pos {
-	set := ParseMySQLGTIDSet(gtidStr)
-	return set.High()
-}
-
-// ParseGNO trích xuất số thứ tự GNO từ một model.Pos của MySQL.
-func ParseGNO(p model.Pos) uint64 {
-	if p.Engine != model.EngineMySQL || p.GTID == "" {
-		return 0
-	}
-	parts := strings.Split(p.GTID, ":")
-	if len(parts) == 0 {
-		return 0
-	}
-	gno, err := strconv.ParseUint(parts[len(parts)-1], 10, 64)
-	if err != nil {
-		return 0
-	}
-	return gno
-}
-
-// StreamHasReachedHigh kiểm tra xem vị trí stream hiện tại đã đạt hoặc vượt qua mốc high watermark hay chưa (Rendezvous).
-func StreamHasReachedHigh(streamPos model.Pos, high checkpoint.AppliedSet) bool {
-	if high == nil {
-		return true
-	}
-	highPos := high.High()
-	highGNO := ParseGNO(highPos)
-	streamGNO := ParseGNO(streamPos)
-	return streamGNO >= highGNO
 }

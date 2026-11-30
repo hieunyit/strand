@@ -83,6 +83,8 @@ func TestRS_UpdatePK_AcrossDifferentRangeStates(t *testing.T) {
 	}
 	manager.RegisterTable(table, pkCol, []*snapshot.Chunk{chunk1, chunk2}, 100)
 
+	// gtid_executed với uuid thứ hai đứng trước uuid của server: vị trí event vẫn phải là GTID của chính nó.
+	addForeignGTID(t, srcDB)
 	// Range 1 bắt đầu đọc (StateReading) với low watermark
 	lowGTIDStr, err := snapshot.GetGlobalGTIDExecuted(srcDB)
 	if err != nil {
@@ -115,7 +117,7 @@ func TestRS_UpdatePK_AcrossDifferentRangeStates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get post update gtid: %v", err)
 	}
-	eventPos := snapshot.LatestPos(postUpdateGTIDStr)
+	eventPos := committedPos(t, serverUUID(t, srcDB), postUpdateGTIDStr)
 
 	// Tạo event UPDATE đổi PK: OldKey = 25, Key = 75
 	changePKEvent := &model.RowChange{
