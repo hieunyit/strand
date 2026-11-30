@@ -45,7 +45,7 @@ func TestFailedFinalizeWithdrawsCompleteManifest(t *testing.T) {
 			"STRAND_BACKUP_S3_ALLOW_INSECURE_LOCAL": "true"}, failManifestVersion{store.NewMem()})
 		e.NoReadBack = true
 		job := backup.Job{ID: "bjob-m", Name: "m", Bucket: "bkt", JobOptions: backup.JobOptions{Method: backup.MethodMySQLDump,
-			Source: "src", Conn: backup.ConnSpec{Host: "127.0.0.1", Port: 1}}}
+			Source: "src", Conn: backup.ConnSpec{Host: "127.0.0.1", Port: 1, Databases: []string{"app"}}}}
 		_, err := e.RunJob(context.Background(), job)
 		srv.Close()
 		if err == nil || !strings.Contains(err.Error(), "catalog unavailable") {

@@ -127,6 +127,16 @@ func ParseDumpVersion(out string) MySQLDumpFlavor {
 
 // MySQLDumpInvocation builds a consistent, position-recording logical dump of conn's databases.
 func MySQLDumpInvocation(getenv Getenv, tool string, c backup.ConnSpec, f MySQLDumpFlavor) Invocation {
+	return mysqlDumpInvocation(getenv, tool, c, f, false)
+}
+
+// MySQLDumpAllInvocation dumps the application databases dbs of a job whose scope is all databases.
+func MySQLDumpAllInvocation(getenv Getenv, tool string, c backup.ConnSpec, f MySQLDumpFlavor, dbs []string) Invocation {
+	c.Databases = dbs
+	return mysqlDumpInvocation(getenv, tool, c, f, true)
+}
+
+func mysqlDumpInvocation(getenv Getenv, tool string, c backup.ConnSpec, f MySQLDumpFlavor, all bool) Invocation {
 	args := append(mysqlConnArgs(c), "--single-transaction", "--quick", "--routines", "--events", "--triggers",
 		"--hex-blob", "--default-character-set=utf8mb4")
 	switch {
@@ -137,10 +147,14 @@ func MySQLDumpInvocation(getenv Getenv, tool string, c backup.ConnSpec, f MySQLD
 	default:
 		args = append(args, "--master-data=2")
 	}
-	switch len(c.Databases) {
-	case 0:
+	switch {
+	case all:
+		// "All databases" resolved by the caller to the application databases (backup.SplitMySQLDatabases):
+		// --databases keeps CREATE DATABASE even for one, as --all-databases did.
+		args = append(append(args, "--databases", "--"), c.Databases...)
+	case len(c.Databases) == 0:
 		args = append(args, "--all-databases")
-	case 1:
+	case len(c.Databases) == 1:
 		args = append(args, "--", c.Databases[0]) // no CREATE DATABASE: restorable under any name
 	default:
 		args = append(append(args, "--databases", "--"), c.Databases...)
@@ -296,8 +310,9 @@ func MydumperInvocation(getenv Getenv, c backup.ConnSpec) Invocation {
 	if c.User != "" {
 		args = append(args, "--user="+c.User)
 	}
-	for _, d := range c.Databases {
-		args = append(args, "--database="+d)
+	if len(c.Databases) > 0 {
+		// One comma-delimited --database (mydumper -B): a repeated --database keeps only the last one.
+		args = append(args, "--database="+strings.Join(c.Databases, ","))
 	}
 	return Invocation{Tool: "mydumper", Args: args, Files: map[string]string{"client.cnf": "[client]\npassword=" + mysqlOptionQuote(password(getenv, c)) + "\n"}}
 }

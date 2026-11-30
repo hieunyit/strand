@@ -35,9 +35,9 @@
           <section class="test-result" id="wiz-test-result" aria-live="polite" hidden></section>
         </div>
         <div class="field" id="wiz-dbs-field" data-custom-off hidden><span class="field-label">Databases <span class="opt">optional</span></span>
-          <label class="check"><input type="checkbox" id="wiz-db-all" checked><span>All databases</span></label>
+          <label class="check"><input type="checkbox" id="wiz-db-all" checked><span>All databases<small class="field-hint">Every application database, also ones created later; system, cluster metadata and Strand databases are left out.</small></span></label>
           <div class="db-checklist" id="wiz-dbs" role="group" aria-label="Databases"></div>
-          <span class="field-hint" id="wiz-dbs-hint"></span><span class="field-error" hidden></span></div>
+          <span class="field-hint" id="wiz-dbs-hint"></span><span class="field-hint" id="wiz-dbs-excluded" hidden></span><span class="field-error" hidden></span></div>
         <div class="field" id="wiz-methods-field" data-custom-off hidden><span class="field-label">Method <span class="req" aria-hidden="true">*</span></span>
           <div class="choice-cards" id="wiz-methods" role="radiogroup" aria-label="Backup method"></div>
           <div class="tool-status" id="wiz-tool-status" role="status" aria-live="polite" hidden></div>

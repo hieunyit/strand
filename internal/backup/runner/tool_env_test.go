@@ -40,7 +40,7 @@ func TestNativeToolInheritsNoConnectionSecrets(t *testing.T) {
 		"STRAND_BACKUP_S3_ALLOW_INSECURE_LOCAL": "true", "LEGACY_SOURCE_PW": secrets["LEGACY_SOURCE_PW"]}, store.NewMem())
 	e.NoReadBack = true
 	job := backup.Job{ID: "bjob-env", Name: "env", Bucket: "bkt", JobOptions: backup.JobOptions{Method: backup.MethodMySQLDump, Source: "src",
-		Conn: backup.ConnSpec{Host: "127.0.0.1", Port: 1, User: "root", PasswordEnv: "LEGACY_SOURCE_PW"}}}
+		Conn: backup.ConnSpec{Host: "127.0.0.1", Port: 1, User: "root", PasswordEnv: "LEGACY_SOURCE_PW", Databases: []string{"app"}}}}
 	_, _ = e.RunJob(context.Background(), job)
 	var out string
 	for k, b := range s3.bodies {

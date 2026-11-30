@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -43,9 +42,8 @@ func mysqlTLS(t Target) (name string, cleanup func(), err error) {
 }
 
 var (
-	grantRE  = regexp.MustCompile("^GRANT (.+?) ON (.+?) TO ")
-	parenRE  = regexp.MustCompile(`\([^)]*\)`)
-	systemDB = map[string]bool{"information_schema": true, "performance_schema": true, "mysql": true, "sys": true}
+	grantRE = regexp.MustCompile("^GRANT (.+?) ON (.+?) TO ")
+	parenRE = regexp.MustCompile(`\([^)]*\)`)
 )
 
 // parseGrants returns the privileges covered by SHOW GRANTS output: global (on *.*) and in any scope.
@@ -193,19 +191,12 @@ func checkMySQL(ctx context.Context, t Target, res *Result) {
 		res.add("gtid_mode", st, "gtid_mode="+gtid)
 	}
 
-	drows, err := db.QueryContext(ctx, `SHOW DATABASES`)
+	apps, excluded, err := backup.SplitMySQLDatabases(ctx, db)
 	if err != nil {
 		res.add("databases", "warn", err.Error())
 	} else {
-		for drows.Next() {
-			var d string
-			if drows.Scan(&d) == nil && !systemDB[strings.ToLower(d)] {
-				res.Databases = append(res.Databases, d)
-			}
-		}
-		drows.Close()
-		sort.Strings(res.Databases)
-		res.add("databases", "ok", fmt.Sprintf("%d user database(s)", len(res.Databases)))
+		res.Databases, res.ExcludedDatabases = apps, excluded
+		res.add("databases", "ok", databasesDetail(len(apps), excluded))
 	}
 	res.assessPITR(caps)
 }

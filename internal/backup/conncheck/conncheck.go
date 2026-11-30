@@ -4,6 +4,7 @@ package conncheck
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -54,6 +55,9 @@ type Result struct {
 	IsReplicaSet      *bool    `json:"is_replica_set,omitempty"`
 	ReplicaSet        string   `json:"replica_set,omitempty"`
 	Databases         []string `json:"databases"`
+	// ExcludedDatabases: databases on the server that are not listed and that "all databases" leaves out
+	// (server schemas, cluster metadata, Strand's own databases; backup.ExcludedMySQLDatabase).
+	ExcludedDatabases []string `json:"excluded_databases,omitempty"`
 	Checks            []Check  `json:"checks"`
 	// PITR: computed with the backup.ValidatePITR rules plus the server prerequisites measured here.
 	PITRAllowed bool     `json:"pitr_allowed"`
@@ -120,6 +124,15 @@ func (r *Result) fail(name string, err error) {
 }
 
 func boolp(b bool) *bool { return &b }
+
+// databasesDetail: "3 user database(s); not listed and not in "all databases": mysql, sys".
+func databasesDetail(n int, excluded []string) string {
+	d := fmt.Sprintf("%d user database(s)", n)
+	if len(excluded) > 0 {
+		d += "; not listed and not in \"all databases\": " + strings.Join(excluded, ", ")
+	}
+	return d
+}
 
 func (r *Result) assessPITR(caps backup.PITRCaps) {
 	r.PITRAllowed, r.PITRMethods, r.PITRReason = backup.PITRAssessment(r.Engine, caps)

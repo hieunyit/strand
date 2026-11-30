@@ -99,7 +99,10 @@
     $('#wiz-db-all').checked = S.dbsAll;
     var hint = $('#wiz-dbs-hint');
     hint.textContent = meth === 'pg_dump' ? 'pg_dump needs at least one database.' : meth === 'mongodump' ? 'One database, or all of them.'
-      : meth === 'mysqldump' ? 'Point-in-time recovery needs exactly one database.' : 'Leave "All databases" ticked to back up everything.';
+      : meth === 'mysqldump' ? 'Point-in-time recovery needs exactly one database.' : 'Leave "All databases" ticked to back up every database listed.';
+    var ex = $('#wiz-dbs-excluded'), skipped = res && res.excluded_databases ? res.excluded_databases : [];
+    ex.hidden = !skipped.length;
+    ex.textContent = skipped.length ? 'Not listed and left out of "All databases" (system, cluster and Strand databases): ' + skipped.join(', ') + '.' : '';
   }
   function renderMethods() {
     var box = $('#wiz-methods'), field = $('#wiz-methods-field'), eng = engine();

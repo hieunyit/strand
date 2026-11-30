@@ -699,6 +699,9 @@ func TestBackupCatalogDatabaseScopeUsesRecordedMetadata(t *testing.T) {
 		{"bkp-scope-unknown", nil, "Unknown"},
 		{"bkp-scope-selected", map[string]string{"databases": "shop"}, "<code>shop</code>"},
 		{"bkp-scope-all", map[string]string{"database_scope": "all"}, "All databases"},
+		// "All databases" names what it left out (system, cluster and Strand databases).
+		{"bkp-scope-all-ex", map[string]string{"database_scope": "all", "databases_excluded": "mysql,strand"},
+			`All databases <span class="muted small">(without <code>mysql,strand</code>)</span>`},
 	} {
 		seedRichBackup(t, e.st, tc.id, tc.id, "mysql", "mysqldump", backup.KindFull, now,
 			backup.Position{}, false, nil, "", nil, nil, "", tc.details)

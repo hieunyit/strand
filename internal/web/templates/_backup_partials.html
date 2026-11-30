@@ -199,7 +199,7 @@
 
 {{define "backup-database-scope" -}}
   {{- if eq (index . "database_scope") "cluster" -}}Whole cluster
-  {{- else if eq (index . "database_scope") "all" -}}All databases
+  {{- else if eq (index . "database_scope") "all" -}}All databases{{with index . "databases_excluded"}} <span class="muted small">(without <code>{{.}}</code>)</span>{{end}}
   {{- else if index . "databases" -}}<code>{{index . "databases"}}</code>
   {{- else -}}Unknown
   {{- end -}}

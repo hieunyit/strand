@@ -301,6 +301,30 @@ strand backup schedule --job-id bjob-...        # scheduler of a built-in job (s
 strand backup schedule --job-id bjob-... --once # one run ("Run now")
 ```
 
+### Database scope
+
+A MySQL/MariaDB job either names its databases or backs up **all databases**
+(the wizard's "All databases" box; `conn.databases` empty). "All databases" is
+resolved each time the job runs: the application databases of the server,
+including ones created after the job was saved, and never:
+
+- the server's schemas: `mysql`, `sys`, `information_schema`,
+  `performance_schema`, `ndbinfo` (so users and grants are not in the dump:
+  recreate them on the restore target, or back up `mysql` by naming it);
+- `mysql_innodb_cluster_metadata` (MySQL Shell InnoDB Cluster);
+- `db_default` (default database of managed database services);
+- Strand's own databases: `strand`, and any database whose tables are all
+  `_strand_*` (a pipeline's metadata database under another name).
+
+`mysqldump`/`mariadb-dump` then run with `--databases <list>` instead of
+`--all-databases`, `mydumper` with one comma-delimited `--database`. The left-out
+databases present on the server are recorded in the backup's details
+(`databases_excluded`) and shown as "All databases (without ...)". A server with
+no application database fails the run. The connection test lists the same
+application databases and names the ones it left out. PostgreSQL lists leave out
+`strand` and `db_default` (templates are never listed); MongoDB lists leave out
+`admin`, `local` and `config`.
+
 ### Native tools
 
 Built-in methods and restores run the database vendors' own tools. A job whose

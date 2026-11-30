@@ -98,7 +98,7 @@ func TestFailedRunAfterUploadKeepsVersionAndLock(t *testing.T) {
 		return backup.Repo{ID: "repo1", Bucket: "locked", EnvPrefix: "TESTREPO_", LockMode: "GOVERNANCE", LockDays: 1}, true, nil
 	}
 	job := backup.Job{ID: "bjob-v", Name: "v", JobOptions: backup.JobOptions{Method: backup.MethodMySQLDump, Source: "src",
-		Repository: "repo1", Conn: backup.ConnSpec{Host: "127.0.0.1", Port: 1}}}
+		Repository: "repo1", Conn: backup.ConnSpec{Host: "127.0.0.1", Port: 1, Databases: []string{"app"}}}}
 	ctx := context.Background()
 	if _, err := e.RunJob(ctx, job); err == nil || !strings.Contains(err.Error(), "catalog unavailable") {
 		t.Fatalf("RunJob err = %v, want the catalog failure", err)

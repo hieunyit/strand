@@ -215,8 +215,6 @@ func (e *Env) RunJob(ctx context.Context, job backup.Job) (rec backup.Record, er
 	switch {
 	case job.Method == backup.MethodPGBaseBackup:
 		meta.Details["database_scope"] = "cluster"
-	case job.Method == backup.MethodMydumper && len(job.Conn.Databases) > 1:
-		// Tool versions differ in how they interpret repeated --database flags.
 	case len(job.Conn.Databases) > 0:
 		meta.Details["databases"] = strings.Join(job.Conn.Databases, ",")
 	case job.Method == backup.MethodMySQLDump || job.Method == backup.MethodMariaDBDump || job.Method == backup.MethodMongodump || job.Method == backup.MethodMydumper:
@@ -347,11 +345,20 @@ func (e *Env) stream(ctx context.Context, job backup.Job, repo *Repository, key 
 		if terr != nil {
 			return meta, PayloadResult{}, terr
 		}
-		inv = MySQLDumpInvocation(e.Getenv, tool, job.Conn, flavor)
+		meta.Details = map[string]string{"tool_version": strings.TrimSpace(ver)}
+		if len(job.Conn.Databases) == 0 {
+			apps, excluded, aerr := e.allMySQLDatabases(ctx, job.Conn)
+			if aerr != nil {
+				return meta, PayloadResult{}, aerr
+			}
+			inv = MySQLDumpAllInvocation(e.Getenv, tool, job.Conn, flavor, apps)
+			noteExcluded(meta.Details, excluded)
+		} else {
+			inv = MySQLDumpInvocation(e.Getenv, tool, job.Conn, flavor)
+		}
 		if err := addNativeMySQLTLS(&inv, job.Conn, flavor); err != nil {
 			return meta, PayloadResult{}, err
 		}
-		meta.Details = map[string]string{"tool_version": strings.TrimSpace(ver)}
 	case backup.MethodPGDump:
 		inv, err = PGDumpInvocation(e.Getenv, job.Conn, enc.Compress)
 		if err == nil {
@@ -579,7 +586,23 @@ func (e *Env) queryBackupObjects(ctx context.Context, job backup.Job, mongoURI s
 func (e *Env) streamMydumper(ctx context.Context, job backup.Job, repo *Repository, key string, enc backup.EncodeOptions,
 	stored func(PayloadResult) error) (backup.Meta, PayloadResult, error) {
 	var meta backup.Meta
-	inv := MydumperInvocation(e.Getenv, job.Conn)
+	conn := job.Conn
+	if len(conn.Databases) == 0 {
+		// All databases: the application databases found now (mydumper alone would also dump mysql, sys...).
+		apps, excluded, err := e.allMySQLDatabases(ctx, conn)
+		if err != nil {
+			return meta, PayloadResult{}, err
+		}
+		conn.Databases = apps
+		meta.Details = map[string]string{}
+		noteExcluded(meta.Details, excluded)
+	}
+	for _, d := range conn.Databases {
+		if strings.Contains(d, ",") {
+			return meta, PayloadResult{}, fmt.Errorf("mydumper cannot back up database %q: its name contains a comma (mydumper takes a comma-delimited list); use mysqldump", d)
+		}
+	}
+	inv := MydumperInvocation(e.Getenv, conn)
 	inv.HideEnv = connSecretEnv(job)
 	proc, err := Start(ctx, e.Getenv, inv, nil, e.Log)
 	if err != nil {
@@ -603,4 +626,41 @@ func (e *Env) streamMydumper(ctx context.Context, job backup.Job, repo *Reposito
 		err = stored(res)
 	}
 	return meta, res, err
+}
+
+// allMySQLDatabases resolves "all databases" of a MySQL/MariaDB job when it runs: the application databases
+// of the server (new ones included) and the ones left out (server schemas, cluster metadata, Strand's own;
+// backup.SplitMySQLDatabases).
+func (e *Env) allMySQLDatabases(ctx context.Context, c backup.ConnSpec) (apps, excluded []string, err error) {
+	db, err := openBackupMySQL(e.Getenv, c)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list databases: %w", err)
+	}
+	defer db.Close()
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	apps, excluded, err = backup.SplitMySQLDatabases(cctx, db)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list databases: %w", err)
+	}
+	if len(apps) == 0 {
+		return nil, nil, fmt.Errorf("no application database to back up: the server has only %s", strings.Join(excluded, ", "))
+	}
+	return apps, excluded, nil
+}
+
+// noteExcluded records in the backup's details the databases "all databases" left out.
+func noteExcluded(details map[string]string, excluded []string) {
+	var shown []string
+	for _, d := range excluded {
+		switch strings.ToLower(d) {
+		case "information_schema", "performance_schema":
+			// never dumped by --all-databases either
+		default:
+			shown = append(shown, d)
+		}
+	}
+	if len(shown) > 0 {
+		details["databases_excluded"] = strings.Join(shown, ",")
+	}
 }

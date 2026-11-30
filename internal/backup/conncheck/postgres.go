@@ -99,12 +99,17 @@ func checkPostgres(ctx context.Context, t Target, res *Result) {
 	} else {
 		for rows.Next() {
 			var d string
-			if rows.Scan(&d) == nil {
+			if rows.Scan(&d) != nil {
+				continue
+			}
+			if backup.ExcludedPGDatabase(d) {
+				res.ExcludedDatabases = append(res.ExcludedDatabases, d)
+			} else {
 				res.Databases = append(res.Databases, d)
 			}
 		}
 		rows.Close()
-		res.add("databases", "ok", fmt.Sprintf("%d database(s)", len(res.Databases)))
+		res.add("databases", "ok", databasesDetail(len(res.Databases), res.ExcludedDatabases))
 	}
 	res.assessPITR(caps)
 }
