@@ -2,7 +2,7 @@
 
 Cập nhật: 2026-11-30.
 
-API v2 (`/api/v2`) là API chuẩn của Strand Web: mọi thao tác trên UI và các lệnh quản trị của CLI đều làm được qua API (giai đoạn 1 gồm token, pipeline, vòng đời, trạng thái, job; các nhóm còn lại xem mục 7). `/api/v1` vẫn chạy cho script cũ ([WEB-API.md](WEB-API.md)) nhưng không thêm tính năng mới.
+API v2 (`/api/v2`) là API chuẩn của Strand Web: mọi thao tác trên UI và các lệnh quản trị của CLI đều làm được qua API (đã có: token, pipeline, vòng đời, trạng thái, job, thao tác vận hành, schema, objects, repair, promote; các nhóm còn lại xem mục 7). `/api/v1` vẫn chạy cho script cũ ([WEB-API.md](WEB-API.md)) nhưng không thêm tính năng mới.
 
 - **Tài liệu tương tác (Swagger UI):** `https://<strand-web>/api/docs` (cần đăng nhập). Bấm **Authorize**, dán API token, rồi "Try it out" để gọi thật với quyền của token.
 - **Spec OpenAPI 3.1:** `GET /api/v2/openapi.json`. Dùng với Postman, Insomnia, hoặc sinh client (`openapi-generator`). Spec được sinh từ chính bảng route trong code nên luôn khớp với server đang chạy.
@@ -91,6 +91,43 @@ Quy tắc:
 | `POST /pipelines/{name}/pause`, `/resume` `{"scope":"all\|snapshot"}` | operator | `strand pause` / `resume` (`--snapshot`) |
 | `GET /pipelines/{name}/jobs` | viewer | Job của pipeline |
 
+### Thao tác vận hành
+
+Thao tác chạy lệnh `strand` trả **202** kèm job trong body và `Location: /api/v2/jobs/{id}`; theo dõi bằng `GET /jobs/{id}/output` (mục 4). Một pipeline chỉ chạy một job một lúc: thao tác thứ hai trả 409. Thao tác qua admin socket (throttle, snapshots, rewind) cần pipeline đang chạy và trả 200 ngay. Mọi thao tác chạy đúng action của nút trên console: cùng kiểm tra, cùng dòng audit. `confirm` là tên pipeline gõ lại.
+
+| Endpoint | Quyền | Thay cho |
+| --- | --- | --- |
+| `POST /pipelines/{name}/throttle` `{"source_iops"}` | operator | `strand throttle` (giới hạn mềm) |
+| `POST /pipelines/{name}/snapshots` `{"tables":["db.t",...]}` | operator | `strand snapshot add` (tối đa 200 bảng, lần lượt) |
+| `POST /pipelines/{name}/checkpoint/rewind` `{"to","confirm"}` | admin | `strand checkpoint rewind` |
+| `POST /pipelines/{name}/verify` `{"mode","table","rate","resume"}` | operator | `strand verify` (MySQL/PG: `sample`/`full`/`delta`; MongoDB: `full`/`sample`, `table` là `database.collection`) |
+| `POST /pipelines/{name}/doctor` | admin | `strand doctor` (trả báo cáo, không phải job) |
+| `POST /pipelines/{name}/plan` | admin | `strand plan` |
+| `POST /pipelines/{name}/export` `{"out"}` | admin | `strand export`; tải kết quả bằng `GET /jobs/{id}/download` |
+| `POST /pipelines/{name}/schema/diff` `{"all"}` | admin | `strand schema diff` |
+| `POST /pipelines/{name}/schema/changes/{id}/approve` `{"dry_run"}` hoặc `{"confirm"}` | admin | `strand schema approve` |
+| `POST /pipelines/{name}/schema/init/dry-run` | admin | `strand schema init --dry-run` |
+| `POST /pipelines/{name}/objects/list` | admin | `strand objects list` |
+| `POST /pipelines/{name}/objects/apply` `{"phase":"pre\|post\|users","confirm"}` | admin | `strand objects apply` (MySQL → MySQL) |
+
+### Repair và promote
+
+Hai quy trình nhiều bước, giống trang Repair và Promote. `GET` trả bước hiện tại, job, tùy chọn và `can` (thao tác nào làm được lúc này).
+
+| Endpoint | Quyền | Việc |
+| --- | --- | --- |
+| `GET /pipelines/{name}/repair` | viewer | Trạng thái quy trình repair |
+| `POST /pipelines/{name}/repair/begin` `{"lag_threshold","table","confirm"}` | admin | Bắt đầu: chờ lag dưới ngưỡng |
+| `POST /pipelines/{name}/repair/stop`, `/repair/run` `{"confirm"}`, `/repair/start`, `/repair/abort` | admin | Dừng pipeline, chạy `strand repair`, chạy lại pipeline, đóng quy trình |
+| `GET /pipelines/{name}/promote` | viewer | Trạng thái promote, kể cả báo cáo rollback (bảng đã nhận ghi khi bị từ chối) |
+| `POST /pipelines/{name}/promote/plan` | admin | `strand promote --dry-run` (bắt buộc trước run) |
+| `POST /pipelines/{name}/promote/run` `{..., "confirm"}` | admin | `strand promote` |
+| `POST /pipelines/{name}/promote/failover` `{..., "confirm","confirm_again"}` | admin | Promote khi source chết (chỉ sau khi promote dừng chờ quyết định) |
+| `POST /pipelines/{name}/promote/abort` | admin | Đóng quy trình; tiến độ vẫn ở `_strand_promote` |
+| `POST /pipelines/{name}/promote/rollback` `{"target_dsn","fence_dsn","confirm"}` (+ `"force":true,"confirm_again"`) | admin | `strand promote rollback` (`--force` chỉ sau khi bị từ chối) |
+
+Body của plan/run/failover: `target_dsn`, `fence_dsn` (bỏ được khi failover), `catchup_timeout`, `fence_timeout`, `peak_rate`, `sync_interval`, `app_role`, `source_app_roles`, `schemas`, `objects_post`, `override_sequences` (`{"public.orders_id_seq": 123456}`). DSN chỉ được chuyển vào biến môi trường của job: không nằm trong argv, bản ghi job, audit hay response.
+
 ## 4. Job
 
 | Endpoint | Quyền | Việc |
@@ -118,6 +155,8 @@ curl -s "${H[@]}" $STRAND/api/v2/pipelines/orders/status
 curl -s "${H[@]}" -X POST $STRAND/api/v2/pipelines/orders/pause -d '{"scope":"snapshot"}'
 curl -s "${H[@]}" -X POST $STRAND/api/v2/pipelines/orders/resume -d '{}'
 curl -s "${H[@]}" -X DELETE $STRAND/api/v2/pipelines/old -d '{"confirm":"old"}'
+curl -s "${H[@]}" -X POST $STRAND/api/v2/pipelines/orders/throttle -d '{"source_iops":2000}'
+curl -s "${H[@]}" -X POST $STRAND/api/v2/pipelines/orders/verify -d '{"mode":"delta"}' | jq -r .job.id
 
 # Theo dõi một job tới khi xong
 JOB=...; OFF=0
@@ -131,8 +170,8 @@ curl -s "${H[@]}" $STRAND/api/v2/jobs/$JOB | jq .job.exit_code
 
 ## 7. Lộ trình
 
-- **Giai đoạn 1 (bản này):** khung v2, Swagger, API token, pipeline, vòng đời, trạng thái, job.
-- **Giai đoạn 2:** throttle, snapshot add, checkpoint rewind, doctor/plan/verify, schema, objects, export, promote (và rollback), repair, MongoDB.
+- **Giai đoạn 1 (xong):** khung v2, Swagger, API token, pipeline, vòng đời, trạng thái, job.
+- **Giai đoạn 2 (xong):** throttle, snapshot add, checkpoint rewind, doctor/plan/verify (cả MongoDB), schema, objects, export, promote (và rollback), repair.
 - **Giai đoạn 3:** backup, người dùng, settings, tunnel, archive, tools.
 - **Giai đoạn 4:** seed qua API, header `Deprecation` trên `/api/v1`.
 

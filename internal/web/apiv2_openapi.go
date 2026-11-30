@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"html"
 	"io"
+	"maps"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -255,7 +256,12 @@ func (g *schemaGen) structSchema(t reflect.Type) map[string]any {
 		if name == "" {
 			name = f.Name
 		}
-		props[name] = g.schemaOf(f.Type)
+		fs := g.schemaOf(f.Type)
+		if d := f.Tag.Get("doc"); d != "" {
+			fs = maps.Clone(fs)
+			fs["description"] = d // OpenAPI 3.1: allowed next to $ref
+		}
+		props[name] = fs
 		if !strings.Contains(opts, "omitempty") && f.Type.Kind() != reflect.Pointer {
 			required = append(required, name)
 		}
