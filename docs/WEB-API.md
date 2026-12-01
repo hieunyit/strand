@@ -370,7 +370,7 @@ Phản hồi job (`GET /api/v1/backup-jobs`) có thêm trường hiển thị `w
 Job (`POST/PUT /api/v1/backup-jobs`) nhận thêm, tùy chọn: `connection_id`, `policy_id`, `overrides` (tên trường giữ giá trị riêng của job; mặc định
 suy ra từ trường gửi khác policy), `schedule`, `window_minutes`, `jitter_seconds`. Job inline cũ chạy y như trước. Phản hồi có thêm `warnings`
 (ví dụ PITR bị tắt vì phương thức/số database không hỗ trợ). Job có `schedule` khác `interval` chạy lần đầu đúng lần kế tiếp của lịch (không phải ngay);
-`last_run_status` có thêm giá trị `missed`.
+`last_run_status` có thêm giá trị `missed`. Từ migration 029 có thêm `partial`: backup đã xong nhưng copy sang `replicate_to` lỗi (không tính là lỗi liên tiếp, không retry; lượt sau copy bù). Lượt chạy tương ứng (`/backup-runs`) có `status: "partial"`.
 
 Job built-in chấp nhận `encryption_mode` với các giá trị `inherit`, `on` và `off`. Job chỉ có thể dùng
 `inherit` khi gắn policy. `inherit` xóa ghi đè mã hóa. `on` và `off` giữ lựa chọn riêng khi policy

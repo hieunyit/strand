@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"strand/internal/backup"
+	"strand/internal/objectstore"
 )
 
 // VerifyOptions controls an integrity check.
@@ -26,11 +28,40 @@ type VerifyReport struct {
 	FullReads int      `json:"full_reads"`
 	Failed    []string `json:"failed"`
 	Problems  []string `json:"problems"`
+	// Unchecked: backups that could not be checked (repository unreachable, connection broken mid-read);
+	// nothing was recorded for them, so a good backup is not marked failed by an outage.
+	Unchecked []string `json:"unchecked"`
 	Bytes     int64    `json:"bytes_read"`
 }
 
 // OK reports a clean result.
-func (r VerifyReport) OK() bool { return len(r.Failed) == 0 && len(r.Problems) == 0 }
+func (r VerifyReport) OK() bool {
+	return len(r.Failed) == 0 && len(r.Problems) == 0 && len(r.Unchecked) == 0
+}
+
+// ErrCheckIncomplete marks a check that could not reach the backup or the scratch server: it says nothing
+// about the backup, so no check result is recorded (a failed result would take the backup out of the
+// retention keep slots and raise a verify_failed alert).
+var ErrCheckIncomplete = errors.New("check could not complete")
+
+type incompleteError struct{ err error }
+
+func (i incompleteError) Error() string   { return i.err.Error() }
+func (i incompleteError) Unwrap() []error { return []error{ErrCheckIncomplete, i.err} }
+
+func incomplete(err error) error {
+	if err == nil || errors.Is(err, ErrCheckIncomplete) {
+		return err
+	}
+	return incompleteError{err}
+}
+
+// checkInconclusive reports whether err is about the environment rather than the backup: the repository
+// could not be opened or reached, the connection broke, or the check was cancelled.
+func checkInconclusive(err error) bool {
+	return errors.Is(err, ErrCheckIncomplete) || errors.Is(err, objectstore.ErrUnavailable) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
 
 // VerifyBackup checks one backup and records the result in the catalog.
 func (e *Env) VerifyBackup(ctx context.Context, rec backup.Record, full bool) error {
@@ -40,6 +71,10 @@ func (e *Env) VerifyBackup(ctx context.Context, rec backup.Record, full bool) er
 	status, detail := backup.CheckOK, "head"
 	if full {
 		detail = "full read: stored and plaintext SHA-256 match"
+	}
+	if err != nil && checkInconclusive(err) {
+		e.logf("verify %s: could not check, nothing recorded: %v", rec.ID, err)
+		return incomplete(fmt.Errorf("backup %s could not be checked (nothing recorded): %w", rec.ID, err))
 	}
 	if err != nil {
 		status, detail = backup.CheckFailed, err.Error()
@@ -54,7 +89,7 @@ func (e *Env) VerifyBackup(ctx context.Context, rec backup.Record, full bool) er
 func (e *Env) checkPayload(ctx context.Context, rec backup.Record, full bool, read *int64) error {
 	repo, err := e.OpenRecordRepository(ctx, rec)
 	if err != nil {
-		return err
+		return incomplete(err)
 	}
 	head, err := repo.Store.HeadVersion(ctx, rec.ObjectKey, rec.VersionID)
 	if err != nil {
@@ -72,15 +107,47 @@ func (e *Env) checkPayload(ctx context.Context, rec backup.Record, full bool, re
 	if !full {
 		return nil
 	}
-	body, err := repo.OpenPayload(ctx, rec, e.Keys)
+	src, _, err := repo.Store.DownloadVerifiedVersion(ctx, rec.ObjectKey, rec.VersionID, rec.Bytes, rec.SHA256)
 	if err != nil {
 		return err
 	}
+	// A decompressor may not keep the source's error in its chain: remember a broken connection here.
+	body := &sourceErrReader{r: src}
 	defer body.Close()
-	n, err := io.Copy(io.Discard, body)
+	dec, err := backup.NewDecoder(body, backup.DecodeOptions{Format: rec.Format, Keys: e.Keys, PlainSHA256: rec.PlainSHA256, PlainBytes: rec.PlainBytes})
+	if err != nil {
+		if errors.Is(body.err, objectstore.ErrUnavailable) {
+			return body.err
+		}
+		if errors.Is(err, backup.ErrUnknownKey) {
+			return incomplete(err)
+		}
+		return err
+	}
+	defer dec.Close()
+	n, err := io.Copy(io.Discard, dec)
 	*read += n
+	if err != nil && errors.Is(body.err, objectstore.ErrUnavailable) {
+		return body.err
+	}
 	return err
 }
+
+// sourceErrReader remembers the last error of the stored-object reader.
+type sourceErrReader struct {
+	r   io.ReadCloser
+	err error
+}
+
+func (s *sourceErrReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		s.err = err
+	}
+	return n, err
+}
+
+func (s *sourceErrReader) Close() error { return s.r.Close() }
 
 // VerifyJob checks every complete backup of a job: payload integrity (sampled full reads), incremental
 // chain completeness, and continuity of archived logs (no gaps between consecutive segments).
@@ -94,7 +161,7 @@ func (e *Env) VerifyJob(ctx context.Context, job backup.Job, opt VerifyOptions) 
 }
 
 func (e *Env) verifyRecords(ctx context.Context, rs []backup.Record, opt VerifyOptions) VerifyReport {
-	rep := VerifyReport{Failed: []string{}, Problems: []string{}}
+	rep := VerifyReport{Failed: []string{}, Problems: []string{}, Unchecked: []string{}}
 	byID := map[string]backup.Record{}
 	for _, r := range rs {
 		byID[r.ID] = r
@@ -121,6 +188,11 @@ func (e *Env) verifyRecords(ctx context.Context, rs []backup.Record, opt VerifyO
 		status, detail := backup.CheckOK, "head"
 		if full {
 			detail = "full read"
+		}
+		if err != nil && checkInconclusive(err) {
+			// Nothing is known about this backup: no result recorded.
+			rep.Unchecked = append(rep.Unchecked, r.ID+": "+err.Error())
+			continue
 		}
 		if err != nil {
 			status, detail = backup.CheckFailed, err.Error()

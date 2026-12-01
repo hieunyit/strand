@@ -122,13 +122,21 @@ func runManagedBuiltinJob(ctx context.Context, cmd *cobra.Command, st store.Stor
 				BytesRead:    rec.PlainBytes,
 				BytesWritten: rec.Bytes,
 			})
+			// A failed copy does not fail the run: the backup exists, and retrying the run would take another
+			// full backup. The run is partial; the next run copies what is still missing.
+			var copyErr error
 			if current.ReplicateTo != "" {
 				runLog.Printf("copying backup %s to repository %s", rec.ID, current.ReplicateTo)
-				cp, err := env.Copy(runCtx, rec, current.ReplicateTo)
-				if err != nil {
-					return fmt.Errorf("backup %s completed but replication to %s failed: %w", rec.ID, current.ReplicateTo, err)
+				if cp, err := env.Copy(runCtx, rec, current.ReplicateTo); err != nil {
+					copyErr = fmt.Errorf("backup %s completed but replication to %s failed: %w", rec.ID, current.ReplicateTo, err)
+					runLog.Printf("copy failed: %v", err)
+				} else {
+					runLog.Printf("copy %s stored in repository %s", cp.ID, current.ReplicateTo)
+					copyErr = copyMissingReplicas(runCtx, st, env, current, rec.ID)
 				}
-				runLog.Printf("copy %s stored in repository %s", cp.ID, current.ReplicateTo)
+			}
+			if runCtx.Err() != nil {
+				return errors.Join(copyErr, runCtx.Err())
 			}
 			if current.Retention.Enabled() {
 				runLog.Printf("applying retention (%s)", retentionSummary(current.Retention))
@@ -152,7 +160,7 @@ func runManagedBuiltinJob(ctx context.Context, cmd *cobra.Command, st store.Stor
 					}
 				}
 			}
-			return nil
+			return backup.Partial(copyErr)
 		})
 		// cron/daily/weekly/monthly jobs: the store only knows every_seconds, so move the due time to the
 		// schedule's next occurrence (also after Run now).
@@ -161,6 +169,64 @@ func runManagedBuiltinJob(ctx context.Context, cmd *cobra.Command, st store.Stor
 		}
 		return err
 	})
+}
+
+// copyMissingReplicas copies to the job's replication repository the backups of its recent partial runs
+// that still have no copy there (their copy failed). It returns the copies that failed again.
+func copyMissingReplicas(ctx context.Context, st store.Store, env *runner.Env, job backup.Job, current string) error {
+	runs, err := st.ListBackupRuns(ctx, store.BackupRunFilter{JobID: job.ID, Status: backup.RunStatusPartial, Limit: 10})
+	if err != nil {
+		return fmt.Errorf("list partial runs: %w", err)
+	}
+	runLog := backup.RunLogFrom(ctx)
+	var errs []error
+	seen := map[string]bool{current: true}
+	for _, r := range runs {
+		if r.BackupID == "" || seen[r.BackupID] {
+			continue
+		}
+		seen[r.BackupID] = true
+		rec, ok, err := env.Catalog.Get(ctx, r.BackupID)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !ok || rec.Status != backup.StatusComplete || rec.CopyOf != "" {
+			continue // expired or deleted since
+		}
+		copied, err := hasReplica(ctx, env, rec, job.ReplicateTo)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if copied {
+			continue
+		}
+		runLog.Printf("copying backup %s (from partial run %s) to repository %s", rec.ID, r.ID, job.ReplicateTo)
+		cp, err := env.Copy(ctx, rec, job.ReplicateTo)
+		if err != nil {
+			runLog.Printf("copy of %s failed again: %v", rec.ID, err)
+			errs = append(errs, fmt.Errorf("replication of earlier backup %s to %s failed: %w", rec.ID, job.ReplicateTo, err))
+			continue
+		}
+		runLog.Printf("copy %s stored in repository %s", cp.ID, job.ReplicateTo)
+	}
+	return errors.Join(errs...)
+}
+
+// hasReplica reports whether rec has a complete copy in repository repo.
+func hasReplica(ctx context.Context, env *runner.Env, rec backup.Record, repo string) (bool, error) {
+	after := rec.CreatedAt.Add(-time.Second)
+	rs, err := env.Catalog.ListAll(ctx, backup.Filter{JobID: rec.JobID, Repository: repo, Status: backup.StatusComplete, CreatedAfter: &after}, 0)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range rs {
+		if r.CopyOf == rec.ID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // logBackupJobPlan writes what a run is about to do: method, server, scope, repository and encoding.
@@ -850,7 +916,9 @@ func newBackupVerifyCmd() *cobra.Command {
 				}
 				defer closeTunnel()
 				res, terr := env.TestRestore(pinned, job)
-				if terr = pinLapse(pinned, terr); terr != nil {
+				if terr = pinLapse(pinned, terr); terr != nil && errors.Is(terr, runner.ErrCheckIncomplete) {
+					rep.Unchecked = append(rep.Unchecked, "test restore: "+terr.Error())
+				} else if terr != nil {
 					rep.Problems = append(rep.Problems, "test restore: "+terr.Error())
 				} else {
 					fmt.Fprintf(cmd.OutOrStdout(), "test restore: %s\n", res.Detail)
@@ -861,7 +929,7 @@ func newBackupVerifyCmd() *cobra.Command {
 				result = "error"
 			}
 			if err := env.Audit(ctx, "backup.verify", result, map[string]any{"job": jobID, "checked": rep.Checked,
-				"failed": len(rep.Failed), "problems": rep.Problems}); err != nil {
+				"failed": len(rep.Failed), "problems": rep.Problems, "unchecked": rep.Unchecked}); err != nil {
 				return err
 			}
 			if asJSON {
@@ -869,14 +937,20 @@ func newBackupVerifyCmd() *cobra.Command {
 					return err
 				}
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "checked %d backup(s), %d fully re-read (%d bytes); %d failed, %d problem(s)\n",
-					rep.Checked, rep.FullReads, rep.Bytes, len(rep.Failed), len(rep.Problems))
+				fmt.Fprintf(cmd.OutOrStdout(), "checked %d backup(s), %d fully re-read (%d bytes); %d failed, %d problem(s), %d not checked\n",
+					rep.Checked-len(rep.Unchecked), rep.FullReads, rep.Bytes, len(rep.Failed), len(rep.Problems), len(rep.Unchecked))
 				for _, f := range append(rep.Failed, rep.Problems...) {
 					fmt.Fprintln(cmd.OutOrStdout(), "  "+f)
 				}
+				for _, f := range rep.Unchecked {
+					fmt.Fprintln(cmd.OutOrStdout(), "  not checked (nothing recorded): "+f)
+				}
 			}
-			if !rep.OK() {
+			if len(rep.Failed) > 0 || len(rep.Problems) > 0 {
 				return fmt.Errorf("verification found %d failure(s) and %d problem(s)", len(rep.Failed), len(rep.Problems))
+			}
+			if len(rep.Unchecked) > 0 {
+				return fmt.Errorf("verification could not check %d item(s): repository or scratch server unreachable; nothing was recorded for them", len(rep.Unchecked))
 			}
 			return nil
 		},

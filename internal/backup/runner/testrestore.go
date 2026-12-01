@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"strand/internal/backup"
+	"strand/internal/objectstore"
 )
 
 // TestRestore restores the newest restore point of a logical-method job into a scratch database on the
@@ -40,6 +41,10 @@ func (e *Env) TestRestore(ctx context.Context, job backup.Job) (backup.CheckResu
 		return backup.CheckResult{}, errors.New("no complete backup to test")
 	}
 	rec := rs[0]
+	// An unreachable scratch server says nothing about the backup: refuse before recording a check.
+	if err := e.probeScratch(ctx, job); err != nil {
+		return backup.CheckResult{}, incomplete(fmt.Errorf("scratch server unreachable, test restore not run (nothing recorded): %w", err))
+	}
 	scratch, err := scratchDatabaseName(e.now())
 	if err != nil {
 		return backup.CheckResult{}, err
@@ -49,6 +54,10 @@ func (e *Env) TestRestore(ctx context.Context, job backup.Job) (backup.CheckResu
 	res.FinishedAt = e.now()
 	res.Metrics["duration_ms"] = strconv.FormatInt(res.FinishedAt.Sub(res.StartedAt).Milliseconds(), 10)
 	if err != nil {
+		if cause := e.testRestoreEnvironment(ctx, job, rec, err); cause != nil {
+			e.logf("test restore of %s could not complete, nothing recorded: %v", rec.ID, cause)
+			return res, incomplete(fmt.Errorf("test restore of %s could not complete (nothing recorded): %w", rec.ID, cause))
+		}
 		res.Status, res.Detail = backup.CheckFailed, err.Error()
 	} else {
 		res.Status = backup.CheckOK
@@ -71,6 +80,52 @@ func (e *Env) TestRestore(ctx context.Context, job backup.Job) (backup.CheckResu
 		return res, errors.Join(err, aerr)
 	}
 	return res, err
+}
+
+// testRestoreEnvironment returns why a failed test restore failed because of its environment rather than
+// the backup (nil when the environment looks fine): the repository or the scratch server became
+// unreachable, or the run was cancelled. Both are probed again after the failure, since a restore tool
+// reports a lost server as its own failure.
+func (e *Env) testRestoreEnvironment(ctx context.Context, job backup.Job, rec backup.Record, err error) error {
+	if checkInconclusive(err) {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if perr := e.probeScratch(ctx, job); perr != nil {
+		return fmt.Errorf("%v; the scratch server is no longer reachable: %w", err, perr)
+	}
+	repo, rerr := e.OpenRecordRepository(ctx, rec)
+	if rerr != nil {
+		return fmt.Errorf("%v; the repository cannot be opened: %w", err, rerr)
+	}
+	if _, herr := repo.Store.HeadVersion(ctx, rec.ObjectKey, rec.VersionID); errors.Is(herr, objectstore.ErrUnavailable) {
+		return fmt.Errorf("%v; the repository is not reachable: %w", err, herr)
+	}
+	return nil
+}
+
+// probeScratch connects to the job's scratch server.
+func (e *Env) probeScratch(ctx context.Context, job backup.Job) error {
+	pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	switch job.Method {
+	case backup.MethodMySQLDump, backup.MethodMariaDBDump:
+		db, err := openBackupMySQL(e.Getenv, job.Scratch)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		return db.PingContext(pctx)
+	case backup.MethodPGDump:
+		c, err := connectBackupPG(pctx, e.Getenv, job.Scratch, "postgres", false)
+		if err != nil {
+			return errors.New(redactAll(err.Error(), []string{password(e.Getenv, job.Scratch)}))
+		}
+		return c.Close(context.Background())
+	}
+	return nil
 }
 
 // scratchDatabaseName names a test-restore database. The random suffix keeps two runs started in the same

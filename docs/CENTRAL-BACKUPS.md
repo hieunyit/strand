@@ -570,6 +570,13 @@ repository (`strand backup copy --id ... --to-repository ...`): bytes are copied
 unchanged (still encrypted), verified on download and after upload, and
 cataloged as a new record with `copy_of`.
 
+A copy that fails does not fail the run: the backup itself is complete, so the
+run is recorded as **partial** (job status `partial`, migration 029). The job
+counts no failure and is not retried with another full backup; it alerts as a
+`failure` event, shows on the Backups page as needing attention, and the next run
+copies the backups of recent partial runs that still have no copy in the
+replication repository ("copying backup ... (from partial run ...)" in its run log).
+
 ### Retention
 
 GFS policy per job (and a default per repository for backups without a job):
@@ -756,6 +763,17 @@ test restores (several databases cannot be restored under one scratch name): job
 validation rejects it, a policy switches it off with a warning, and a job saved
 earlier is refused before a failed check is recorded, so a good backup is not
 marked failed.
+
+A check that cannot reach what it checks records nothing: the repository cannot be
+opened or reached (network error, timeout, throttling, HTTP 5xx, credentials
+refused), the connection breaks mid-read, the encryption key is not configured,
+the scratch server is unreachable (probed before the test restore and again after
+a failed one), or the check is cancelled. Such a backup is listed as `unchecked`
+(`--json`: `"unchecked"`), the command exits non-zero and audits the outcome, but
+the backup keeps its retention keep slot and raises no `verify_failed` alert. A
+missing object, a wrong size or digest, a payload that does not decrypt or
+decompress, and a restore that fails while the scratch server and repository are
+reachable are recorded as failed.
 
 ### Connections, policies and schedules
 

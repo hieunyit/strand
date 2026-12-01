@@ -33,6 +33,21 @@ const (
 	RunStatusPartial = "partial"
 )
 
+// PartialError reports a run whose backup completed but whose follow-up step failed: the run is recorded
+// as partial, not failed, so the job is not retried with another full backup.
+type PartialError struct{ Err error }
+
+func (p *PartialError) Error() string { return p.Err.Error() }
+func (p *PartialError) Unwrap() error { return p.Err }
+
+// Partial marks err (non-nil) as a partial run.
+func Partial(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &PartialError{Err: err}
+}
+
 // Normalized error codes per spec 2.4.
 const (
 	ErrCodeAuthFailed      = "auth_failed"

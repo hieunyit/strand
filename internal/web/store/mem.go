@@ -838,7 +838,7 @@ func (m *Mem) BeginBackupJobRun(_ context.Context, id string, expectedUpdatedAt 
 }
 
 func (m *Mem) FinishBackupJobRun(_ context.Context, id string, startedAt time.Time, status backup.RunStatus) (bool, error) {
-	if status != backup.RunStatusSucceeded && status != backup.RunStatusFailed && status != backup.RunStatusCancelled {
+	if status != backup.RunStatusSucceeded && status != backup.RunStatusFailed && status != backup.RunStatusCancelled && status != backup.RunStatusPartialRun {
 		return false, fmt.Errorf("%w: invalid backup job run status", backup.ErrInvalid)
 	}
 	if err := m.enter(); err != nil {
@@ -856,7 +856,7 @@ func (m *Mem) FinishBackupJobRun(_ context.Context, id string, startedAt time.Ti
 	switch status {
 	case backup.RunStatusFailed:
 		j.ConsecutiveFailures++
-	case backup.RunStatusSucceeded:
+	case backup.RunStatusSucceeded, backup.RunStatusPartialRun:
 		j.ConsecutiveFailures = 0
 	}
 	m.backupJobs[id] = cloneBackupJob(j)

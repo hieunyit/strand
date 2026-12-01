@@ -35,6 +35,13 @@ func (s *Server) backupHealthFrom(ctx context.Context, jobs []backupJobView, sou
 	}
 	for _, v := range jobs {
 		j := v.Job
+		if j.ConsecutiveFailures == 0 && j.LastRunStatus == backup.RunStatusPartialRun {
+			h.Attention = append(h.Attention, AttentionItem{JobID: j.ID, JobName: j.Name, Engine: j.Engine(), Severity: "warn",
+				Reason:  "last backup completed but its copy to " + j.ReplicateTo + " failed (retried by the next run)",
+				LogURL:  "/backups/jobs/" + j.ID + "?tab=runs",
+				EditURL: "/backups/jobs/" + j.ID + "?tab=settings"})
+			continue
+		}
 		if j.ConsecutiveFailures == 0 {
 			continue
 		}

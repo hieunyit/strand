@@ -747,6 +747,10 @@ func (v *verifiedBody) Read(p []byte) (int, error) {
 		_, _ = v.hash.Write(p[:n])
 		v.read += int64(n)
 	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		// The connection broke mid-object: nothing is known about the object.
+		return n, Unavailable(err)
+	}
 	if errors.Is(err, io.EOF) && !v.checked {
 		v.checked = true
 		if v.wantSize >= 0 && v.read != v.wantSize {
@@ -892,7 +896,7 @@ func (s *S3) do(ctx context.Context, method, key string, query url.Values, heade
 	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
 			if err := s.backoff(ctx, attempt); err != nil {
-				return nil, fmt.Errorf("objectstore: %s request: %w", method, err)
+				return nil, Unavailable(fmt.Errorf("objectstore: %s request: %w", method, err))
 			}
 		}
 		attemptCtx, cancel := ctx, context.CancelFunc(func() {})
@@ -910,7 +914,7 @@ func (s *S3) do(ctx context.Context, method, key string, query url.Values, heade
 		}
 		cancel()
 		if err != nil && last {
-			return nil, err
+			return nil, Unavailable(err)
 		}
 	}
 }
@@ -1103,10 +1107,40 @@ func (s *S3) responseError(op string, resp *http.Response) error {
 		Message string `xml:"Message"`
 	}
 	_ = xml.Unmarshal(body, &e)
+	var err error
 	if e.Code != "" {
-		return fmt.Errorf("objectstore: %s failed (%d %s): %s", op, resp.StatusCode, s.redact(e.Code), s.redact(e.Message))
+		err = fmt.Errorf("objectstore: %s failed (%d %s): %s", op, resp.StatusCode, s.redact(e.Code), s.redact(e.Message))
+	} else {
+		err = fmt.Errorf("objectstore: %s failed with HTTP %d", op, resp.StatusCode)
 	}
-	return fmt.Errorf("objectstore: %s failed with HTTP %d", op, resp.StatusCode)
+	if unavailableStatus(resp.StatusCode) {
+		return Unavailable(err)
+	}
+	return err
+}
+
+// ErrUnavailable marks a failure to reach or read the object store (network error, timeout, throttling,
+// server error, credentials refused), as opposed to an answer about the object itself (missing, wrong size,
+// wrong digest). errors.Is(err, ErrUnavailable) tells them apart; the message is the underlying error's.
+var ErrUnavailable = errors.New("objectstore: unavailable")
+
+type unavailableError struct{ err error }
+
+func (u unavailableError) Error() string   { return u.err.Error() }
+func (u unavailableError) Unwrap() []error { return []error{ErrUnavailable, u.err} }
+
+// Unavailable marks err as a failure to reach or read the object store (nil stays nil).
+func Unavailable(err error) error {
+	if err == nil || errors.Is(err, ErrUnavailable) {
+		return err
+	}
+	return unavailableError{err}
+}
+
+// unavailableStatus: HTTP answers that say nothing about the object (credentials, throttling, server).
+func unavailableStatus(code int) bool {
+	return code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusTooManyRequests ||
+		code == http.StatusRequestTimeout || code >= 500
 }
 
 func infoFromHeaders(key string, h http.Header) ObjectInfo {

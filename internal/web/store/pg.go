@@ -949,7 +949,7 @@ func lockRunningBackupJob(ctx context.Context, tx *sql.Tx, cond string, id strin
 }
 
 func (p *PG) FinishBackupJobRun(ctx context.Context, id string, startedAt time.Time, status backup.RunStatus) (bool, error) {
-	if status != backup.RunStatusSucceeded && status != backup.RunStatusFailed && status != backup.RunStatusCancelled {
+	if status != backup.RunStatusSucceeded && status != backup.RunStatusFailed && status != backup.RunStatusCancelled && status != backup.RunStatusPartialRun {
 		return false, fmt.Errorf("%w: invalid backup job run status", backup.ErrInvalid)
 	}
 	tx, err := p.db.BeginTx(ctx, nil)
@@ -970,7 +970,7 @@ func (p *PG) FinishBackupJobRun(ctx context.Context, id string, startedAt time.T
 	switch status {
 	case backup.RunStatusFailed:
 		failures++
-	case backup.RunStatusSucceeded:
+	case backup.RunStatusSucceeded, backup.RunStatusPartialRun:
 		failures = 0
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE backup_jobs SET run_finished_at=$2, last_run_status=$3,

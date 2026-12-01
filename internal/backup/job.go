@@ -20,6 +20,9 @@ const (
 	RunStatusInterrupted RunStatus = "interrupted"
 	// RunStatusMissed: the job was not started within its window_minutes of the due time.
 	RunStatusMissed RunStatus = "missed"
+	// RunStatusPartialRun: the backup completed but a later step (the copy to the replication repository)
+	// failed. The job is not retried (the backup exists); the next run copies what is still missing.
+	RunStatusPartialRun RunStatus = RunStatusPartial
 )
 
 // Backup methods. "custom" runs an operator-provided wrapper script (artifact + seed manifest on disk);

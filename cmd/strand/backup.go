@@ -449,6 +449,11 @@ func runTrackedBackupJob(ctx context.Context, st interface {
 		runStatusStr = string(backup.RunStatusFailed)
 		errCode = backup.NormalizeErrorCode(runErr)
 		errMsg = runErr.Error()
+		var partial *backup.PartialError
+		if errors.As(runErr, &partial) {
+			status = backup.RunStatusPartialRun
+			runStatusStr = backup.RunStatusPartial
+		}
 		if ctx.Err() != nil {
 			status = backup.RunStatusCancelled
 			runStatusStr = string(backup.RunStatusCancelled)
