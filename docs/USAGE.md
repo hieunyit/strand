@@ -1329,7 +1329,17 @@ DSN target (`--target`) và DSN source để fence (`--fence`, tùy chọn khi f
 
 ### 7.16 `mcp` (MCP cho trợ lý AI)
 
-`strand mcp --config web.yaml` là server MCP qua stdio, **chỉ đọc**: client MCP (Claude Code, Claude Desktop, IDE) tự chạy lệnh này, không mở cổng mạng. Cách thêm vào client và lệnh copy sẵn: trang **`/mcp`** của web, ví dụ `claude mcp add strand-backup -- /usr/bin/strand mcp --config /etc/strand/web.yaml`. Cần đọc được DB metadata (`database.dsn` trong web.yaml hoặc `STRAND_WEB_DATABASE_DSN`).
+**Cách chính: qua HTTP, từ bất kỳ đâu.** Web console là server MCP (Streamable HTTP, không trạng thái) ở `https://<web>/api/mcp`. Client MCP (Claude Code, Claude Desktop, IDE, agent) chỉ cần URL và một API token (trang Account → My API tokens; token viewer là đủ), không cần binary `strand`, DB metadata hay quyền vào máy chạy pipeline:
+
+```sh
+claude mcp add --transport http strand https://strand-web.example/api/mcp --header "Authorization: Bearer <API token>"
+```
+
+Trang **`/mcp`** của web có sẵn lệnh và JSON (`"type": "http"`) với đúng địa chỉ. Số liệu pipeline lấy từ bộ lấy mẫu của web (mẫu mới nhất, chu kỳ 5 giây; `sampled_at` cho biết lúc lấy, `stale` khi lần hỏi gần nhất thất bại), catalog backup từ DB. Bản standby của web cũng trả lời. Mỗi lần gọi ghi audit `mcp.<tool>` với tên user của token (`transport: http`).
+
+**Cách phụ: stdio trên máy.** `strand mcp --config web.yaml` là server MCP qua stdio do client tự chạy (`claude mcp add strand-backup -- /usr/bin/strand mcp --config /etc/strand/web.yaml`): cần binary, đọc được DB metadata (`database.dsn` hoặc `STRAND_WEB_DATABASE_DSN`), và để xem trạng thái sống thì phải chạy trên máy chạy pipeline với user mở được admin socket (không mở được thì báo `running: false` kèm lý do). Audit ghi `transport: stdio`.
+
+Cả hai cách có cùng các tool chỉ đọc:
 
 | Tool | Tham số | Trả về |
 | --- | --- | --- |
@@ -1339,7 +1349,7 @@ DSN target (`--target`) và DSN source để fence (`--fence`, tùy chọn khi f
 | `pipeline_tables` | `pipeline`, `state` (done/running/pending), `limit` (1-1000, mặc định 200) | từng bảng: trạng thái và tiến độ snapshot, ước lượng row, khóa hàng, insert/update/delete từ lúc process chạy, lần đổi cuối |
 | `pipeline_events` | `pipeline`, `level` (WARN/ERROR), `limit` | cảnh báo và lỗi gần đây, mới nhất trước, bí mật đã che |
 
-Danh sách pipeline đọc từ DB metadata; trạng thái sống đọc từ admin socket của từng pipeline (`top`, `status`, `tables`, `checkpoint show`, `events`, mỗi pipeline tối đa 3 giây), như bộ lấy mẫu của web, nên không cần web đang chạy nhưng phải chạy **trên máy chạy pipeline**, với user mở được socket (pipeline không mở được socket báo `running: false` kèm lý do). Không có tool nào ghi: không start/stop, pause, throttle, rewind, sửa cấu hình. Mỗi lần gọi ghi một dòng audit `mcp.<tool>`; không ghi được audit thì không trả kết quả.
+Không có tool nào ghi: không start/stop, pause, throttle, rewind, sửa cấu hình. Mỗi lần gọi ghi một dòng audit `mcp.<tool>`; không ghi được audit thì không trả kết quả.
 
 ## 8. Vận hành, tuning, metric, exit code
 

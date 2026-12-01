@@ -72,6 +72,8 @@ var writeRules = []routeRule{
 	// Own session and account (every signed-in user).
 	{"POST", "/login", PermRead}, {"POST", "/logout", PermRead},
 	{"POST", "/api/v1/login", PermRead}, {"POST", "/api/v1/logout", PermRead},
+	// MCP over HTTP: a read-only tool allowlist (internal/mcp); every role may call it.
+	{"POST", "/api/mcp", PermRead},
 	{"", "/account/**", PermRead}, {"", "/api/v1/account/**", PermRead},
 	// Operator: run/verify backups, preview retention (no deletes, no restores, no edits).
 	{"POST", "/api/v1/backup-jobs/{id}/run", PermOperator},

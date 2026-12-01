@@ -599,7 +599,8 @@ Cùng cách chạy như `verify` (một job mỗi pipeline, output trực tiếp
 ### Tải về / tải lên cấu hình, MCP
 
 - `GET /pipelines/{name}/config.yaml` (hoặc `GET /api/v1/pipelines/{name}/config/download`): bản cấu hình trong DB, bí mật che `********`, `Content-Disposition: attachment`; audit `config.download`. Tải lên: ô **Upload YAML** của trình sửa (tab Config) nạp file vào ô soạn thảo rồi xem diff; chỉ ghi khi bấm Save (đi qua `POST .../config` như sửa tay; `********` được khôi phục từ bản lưu).
-- `GET /mcp` (trang) và `GET /api/v1/mcp` → `{"command", "config_path", "client_json", "claude_code", "tools": [{name, description}], "recent_calls": [{time, tool, result}]}`: cách kết nối `strand mcp` (server MCP stdio, chỉ đọc, do client tự chạy; tool backup và tool pipeline), allowlist tool, các lần gọi gần đây (audit `mcp.<tool>`).
+- `POST /api/mcp` (đăng nhập hoặc API token, mọi vai trò): server MCP qua HTTP (Streamable HTTP, không trạng thái: mỗi POST một message JSON-RPC, trả `application/json`; notification trả 202; `GET` trả 405). Cùng allowlist tool chỉ đọc với `strand mcp`; tool pipeline đọc mẫu mới nhất của bộ lấy mẫu. Audit `mcp.<tool>` kèm user và `transport: http`. Standby cũng trả lời.
+- `GET /mcp` (trang) và `GET /api/v1/mcp` → `{"url", "http_claude_code", "http_client_json", "command", "config_path", "client_json", "claude_code", "tools": [{name, description}], "recent_calls": [{time, tool, result}]}`: cách kết nối `strand mcp` (server MCP stdio, chỉ đọc, do client tự chạy; tool backup và tool pipeline), allowlist tool, các lần gọi gần đây (audit `mcp.<tool>`).
 
 ### Pipeline MongoDB
 

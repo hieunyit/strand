@@ -290,7 +290,8 @@ func (s *Server) standbyGuard(w http.ResponseWriter, r *http.Request) bool {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return false
 	}
-	if r.URL.Path == "/logout" || r.URL.Path == "/api/v1/logout" || s.isActive() {
+	// MCP over HTTP is read-only (its POST carries a query): a standby answers it too.
+	if r.URL.Path == "/logout" || r.URL.Path == "/api/v1/logout" || r.URL.Path == "/api/mcp" || s.isActive() {
 		return false
 	}
 	w.Header().Set("Retry-After", strconv.Itoa(int(s.lease.ttl.Seconds())))

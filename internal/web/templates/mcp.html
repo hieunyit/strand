@@ -1,13 +1,18 @@
 {{define "content"}}
 <section class="card"><div class="cardhead"><h2>MCP (Model Context Protocol)</h2><span class="badge st-synced">read-only</span></div>
-<p class="card-desc"><code>strand mcp</code> is a <strong>read-only</strong> MCP server over stdio: the backup catalog, and the pipelines with their live state (lag, throughput, snapshot progress, tables, recent errors) read from each pipeline's admin socket. It cannot start, stop, pause or change anything. Your MCP client (Claude Desktop, Claude Code, an IDE) starts it on a machine that has the <code>strand</code> binary and can reach this web's PostgreSQL metadata database; the web does not run it. Every tool call is written to the audit log as <code>mcp.&lt;tool&gt;</code>.</p>
-<h3>Connect</h3>
-<p class="small wrap">Command <code id="mcp-command">{{.Body.Command}}</code> <button class="btn small ghost" type="button" data-copy-from="mcp-command">Copy command</button></p>
+<p class="card-desc">This console is a <strong>read-only</strong> MCP server: the backup catalog, and the pipelines with their live state (lag, throughput, snapshot progress, tables, recent errors) from the console's own sampling. Nothing can be started, stopped, paused or changed through it. Every tool call is written to the audit log as <code>mcp.&lt;tool&gt;</code> under the caller's name.</p>
+<h3>Connect over HTTP</h3>
+<p class="small wrap">Endpoint <code id="mcp-url">{{.Body.URL}}</code> <button class="btn small ghost" type="button" data-copy-from="mcp-url">Copy URL</button> (Streamable HTTP). Authenticate with an API token from <a href="/account">My account → API tokens</a>; a read-only (viewer) token is enough. Behind a reverse proxy, use the address clients reach the console at.</p>
 <p class="small">Claude Code:</p>
-<pre class="code wrapcode">{{.Body.ClaudeCode}}</pre>
+<pre class="code wrapcode">{{.Body.HTTPClaudeCode}}</pre>
 <p class="small">Claude Desktop / other clients (<code>mcpServers</code> entry):</p>
+<pre class="code wrapcode">{{.Body.HTTPClientJSON}}</pre>
+<details><summary class="small">Alternative: local stdio server (<code>strand mcp</code>)</summary>
+<p class="small wrap">On a host with the <code>strand</code> binary that can reach the metadata database and the pipelines' admin sockets, the client may start <code id="mcp-command">{{.Body.Command}}</code> <button class="btn small ghost" type="button" data-copy-from="mcp-command">Copy command</button> itself:</p>
+<pre class="code wrapcode">{{.Body.ClaudeCode}}</pre>
 <pre class="code wrapcode">{{.Body.ClientJSON}}</pre>
-<p class="muted small wrap">The process needs read access to <code>{{.Body.ConfigPath}}</code> (for <code>database.dsn</code>), or set <code>STRAND_WEB_DATABASE_DSN</code> in the client's environment for the server. Run it as a user that may read the backup catalog and open the pipelines' admin sockets (on the host the pipelines run on; a pipeline whose socket it cannot open is reported as not running, with the reason).</p>
+<p class="muted small wrap">It needs read access to <code>{{.Body.ConfigPath}}</code> (for <code>database.dsn</code>) or <code>STRAND_WEB_DATABASE_DSN</code> in the client's environment, and must run as a user that may open the pipelines' admin sockets.</p>
+</details>
 </section>
 <section class="card"><div class="cardhead"><h2>Tools (allowlist, read-only)</h2></div>
 <div class="tablewrap">

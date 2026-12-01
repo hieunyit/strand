@@ -14,6 +14,11 @@ import (
 
 // MCPView là nội dung trang /mcp và GET /api/v1/mcp.
 type MCPView struct {
+	// HTTP (the way to connect): this console's /api/mcp with a Bearer API token.
+	URL            string `json:"url"`
+	HTTPClaudeCode string `json:"http_claude_code"`
+	HTTPClientJSON string `json:"http_client_json"`
+	// stdio: `strand mcp` started by the client on a host with the binary and the metadata database.
 	Command     string         `json:"command"`
 	ConfigPath  string         `json:"config_path"`
 	ClientJSON  string         `json:"client_json"`
@@ -37,6 +42,21 @@ func (s *Server) mcpView(r *http.Request) MCPView {
 		cfg = "/etc/strand/web.yaml"
 	}
 	v := MCPView{Command: bin + " mcp --config " + cfg, ConfigPath: cfg, Tools: mcp.Tools(), RecentCalls: []MCPCall{}}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	v.URL = scheme + "://" + r.Host + "/api/mcp"
+	v.HTTPClaudeCode = "claude mcp add --transport http strand " + v.URL + ` --header "Authorization: Bearer <API token>"`
+	v.HTTPClientJSON = `{
+  "mcpServers": {
+    "strand": {
+      "type": "http",
+      "url": "` + v.URL + `",
+      "headers": { "Authorization": "Bearer <API token>" }
+    }
+  }
+}`
 	v.ClientJSON = `{
   "mcpServers": {
     "strand-backup": {

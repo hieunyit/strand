@@ -71,6 +71,10 @@ type Auditor interface {
 	Audit(ctx context.Context, tool string, args map[string]any, result string) error
 }
 
+const serverInstructions = "Read-only Strand tools: the backup catalog (list_backups, get_backup, backup_status) and the " +
+	"CDC pipelines with their live state (list_pipelines, get_pipeline, pipeline_tables, pipeline_events). Nothing can be " +
+	"changed through them; records never contain credentials or signed URLs."
+
 // MaxConcurrentCalls bounds in-flight tools/call requests per connection.
 const MaxConcurrentCalls = 16
 
@@ -145,8 +149,10 @@ type connection struct {
 	writeMu sync.Mutex
 	stateMu sync.Mutex
 	ready   bool
-	active  map[string]context.CancelFunc
-	wg      sync.WaitGroup
+	// stateless: HTTP transport, one message per request; initialize does not reset readiness.
+	stateless bool
+	active    map[string]context.CancelFunc
+	wg        sync.WaitGroup
 }
 
 type rpcMessage struct {
@@ -220,7 +226,7 @@ func (c *connection) handle(line []byte) {
 		c.respondModern(req.ID, map[string]any{
 			"supportedVersions": supportedVersions(),
 			"capabilities":      map[string]any{"tools": map[string]any{}},
-			"instructions":      "Read-only backup catalog tools. Backup records must not contain credentials or signed URLs.",
+			"instructions":      serverInstructions,
 			"ttlMs":             0,
 			"cacheScope":        "PRIVATE",
 		}, nil)
@@ -310,9 +316,11 @@ func (c *connection) initialize(req rpcMessage) {
 		c.respond(req.ID, nil, &rpcError{Code: -32602, Message: "Invalid params"})
 		return
 	}
-	c.stateMu.Lock()
-	c.ready = false
-	c.stateMu.Unlock()
+	if !c.stateless {
+		c.stateMu.Lock()
+		c.ready = false
+		c.stateMu.Unlock()
+	}
 	version := params.ProtocolVersion
 	if !supportedLegacyVersions[version] {
 		version = LegacyProtocolVersion // counter-offer; modern clients must use server/discover.
@@ -321,7 +329,7 @@ func (c *connection) initialize(req rpcMessage) {
 		"protocolVersion": version,
 		"capabilities":    map[string]any{"tools": map[string]any{}},
 		"serverInfo":      map[string]any{"name": "strand-backup", "version": "0.1.0"},
-		"instructions":    "Read-only backup catalog tools. Backup records must not contain credentials or signed URLs.",
+		"instructions":    serverInstructions,
 	}, nil)
 }
 

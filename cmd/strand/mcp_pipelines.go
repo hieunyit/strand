@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"strand/internal/admin"
 	"strand/internal/config"
 	"strand/internal/mcp"
+	"strand/internal/mcpsvc"
 	"strand/internal/web"
 	"strand/internal/web/store"
 )
@@ -87,31 +87,8 @@ func (s pipelineMCPService) find(ctx context.Context, name string) (mcpPipeline,
 
 // base is what the registry and the configuration say, without contacting the pipeline.
 func (p mcpPipeline) base() mcp.Record {
-	r := mcp.Record{"name": p.row.Name, "origin": p.row.Origin}
-	if p.row.Tags != "" {
-		r["tags"] = strings.Split(p.row.Tags, ",")
-	}
-	mode := "background"
-	if p.row.SystemdUnit != "" {
-		mode = "systemd"
-	}
-	r["mode"] = mode
-	if !p.row.MissingSince.IsZero() {
-		r["missing_since"] = p.row.MissingSince
-	}
-	if p.cfgErr != "" {
-		r["config_error"] = p.cfgErr
-		return r
-	}
-	c := p.cfg
-	r["source"] = mcp.Record{"kind": c.Source.Kind,
-		"endpoint": config.Endpoint(c.Source.Kind, c.Source.DSN, c.Source.Host, c.Source.Port, c.Source.User, c.Source.Database)}
-	r["target"] = mcp.Record{"kind": c.Target.Kind,
-		"endpoint": config.Endpoint(c.Target.Kind, c.Target.DSN, c.Target.Host, c.Target.Port, c.Target.User, c.Target.Database)}
-	if len(c.Tables.Include) > 0 {
-		r["tables_include"] = c.Tables.Include
-	}
-	return r
+	return mcpsvc.Base(mcpsvc.PipelineInfo{Name: p.row.Name, Origin: p.row.Origin, Tags: p.row.Tags, Systemd: p.row.SystemdUnit != "",
+		MissingSince: p.row.MissingSince, Cfg: p.cfg, CfgErr: p.cfgErr})
 }
 
 // client returns the pipeline's admin client, or why there is none.
@@ -137,29 +114,6 @@ func unreachable(err error) string {
 		return "admin socket did not answer in time"
 	}
 	return "admin socket error: " + web.MaskSecrets(msg)
-}
-
-func topRecord(t *admin.TopInfo) mcp.Record {
-	r := mcp.Record{"state": t.State, "lag_seconds": t.LagSeconds, "throughput": t.Throughput, "zone": t.Zone,
-		"breaker_open": t.BreakerOpen}
-	if t.CDCState != "" {
-		r["cdc_state"] = t.CDCState
-	}
-	if t.BreakerReason != "" {
-		r["breaker_reason"] = web.MaskSecrets(t.BreakerReason)
-	}
-	if t.TablesTotal > 0 || t.Progress > 0 {
-		snap := mcp.Record{"progress_pct": t.Progress, "eta_seconds": t.ETASeconds, "tables_done": t.TablesDone,
-			"tables_total": t.TablesTotal, "rows_copied": t.SnapshotRows, "rows_estimate": t.SnapshotRowsTotal, "rows_per_second": t.SnapshotRate}
-		if len(t.SnapshotTables) > 0 {
-			snap["tables_running"] = t.SnapshotTables
-		}
-		r["snapshot"] = snap
-	}
-	if t.SlotWAL != nil {
-		r["slot_wal"] = t.SlotWAL
-	}
-	return r
 }
 
 func (s pipelineMCPService) ListPipelines(ctx context.Context) ([]mcp.Record, error) {
@@ -193,9 +147,7 @@ func (s pipelineMCPService) ListPipelines(ctx context.Context) ([]mcp.Record, er
 				return
 			}
 			r["running"] = true
-			for k, v := range topRecord(top) {
-				r[k] = v
-			}
+			mcpsvc.AddTop(r, top, web.MaskSecrets)
 		}(out[i], c)
 	}
 	wg.Wait()
@@ -224,34 +176,18 @@ func (s pipelineMCPService) GetPipeline(ctx context.Context, name string) (mcp.R
 		return r, nil
 	}
 	r["running"] = true
-	for k, v := range topRecord(top) {
-		r[k] = v
+	mcpsvc.AddTop(r, top, web.MaskSecrets)
+	st, _ := c.Status(cctx)
+	cp, _ := c.CheckpointShow(cctx)
+	ts, terr := c.Tables(cctx)
+	if terr != nil {
+		ts = nil
 	}
-	if st, err := c.Status(cctx); err == nil && st != nil {
-		r["process"] = mcp.Record{"started_at": st.StartedAt, "uptime_seconds": st.UptimeSeconds, "epoch": st.Epoch,
-			"commit_order": st.CommitOrder, "workers": st.Workers, "paused": st.Paused, "snapshot_paused": st.SnapshotPaused,
-			"applied_txns": st.AppliedTxns, "applied_rows": st.AppliedRows, "start_position": st.StartPosition,
-			"governor": st.Governor}
+	ev, eerr := c.Events(cctx)
+	if eerr != nil {
+		ev = nil
 	}
-	if cp, err := c.CheckpointShow(cctx); err == nil && cp != nil {
-		r["checkpoint"] = mcp.Record{"applied": cp.Applied, "epoch": cp.Epoch, "updated_at": cp.UpdatedAt}
-	}
-	if ts, err := c.Tables(cctx); err == nil {
-		counts := map[string]int{}
-		for _, t := range ts {
-			counts[t.State]++
-		}
-		r["tables"] = mcp.Record{"total": len(ts), "by_state": counts}
-	}
-	if ev, err := c.Events(cctx); err == nil {
-		errs := 0
-		for _, e := range ev {
-			if strings.EqualFold(e.Level, "ERROR") {
-				errs++
-			}
-		}
-		r["recent_events"] = mcp.Record{"total": len(ev), "errors": errs}
-	}
+	mcpsvc.AddDetail(r, st, cp, ts, ev)
 	return r, nil
 }
 
@@ -278,17 +214,7 @@ func (s pipelineMCPService) PipelineTables(ctx context.Context, name, state stri
 	if err != nil {
 		return nil, &mcp.InvalidArgumentError{Msg: "pipeline " + name + ": " + unreachable(err)}
 	}
-	out := []mcp.Record{}
-	for _, t := range ts {
-		if state != "" && t.State != state {
-			continue
-		}
-		if len(out) >= limit {
-			break
-		}
-		out = append(out, asRecord(t))
-	}
-	return out, nil
+	return mcpsvc.Tables(ts, state, limit), nil
 }
 
 func (s pipelineMCPService) PipelineEvents(ctx context.Context, name, level string, limit int) ([]mcp.Record, error) {
@@ -302,35 +228,5 @@ func (s pipelineMCPService) PipelineEvents(ctx context.Context, name, level stri
 	if err != nil {
 		return nil, &mcp.InvalidArgumentError{Msg: "pipeline " + name + ": " + unreachable(err)}
 	}
-	sort.SliceStable(ev, func(i, j int) bool { return ev[i].Time.After(ev[j].Time) })
-	out := []mcp.Record{}
-	for _, e := range ev {
-		if level != "" && !strings.EqualFold(e.Level, level) {
-			continue
-		}
-		if len(out) >= limit {
-			break
-		}
-		r := mcp.Record{"time": e.Time, "level": e.Level, "message": web.MaskSecrets(e.Message)}
-		if len(e.Attrs) > 0 {
-			attrs := make(map[string]string, len(e.Attrs))
-			for k, v := range e.Attrs {
-				attrs[k] = web.MaskSecrets(v)
-			}
-			r["attrs"] = attrs
-		}
-		out = append(out, r)
-	}
-	return out, nil
-}
-
-// asRecord turns an admin reply struct into a record through its JSON form.
-func asRecord(v any) mcp.Record {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return mcp.Record{}
-	}
-	var r mcp.Record
-	_ = json.Unmarshal(b, &r)
-	return r
+	return mcpsvc.Events(ev, level, limit, web.MaskSecrets), nil
 }

@@ -203,7 +203,9 @@ links of older versions redirect there). Authenticated APIs are:
 
 ## MCP
 
-Run `strand mcp --config web.yaml` as an MCP stdio server. Configure the MCP
+The Web console serves MCP over HTTP at `/api/mcp` (Bearer API token; see
+USAGE.md 7.16), which needs nothing on the client's host. Alternatively, run
+`strand mcp --config web.yaml` as an MCP stdio server. Configure the MCP
 client to launch this command and pass the metadata database configuration via
 the config file or `STRAND_WEB_DATABASE_DSN`. stdout is reserved for MCP JSON-RPC;
 startup diagnostics go to stderr.

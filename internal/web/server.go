@@ -542,6 +542,7 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("GET /pipelines/{name}/config.yaml", s.auth(false, s.apiConfigDownload))
 	mux.Handle("GET /mcp", s.auth(false, s.pageMCP))
 	mux.Handle("GET /api/v1/mcp", s.auth(true, s.apiMCP))
+	mux.Handle("/api/mcp", s.mcpHTTP())
 	mux.Handle("GET /api/v1/pipelines/{name}/jobs", s.auth(true, s.apiPipelineJobs))
 	mux.Handle("GET /api/v1/jobs", s.auth(true, s.apiJobs))
 	mux.Handle("GET /api/v1/jobs/{id}", s.auth(true, s.apiJob))
