@@ -1,5 +1,5 @@
-// Package mcp implements the read-only MCP stdio adapter for backup management.
-// It deliberately depends on a narrow service interface and has no S3 or web dependency.
+// Package mcp implements the read-only MCP stdio adapter of Strand: the backup catalog and the state of
+// the pipelines. It deliberately depends on narrow service interfaces and has no S3 or web dependency.
 package mcp
 
 import (
@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +43,21 @@ type BackupService interface {
 
 // ErrNotFound is returned by a BackupService when the requested backup does not exist.
 var ErrNotFound = errors.New("backup not found")
+
+// PipelineService reads the registered pipelines and their live state (admin socket). It never changes a
+// pipeline. Records must not carry passwords, DSNs with credentials or other secrets.
+type PipelineService interface {
+	ListPipelines(ctx context.Context) ([]Record, error)
+	GetPipeline(ctx context.Context, name string) (Record, error)
+	PipelineTables(ctx context.Context, name, state string, limit int) ([]Record, error)
+	PipelineEvents(ctx context.Context, name, level string, limit int) ([]Record, error)
+}
+
+// ErrPipelineNotFound is returned by a PipelineService when no pipeline has the requested name.
+var ErrPipelineNotFound = errors.New("pipeline not found")
+
+// WithPipelines enables the pipeline tools.
+func WithPipelines(p PipelineService) Option { return func(c *connection) { c.pipelines = p } }
 
 // InvalidArgumentError marks a service error caused by the caller's arguments; its message is shown to
 // the client (it must not contain secrets). Other service errors are reported generically.
@@ -120,10 +136,11 @@ func scanInput(ctx context.Context, in io.Reader, lines chan<- []byte, result ch
 }
 
 type connection struct {
-	ctx     context.Context
-	out     io.Writer
-	service BackupService
-	auditor Auditor
+	ctx       context.Context
+	out       io.Writer
+	service   BackupService
+	pipelines PipelineService
+	auditor   Auditor
 
 	writeMu sync.Mutex
 	stateMu sync.Mutex
@@ -423,6 +440,41 @@ func (c *connection) dispatch(ctx context.Context, name string, args map[string]
 			return toolError("backup catalog service is unavailable"), nil
 		}
 		value, err = c.service.BackupStatus(ctx, id)
+	case "list_pipelines":
+		if len(params.Arguments) != 0 {
+			return toolError("list_pipelines takes no arguments"), nil
+		}
+		if c.pipelines == nil {
+			return toolError("pipeline service is unavailable"), nil
+		}
+		value, err = c.pipelines.ListPipelines(ctx)
+	case "get_pipeline":
+		a, ferr := pipelineArgs(params.Arguments, nil)
+		if ferr != nil {
+			return toolError(ferr.Error()), nil
+		}
+		if c.pipelines == nil {
+			return toolError("pipeline service is unavailable"), nil
+		}
+		value, err = c.pipelines.GetPipeline(ctx, a.name)
+	case "pipeline_tables":
+		a, ferr := pipelineArgs(params.Arguments, map[string][]string{"state": {"done", "running", "pending"}, "limit": nil})
+		if ferr != nil {
+			return toolError(ferr.Error()), nil
+		}
+		if c.pipelines == nil {
+			return toolError("pipeline service is unavailable"), nil
+		}
+		value, err = c.pipelines.PipelineTables(ctx, a.name, a.opt["state"], a.limit)
+	case "pipeline_events":
+		a, ferr := pipelineArgs(params.Arguments, map[string][]string{"level": {"WARN", "ERROR"}, "limit": nil})
+		if ferr != nil {
+			return toolError(ferr.Error()), nil
+		}
+		if c.pipelines == nil {
+			return toolError("pipeline service is unavailable"), nil
+		}
+		value, err = c.pipelines.PipelineEvents(ctx, a.name, a.opt["level"], a.limit)
 	default:
 		return toolError(fmt.Sprintf("unknown tool %q", params.Name)), nil
 	}
@@ -434,8 +486,13 @@ func (c *connection) dispatch(ctx context.Context, name string, args map[string]
 		switch {
 		case errors.Is(err, ErrNotFound):
 			return toolError("backup not found"), nil
+		case errors.Is(err, ErrPipelineNotFound):
+			return toolError("pipeline not found"), nil
 		case errors.As(err, &inv):
 			return toolError(inv.Msg), nil
+		}
+		if strings.Contains(name, "pipeline") {
+			return toolError("pipeline service request failed"), nil
 		}
 		return toolError("backup service request failed"), nil
 	}
@@ -468,6 +525,56 @@ func validateFilters(args map[string]any) (map[string]any, error) {
 		}
 	}
 	return filters, nil
+}
+
+// pipelineNameRE is the pipeline name rule of the console (web.NameRE).
+var pipelineNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
+
+type pipelineArguments struct {
+	name  string
+	opt   map[string]string
+	limit int
+}
+
+// pipelineArgs validates {"pipeline": name} plus the optional arguments in extra: a string from its enum,
+// or "limit" (integer 1-1000, default 200).
+func pipelineArgs(args map[string]any, extra map[string][]string) (pipelineArguments, error) {
+	out := pipelineArguments{opt: map[string]string{}, limit: 200}
+	name, ok := args["pipeline"].(string)
+	if !ok || !pipelineNameRE.MatchString(name) || strings.Contains(name, "..") {
+		return out, errors.New("pipeline is required: the pipeline's name (letters, digits, '_', '.', '-'; at most 63)")
+	}
+	out.name = name
+	for k, v := range args {
+		if k == "pipeline" {
+			continue
+		}
+		enum, known := extra[k]
+		if !known {
+			return out, fmt.Errorf("unsupported argument %q", k)
+		}
+		if k == "limit" {
+			n, ok := v.(float64)
+			if !ok || n < 1 || n > 1000 || n != math.Trunc(n) {
+				return out, errors.New("limit must be an integer from 1 to 1000")
+			}
+			out.limit = int(n)
+			continue
+		}
+		s, ok := v.(string)
+		valid := false
+		for _, e := range enum {
+			valid = valid || (ok && strings.EqualFold(s, e))
+			if ok && strings.EqualFold(s, e) {
+				s = e
+			}
+		}
+		if !valid {
+			return out, fmt.Errorf("%s must be one of %s", k, strings.Join(enum, ", "))
+		}
+		out.opt[k] = s
+	}
+	return out, nil
 }
 
 func requiredBackupID(args map[string]any) (string, error) {
@@ -578,9 +685,14 @@ type toolDefinition struct {
 
 func toolDefinitions() []toolDefinition {
 	objectSchema := func(properties map[string]any, required ...string) map[string]any {
-		return map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
+		m := map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
+		if len(required) > 0 {
+			m["required"] = required
+		}
+		return m
 	}
 	stringSchema := map[string]any{"type": "string"}
+	pipelineSchema := map[string]any{"type": "string", "description": "pipeline name, as list_pipelines returns it"}
 	return []toolDefinition{
 		{
 			Name:        "list_backups",
@@ -601,6 +713,34 @@ func toolDefinitions() []toolDefinition {
 			Name:        "backup_status",
 			Description: "Get verification, retention, and availability status for one cataloged backup. Read-only.",
 			InputSchema: objectSchema(map[string]any{"backup_id": stringSchema}, "backup_id"),
+		},
+		{
+			Name: "list_pipelines",
+			Description: "List the registered CDC pipelines with their live state: running or not, state, replication lag, throughput, " +
+				"snapshot progress, governor zone and breaker. Read-only; connection passwords are never returned.",
+			InputSchema: objectSchema(map[string]any{}),
+		},
+		{
+			Name: "get_pipeline",
+			Description: "Get one pipeline in detail: source and target (without passwords), live state, lag, throughput, snapshot progress, " +
+				"applied position (checkpoint), applied transactions and rows, workers, governor, pause state and a summary of its tables. Read-only.",
+			InputSchema: objectSchema(map[string]any{"pipeline": pipelineSchema}, "pipeline"),
+		},
+		{
+			Name: "pipeline_tables",
+			Description: "List the tables of a running pipeline: snapshot state and progress, row estimates, row key, and the inserts/updates/deletes " +
+				"applied since the process started with the time of the last change. Optional state filter (done, running, pending). Read-only.",
+			InputSchema: objectSchema(map[string]any{"pipeline": pipelineSchema,
+				"state": map[string]any{"type": "string", "enum": []string{"done", "running", "pending"}},
+				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 1000}}, "pipeline"),
+		},
+		{
+			Name: "pipeline_events",
+			Description: "List the recent warnings and errors of a running pipeline, newest first, with secrets masked. Optional level filter " +
+				"(WARN, ERROR). Read-only.",
+			InputSchema: objectSchema(map[string]any{"pipeline": pipelineSchema,
+				"level": map[string]any{"type": "string", "enum": []string{"WARN", "ERROR"}},
+				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 1000}}, "pipeline"),
 		},
 	}
 }

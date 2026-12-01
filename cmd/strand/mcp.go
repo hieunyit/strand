@@ -22,9 +22,10 @@ import (
 func newMcpCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "mcp",
-		Short: "Expose the read-only backup catalog over MCP stdio",
-		Long:  "Run a read-only MCP server over stdin/stdout using the Web metadata database. Configure it with --config web.yaml or STRAND_WEB_DATABASE_DSN.",
-		Args:  cobra.NoArgs,
+		Short: "Expose the backup catalog and the pipelines' state over MCP stdio (read-only)",
+		Long: "Run a read-only MCP server over stdin/stdout using the Web metadata database: the backup catalog, and the registered " +
+			"pipelines with their live state read from each pipeline's admin socket. Configure it with --config web.yaml or STRAND_WEB_DATABASE_DSN.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, os.Interrupt)
 			defer stop()
@@ -45,7 +46,8 @@ func newMcpCmd() *cobra.Command {
 			}
 			service := catalogMCPService{catalog: catalog}
 			auditor := mcpAuditor{st: st}
-			if err := mcp.Serve(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), service, mcp.WithAuditor(auditor)); err != nil && ctx.Err() == nil {
+			if err := mcp.Serve(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), service, mcp.WithAuditor(auditor),
+				mcp.WithPipelines(newPipelineMCPService(st))); err != nil && ctx.Err() == nil {
 				return fmt.Errorf("MCP stdio server: %w", err)
 			}
 			return nil
@@ -135,7 +137,7 @@ func (a mcpAuditor) Audit(ctx context.Context, tool string, args map[string]any,
 	known, other := map[string]any{}, 0
 	for k, v := range args {
 		switch k {
-		case "source", "engine", "status", "limit", "backup_id":
+		case "source", "engine", "status", "limit", "backup_id", "pipeline", "state", "level":
 			if s, ok := v.(string); ok && len(s) > 256 {
 				v = s[:256]
 			}

@@ -599,7 +599,7 @@ Cùng cách chạy như `verify` (một job mỗi pipeline, output trực tiếp
 ### Tải về / tải lên cấu hình, MCP
 
 - `GET /pipelines/{name}/config.yaml` (hoặc `GET /api/v1/pipelines/{name}/config/download`): bản cấu hình trong DB, bí mật che `********`, `Content-Disposition: attachment`; audit `config.download`. Tải lên: ô **Upload YAML** của trình sửa (tab Config) nạp file vào ô soạn thảo rồi xem diff; chỉ ghi khi bấm Save (đi qua `POST .../config` như sửa tay; `********` được khôi phục từ bản lưu).
-- `GET /mcp` (trang) và `GET /api/v1/mcp` → `{"command", "config_path", "client_json", "claude_code", "tools": [{name, description}], "recent_calls": [{time, tool, result}]}`: cách kết nối `strand mcp` (server MCP stdio, chỉ đọc, do client tự chạy), allowlist tool, các lần gọi gần đây (audit `mcp.<tool>`).
+- `GET /mcp` (trang) và `GET /api/v1/mcp` → `{"command", "config_path", "client_json", "claude_code", "tools": [{name, description}], "recent_calls": [{time, tool, result}]}`: cách kết nối `strand mcp` (server MCP stdio, chỉ đọc, do client tự chạy; tool backup và tool pipeline), allowlist tool, các lần gọi gần đây (audit `mcp.<tool>`).
 
 ### Pipeline MongoDB
 

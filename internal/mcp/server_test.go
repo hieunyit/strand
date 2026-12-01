@@ -139,7 +139,7 @@ func TestProtocolInitializeListCall(t *testing.T) {
 	for _, tl := range tools {
 		names = append(names, tl.(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "list_backups,get_backup,backup_status" {
+	if strings.Join(names, ",") != "list_backups,get_backup,backup_status,list_pipelines,get_pipeline,pipeline_tables,pipeline_events" {
 		t.Fatalf("tools = %v (the allowlist must stay read-only)", names)
 	}
 	c.send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_backups","arguments":{"limit":5}}}`)

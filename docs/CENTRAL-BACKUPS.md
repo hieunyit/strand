@@ -209,7 +209,9 @@ the config file or `STRAND_WEB_DATABASE_DSN`. stdout is reserved for MCP JSON-RP
 startup diagnostics go to stderr.
 
 The server exposes read-only `list_backups`, `get_backup`, and `backup_status`
-tools (a fixed allowlist; any other tool name or argument is refused).
+tools, and the pipeline tools `list_pipelines`, `get_pipeline`, `pipeline_tables`
+and `pipeline_events` (USAGE.md, "MCP") — a fixed allowlist; any other tool name
+or argument is refused.
 Responses omit bucket names, object keys, manifest URIs, credentials, and
 signed URLs. The MCP surface cannot upload, download, delete, restore,
 or change retention/legal-hold state.
