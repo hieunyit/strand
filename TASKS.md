@@ -207,7 +207,7 @@ Trạng thái 2026-11-29: soak 12 giờ trước Gate 1 ở `reports/GATE1-soak1
 ### P2-08 Verify full bằng cây Merkle — AC: phát hiện lệch đơn lẻ trong bảng lớn.
 **Trạng thái 2026-11-29:** Xong — `reports/P2-08.md`.
 ### P2-09 Benchmark Gate 2 — Đọc S04 §5. AC: chạy 3 governor theo đúng giao thức, xuất JSON.
-**Trạng thái 2026-11-29:** Một phần — MySQL 8.4 đo chính thức xong 2026-11-15 bằng `tools/g2bench` (commit 90bef85, verdict `onoff-default`, `reports/GATE2-REPORT.md` §3). PostgreSQL mới hiệu chuẩn (`reports/g2-official/pg/`, 2026-11-16), chưa có lượt đo chính thức. **Còn mở.**
+**Trạng thái 2026-12-01:** Xong — đo chính thức bằng `tools/g2bench` trên MySQL 8.4 (2026-11-15, commit 90bef85) và PostgreSQL 18.6 (2026-11-29 → 2026-11-30, commit f1a374c, 9/9 lần chạy ok), cả hai verdict `onoff-default`; số liệu ở `reports/g2-official/{mysql,pg}/`, kết luận ở `reports/GATE2-REPORT.md` §3.
 
 **DỪNG — Gate 2. Chờ người dùng.**
 
@@ -237,7 +237,7 @@ Trạng thái 2026-11-30: `reports/GATE2-REPORT.md` — 10/10 test chức năng 
 ### P4-01 HA bằng lease etcd + fencing epoch — AC: kill active thì instance khác nhận trong TTL, writer cũ bị chặn, 0 lệch.
 **Trạng thái 2026-11-29:** Chưa làm — không có lease etcd cho pipeline. (Web UI có lease riêng trong PostgreSQL cho các Web instance, migration 008.)
 ### P4-02 Control plane gRPC/REST — AC: tạo, xem, dừng pipeline qua API.
-**Trạng thái 2026-11-29:** Một phần — `strand web` có REST `/api/v1` tạo, xem, start/stop pipeline (`docs/WEB-API.md`); chưa có gRPC hay control plane tách khỏi Web.
+**Trạng thái 2026-12-01:** Một phần — `strand web` có REST `/api/v1` (`docs/WEB-API.md`) và `/api/v2` (`docs/API-V2.md`: OpenAPI 3.1, Swagger UI ở `/api/docs`, API token theo scope; tạo, xem, start/stop, thao tác vận hành, schema, repair, promote pipeline và backup). Chưa có gRPC hay control plane tách khỏi Web.
 ### P4-03 Helm chart FKE — AC: cài lên cluster test, pipeline chạy được.
 **Trạng thái 2026-11-29:** Chưa làm — chỉ có manifest StatefulSet `deploy/fke/statefulset.yaml` (P1-20), chưa có Helm chart.
 ### P4-04 Web UI — AC: hiện trạng thái, lag, tiến độ seed, zone governor, kết quả verify.
