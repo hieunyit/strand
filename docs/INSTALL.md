@@ -403,7 +403,7 @@ Token không cần cookie hay CSRF; token theo người dùng mang quyền của
 
 ## 7. Giám sát
 
-- **Prometheus**: mỗi pipeline bật `observability.metrics: 127.0.0.1:9464` thì có `/metrics` và `/healthz` ở đó. **Mỗi pipeline một cổng riêng** (`config init` mặc định 9464 cho mọi pipeline nên pipeline thứ hai phải đổi, ví dụ 9465), nếu trùng thì pipeline thứ hai không khởi động được. Danh sách metric và ngưỡng cảnh báo gợi ý: [USAGE.md](USAGE.md) 8.2. Bind loopback thì Prometheus phải chạy cùng máy hoặc đặt `0.0.0.0:<cổng>` kèm tường lửa.
+- **Prometheus**: mỗi pipeline bật `observability.metrics: 127.0.0.1:9464` thì có `/metrics` và `/healthz` ở đó. **Mỗi pipeline một cổng riêng** (`config init` mặc định 9464 cho mọi pipeline nên pipeline thứ hai phải đổi, ví dụ 9465), nếu trùng thì pipeline thứ hai không khởi động được. Danh sách metric và ngưỡng cảnh báo gợi ý: [USAGE.md](USAGE.md) 8.2. Có web console thì không cần mở cổng từng pipeline: cho Prometheus scrape một chỗ là `GET /metrics` của web (gộp metric mọi pipeline và backup, xem USAGE 8.2). Không dùng web thì bind loopback buộc Prometheus chạy cùng máy, hoặc đặt `0.0.0.0:<cổng>` kèm tường lửa.
 
 ```yaml
 scrape_configs:

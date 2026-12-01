@@ -80,6 +80,8 @@ var messagesEn = map[string]string{
 	"nav.my_account":           "My account",
 	"nav.api_docs":             "API docs",
 	"nav.api_docs_hint":        "REST API v2: interactive documentation (Swagger UI) and the OpenAPI document",
+	"nav.metrics":              "Prometheus metrics",
+	"nav.metrics_hint":         "One scrape endpoint for Prometheus: backup metrics and the metrics of every pipeline",
 	"nav.registered_pipelines": "Registered pipelines",
 	"nav.none_registered":      "none registered",
 
@@ -294,6 +296,8 @@ var messagesVi = map[string]string{
 	"nav.my_account":           "Tài khoản của tôi",
 	"nav.api_docs":             "Tài liệu API",
 	"nav.api_docs_hint":        "REST API v2: tài liệu tương tác (Swagger UI) và tài liệu OpenAPI",
+	"nav.metrics":              "Metrics Prometheus",
+	"nav.metrics_hint":         "Một endpoint duy nhất cho Prometheus: metrics backup và metrics của mọi pipeline",
 	"nav.registered_pipelines": "Pipeline đã đăng ký",
 	"nav.none_registered":      "Chưa có pipeline nào",
 

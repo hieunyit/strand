@@ -929,7 +929,8 @@ multi-line error (for example of `verify_failed`) goes to the body only.
 
 ### Metrics and alerts
 
-`GET /metrics` (Web session or API token) exposes Prometheus gauges:
+`GET /metrics` (Web session or API token) is the one Prometheus endpoint of the
+console: it also carries every pipeline's metrics (see USAGE.md 8.2). Backup gauges:
 `strand_backup_last_success_timestamp_seconds{source,engine}`,
 `strand_backup_last_size_bytes`, `strand_backup_last_duration_seconds`,
 `strand_backup_stored_bytes`, `strand_backup_recovery_window_end_timestamp_seconds`,

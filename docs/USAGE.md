@@ -1394,6 +1394,11 @@ Các trần trên tính theo kích thước dữ liệu; RSS thực tế khoản
 
 `GET /healthz` trả 200 khi vòng chính còn tiến (liveness).
 
+**Một endpoint cho tất cả:** khi dùng web console, cho Prometheus scrape **chỉ** `GET /metrics` của web (link "Prometheus metrics" ở thanh bên, nhóm System; cần đăng nhập hoặc API token: `authorization: { type: Bearer, credentials: <token> }`). Mỗi lần bị scrape, web đọc `/metrics` của mọi pipeline có `observability.metrics` (song song, tối đa 3 giây mỗi pipeline) và trả chung với metric backup:
+- series nào chưa có nhãn `pipeline` (ví dụ `go_*`, `process_*`) được gắn `pipeline="<tên>"`;
+- `strand_web_pipeline_metrics_up{pipeline}` = 0 khi pipeline không trả lời (đã dừng, sai cổng), kèm `strand_web_pipeline_metrics_scrape_seconds{pipeline}`; `strand_web_backup_metrics_up` = 0 khi không đọc được catalog backup;
+- cổng `/metrics` của từng pipeline có thể giữ ở loopback. Đừng scrape đồng thời cả từng pipeline lẫn web, nếu không mỗi series sẽ có hai bản.
+
 | Metric | Nhãn | Ý nghĩa |
 | --- | --- | --- |
 | `strand_lag_seconds` | pipeline, phase (`bootstrap`\|`synced`) | Độ trễ so với source (gồm cả phần reader chưa đọc). Xem 10.3 |

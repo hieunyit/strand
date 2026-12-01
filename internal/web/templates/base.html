@@ -54,6 +54,7 @@
       {{if .CanAdmin}}<a href="/users" class="{{if eq .Active "users"}}active{{end}}"{{if eq .Active "users"}} aria-current="page"{{end}}>{{icon "user"}}{{t "nav.users"}}</a>{{end}}
       <a href="{{sectionHome "system-settings" .CanAdmin}}" class="{{if eq .Section "system-settings"}}active{{end}}"{{if eq .Section "system-settings"}} aria-current="page"{{end}}>{{icon "config"}}{{t "nav.settings"}}</a>
       <a href="/api/docs" title="{{t "nav.api_docs_hint"}}">{{icon "globe"}}{{t "nav.api_docs"}}</a>
+      <a href="/metrics" title="{{t "nav.metrics_hint"}}">{{icon "graph"}}{{t "nav.metrics"}}</a>
       </div>
     </div>
   </nav>

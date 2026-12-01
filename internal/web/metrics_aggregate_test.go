@@ -1,0 +1,76 @@
+package web
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/prometheus/common/expfmt"
+)
+
+// The console's /metrics carried only the backup metrics; a pipeline's metrics were on its own port, usually
+// loopback only, with no link anywhere. GET /metrics is now the one endpoint: backup metrics plus every
+// pipeline's metrics, each series labelled with its pipeline, and which pipelines could not be read.
+func TestConsoleMetricsAggregatesPipelines(t *testing.T) {
+	ms := newMetricsServer(t, func() string {
+		return "# HELP strand_lag_seconds Replication lag.\n# TYPE strand_lag_seconds gauge\nstrand_lag_seconds{pipeline=\"orders\"} 1.5\n" +
+			"# HELP strand_apply_rows_total Rows applied.\n# TYPE strand_apply_rows_total counter\nstrand_apply_rows_total{pipeline=\"orders\"} 1234\n" +
+			"# HELP go_goroutines Number of goroutines.\n# TYPE go_goroutines gauge\ngo_goroutines 42\n" +
+			"# HELP strand_backup_last_size_bytes not the pipeline's to report\n# TYPE strand_backup_last_size_bytes gauge\nstrand_backup_last_size_bytes 1\n"
+	})
+	// A second pipeline whose /metrics does not answer (stopped).
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := l.Addr().String()
+	l.Close()
+	e := newEnv(t, func(e *testEnv, c *Config) {
+		billing := filepath.Join(e.dir, "billing.yaml")
+		yml := strings.Replace(fmt.Sprintf(pipelineYAML, filepath.Join(e.dir, "spool"), e.sock), "name: orders", "name: billing", 1)
+		if err := os.WriteFile(billing, []byte(yml+"  metrics: \""+dead+"\"\n"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		c.Pipelines = append(c.Pipelines, PipelineEntry{Name: "billing", Config: billing})
+	})
+	cfgPath := e.srv.reg.Get("orders").ConfigPath
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.writePipelineFile("orders", cfgPath, string(raw)+"  metrics: \""+ms+"\"\n", 0o640)
+
+	if resp, _ := e.do(e.client(), "GET", "/metrics", "", nil); resp.StatusCode != 401 {
+		t.Fatalf("anonymous /metrics: %d", resp.StatusCode)
+	}
+	c, _ := e.loginOK()
+	resp, body := e.do(c, "GET", "/metrics", "", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("/metrics: %d\n%s", resp.StatusCode, body)
+	}
+	for _, want := range []string{
+		`strand_lag_seconds{pipeline="orders"} 1.5`,
+		`strand_apply_rows_total{pipeline="orders"} 1234`,
+		"# TYPE strand_apply_rows_total counter",
+		`go_goroutines{pipeline="orders"} 42`, // runtime series get the pipeline's name
+		`strand_web_pipeline_metrics_up{pipeline="orders"} 1`,
+		`strand_web_pipeline_metrics_up{pipeline="billing"} 0`,
+		"strand_web_backup_metrics_up 1",
+		"# TYPE strand_backup_recent_check_failures gauge",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/metrics lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "not the pipeline's to report") {
+		t.Error("a pipeline overrode a console metric family")
+	}
+	// Prometheus can parse it: every family once.
+	var p expfmt.TextParser
+	if _, err := p.TextToMetricFamilies(strings.NewReader(body)); err != nil {
+		t.Fatalf("/metrics is not valid Prometheus text: %v\n%s", err, body)
+	}
+}

@@ -43,7 +43,7 @@ func (s *Server) backupProRoutes(mux *http.ServeMux) {
 	s.backupKeyRoutes(mux)
 	s.backupRPORoutes(mux)
 	s.backupToolRoutes(mux)
-	mux.Handle("GET /metrics", s.auth(true, s.backupMetrics))
+	mux.Handle("GET /metrics", s.auth(true, s.consoleMetrics))
 }
 
 func (s *Server) needDB(w http.ResponseWriter) bool {
@@ -991,19 +991,29 @@ func promLabel(v string) string {
 	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(v)
 }
 
-func (s *Server) backupMetrics(w http.ResponseWriter, r *http.Request, _ *Session) {
+// consoleMetrics is GET /metrics: the backup metrics and the metrics of every pipeline (metrics_aggregate.go).
+func (s *Server) consoleMetrics(w http.ResponseWriter, r *http.Request, _ *Session) {
+	var b strings.Builder
+	up := 0
+	if s.db != nil {
+		if err := s.backupMetrics(r.Context(), &b); err != nil {
+			s.log.Warn("backup metrics", "error", err)
+		} else {
+			up = 1
+		}
+	}
+	fmt.Fprintf(&b, "# HELP strand_web_backup_metrics_up 1 when the backup metrics could be read from the catalog.\n# TYPE strand_web_backup_metrics_up gauge\nstrand_web_backup_metrics_up %d\n", up)
+	s.writePipelineMetrics(r.Context(), &b)
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	_, _ = io.WriteString(w, b.String())
+}
+
+func (s *Server) backupMetrics(ctx context.Context, w *strings.Builder) error {
 	var b strings.Builder
 	gauge := func(name, help string) { fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s gauge\n", name, help, name) }
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	if s.db == nil {
-		_, _ = io.WriteString(w, "")
-		return
-	}
-	ctx := r.Context()
 	views, err := s.backupDashboard(ctx)
 	if err != nil {
-		writeErr(w, http.StatusServiceUnavailable, "could not read the backup catalog")
-		return
+		return fmt.Errorf("could not read the backup catalog: %w", err)
 	}
 	sort.Slice(views, func(i, j int) bool { return views[i].Source < views[j].Source })
 	gauge("strand_backup_last_success_timestamp_seconds", "Completion time of the newest complete restore point per source.")
@@ -1057,5 +1067,6 @@ func (s *Server) backupMetrics(w http.ResponseWriter, r *http.Request, _ *Sessio
 	gauge("strand_backup_recent_check_failures", "Failed verification/test-restore results among the latest 200 checks.")
 	fmt.Fprintf(&b, "strand_backup_recent_check_failures %d\n", failed)
 	s.writeRPOMetrics(ctx, &b, gauge)
-	_, _ = io.WriteString(w, b.String())
+	w.WriteString(b.String())
+	return nil
 }

@@ -45,7 +45,7 @@ func TestSidebarGroupsAndRoleLinks(t *testing.T) {
 	}
 	adminNav := []string{`href="/"`, `href="/jobs"`, `href="/pipelines"`, `href="/archive"`, `href="/backups"`, `href="/backups/jobs"`,
 		`href="/backups/catalog"`, `href="/backups/restore"`, `href="/backups/connections"`, `href="/backups/reports"`, `href="/users"`, `href="/settings"`,
-		`href="/api/docs"`}
+		`href="/api/docs"`, `href="/metrics"`}
 	for _, h := range adminNav {
 		if !strings.Contains(n, h) {
 			t.Errorf("admin nav lacks %s", h)
