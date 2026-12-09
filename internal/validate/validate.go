@@ -190,6 +190,21 @@ func CheckMySQLSourceReport(ctx context.Context, db *sql.DB, tables []string, ko
 			return warnings, stop
 		}
 	}
+	// Nguồn là replica mà không ghi lại thay đổi nhận từ upstream vào binlog của nó: Strand không thấy chúng.
+	if w, err := mysqlver.CheckReplicaUpdates(ctx, db); err != nil {
+		if exitcode.GetExitCode(err) != exitcode.Rejected {
+			return warnings, err
+		}
+		if fail("source_log_replica_updates", "source", "set log_replica_updates=ON (log_slave_updates=ON on MariaDB and MySQL before 8.0.26) in my.cnf and restart the source, or point the pipeline at the upstream server", err) {
+			return warnings, stop
+		}
+	} else if w != "" {
+		if c != nil {
+			c.Warn("source_replica_status_unreadable", "source", w, "GRANT SLAVE MONITOR ON *.* TO <strand user>;")
+		} else {
+			warnings = append(warnings, w)
+		}
+	}
 	if err := CheckMySQLBinlogRowValueOptions(valueOpts); err != nil {
 		if fail("source_binlog_row_value_options", "source", ver.PersistAdvice("binlog_row_value_options", "''"), err) {
 			return warnings, stop

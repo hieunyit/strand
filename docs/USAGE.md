@@ -281,7 +281,7 @@ Source cần binlog ROW đầy đủ. Bảng dưới là cho source có GTID (8.
 | `binlog_row_value_options` | rỗng | Có | `PARTIAL_JSON` bị từ chối |
 | `binlog_row_metadata` | `FULL` (khuyến nghị) | Có | `MINIMAL` chỉ bị cảnh báo |
 | `log_bin` | bật | Không | 8.0+ bật sẵn |
-| `log_replica_updates` | `ON` khi đọc từ replica | Không | |
+| `log_replica_updates` | `ON` khi source là replica | Không | Tên cũ `log_slave_updates` (MySQL < 8.0.26, MariaDB). Source có kênh replication (kể cả kênh đang dừng) mà biến này `OFF` thì thay đổi nhận từ upstream không vào binlog: `validate` và `sync` từ chối (exit 3). Sửa: bật trong `my.cnf` rồi restart, trỏ pipeline vào upstream, hoặc `RESET REPLICA ALL` nếu không còn replicate. MariaDB 10.5+ cần thêm `GRANT SLAVE MONITOR` để thấy kênh đang dừng (thiếu thì chỉ cảnh báo) |
 | `server_id` | khác 0 | Có | |
 
 Đổi an toàn:

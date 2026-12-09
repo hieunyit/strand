@@ -32,6 +32,7 @@ import (
 	"strand/internal/checkpoint"
 	"strand/internal/exitcode"
 	"strand/internal/model"
+	"strand/internal/mysqlver"
 	mysqlreader "strand/internal/reader/mysql"
 	"strand/internal/seed"
 )
@@ -59,6 +60,13 @@ func (p *Pipeline) detectBinlogPosMode(ctx context.Context) error {
 		} else {
 			return fmt.Errorf("read source gtid_mode: %w", err)
 		}
+	}
+	// A replica that does not log what it replicates (log_replica_updates OFF): the upstream's changes never
+	// reach this binlog, so the target would silently miss them. Refused in both modes.
+	if w, err := mysqlver.CheckReplicaUpdates(ctx, p.src); err != nil {
+		return err
+	} else if w != "" {
+		p.log.Warn(w)
 	}
 	switch strings.ToUpper(strings.TrimSpace(mode)) {
 	case "ON":
