@@ -744,7 +744,19 @@ func (p *Pipeline) openFlushLockSnapshot(ctx context.Context, ids []model.TableI
 			closeAutoSeedConn(source)
 		}
 	}()
+	var connID uint64
+	if err := source.QueryRowContext(lockCtx, "SELECT CONNECTION_ID()").Scan(&connID); err != nil {
+		return nil, mysqlreader.BinlogStatus{}, err
+	}
 	if _, err := source.ExecContext(lockCtx, "FLUSH TABLES WITH READ LOCK"); err != nil {
+		// A cancelled context only closes the client socket. FTWRL waiting for a
+		// table flush behind a long query keeps the global read lock on the
+		// server and blocks every source write, so kill it from another session.
+		killCtx, killCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if _, kerr := p.src.ExecContext(killCtx, fmt.Sprintf("KILL QUERY %d", connID)); kerr != nil {
+			p.log.Warn("auto-seed: could not kill the pending FLUSH TABLES WITH READ LOCK on the source", "connection_id", connID, "err", kerr)
+		}
+		killCancel()
 		return nil, mysqlreader.BinlogStatus{}, fmt.Errorf("auto-seed: acquire short source read lock (MySQL sources need the RELOAD privilege for FLUSH TABLES WITH READ LOCK; MariaDB sources do not): %w", err)
 	}
 	if _, err := source.ExecContext(lockCtx, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ"); err != nil {
