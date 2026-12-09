@@ -156,6 +156,9 @@ func TestSettingsFormAdvancedFields(t *testing.T) {
 	if resp, _ := e.do(e.client(), "POST", "/api/v1/pipelines/orders/config/versions/"+first.ID+"/restore", `{}`, bearer); resp.StatusCode != 403 {
 		t.Errorf("viewer restores: %d", resp.StatusCode)
 	}
+	if resp, _ := e.do(e.client(), "GET", "/pipelines/orders/config.yaml", "", bearer); resp.StatusCode != 403 {
+		t.Errorf("viewer downloads the config file: %d", resp.StatusCode)
+	}
 	// Saved SSH hosts are on the admin-only Tunnels page: a viewer's form does not list them.
 	if resp, body := e.do(e.client(), "GET", "/api/v1/pipelines/orders/tuning", "", bearer); resp.StatusCode != 200 || strings.Contains(body, "bastion.example.com") {
 		t.Errorf("viewer tuning view: %d lists saved SSH hosts: %v", resp.StatusCode, strings.Contains(body, "bastion.example.com"))

@@ -214,7 +214,7 @@
     </form>{{else}}<p>{{if .View.Tags}}{{join .View.Tags ", "}}{{else}}No tags{{end}}</p>{{end}}
   </section>
   <section class="card" id="tuning-card"><div class="cardhead"><h2>Settings</h2>
-    <div class="btngroup"><a class="btn ghost small" href="/pipelines/{{.View.Name}}/config.yaml" download="{{.View.Name}}.yaml">Download YAML</a></div></div>
+    {{if .CanAdmin}}<div class="btngroup"><a class="btn ghost small" href="/pipelines/{{.View.Name}}/config.yaml" download="{{.View.Name}}.yaml">Download YAML</a></div>{{end}}</div>
     {{if .Config.Error}}{{template "error-state" (errState "Configuration could not be read" .Config.Error)}}{{end}}
     {{if .Config.Unimplemented}}<div class="warnbox"><b>Settings accepted but without effect in this version:</b><ul>{{range .Config.Unimplemented}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
     {{if .Tuning.Error}}{{template "error-state" (errState "Settings are not available" .Tuning.Error)}}{{else}}
