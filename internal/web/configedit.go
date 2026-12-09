@@ -329,6 +329,13 @@ func (s *Server) saveConfigContentLocked(ctx context.Context, p *Pipeline, yamlC
 	// (c) Sao lưu <file>.bak.<timestamp>
 	ts := s.now().UTC().Format("20060102T150405Z")
 	bakPath := p.ConfigPath + ".bak." + ts
+	// Two saves in the same second keep both previous versions (<ts>-2, <ts>-3...).
+	for i := 2; i < 100; i++ {
+		if _, err := os.Lstat(bakPath); err != nil {
+			break
+		}
+		bakPath = fmt.Sprintf("%s.bak.%s-%d", p.ConfigPath, ts, i)
+	}
 	if len(origBytes) > 0 {
 		if err := writeBackup(bakPath, origBytes, p.ConfigPath, perm); err != nil {
 			s.log.Warn("write backup failed", "path", bakPath, "err", err)

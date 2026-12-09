@@ -213,7 +213,8 @@
       <button type="submit" class="btn">Save tags</button>
     </form>{{else}}<p>{{if .View.Tags}}{{join .View.Tags ", "}}{{else}}No tags{{end}}</p>{{end}}
   </section>
-  <section class="card" id="tuning-card"><div class="cardhead"><h2>Settings</h2></div>
+  <section class="card" id="tuning-card"><div class="cardhead"><h2>Settings</h2>
+    <div class="btngroup"><a class="btn ghost small" href="/pipelines/{{.View.Name}}/config.yaml" download="{{.View.Name}}.yaml">Download YAML</a></div></div>
     {{if .Config.Error}}{{template "error-state" (errState "Configuration could not be read" .Config.Error)}}{{end}}
     {{if .Config.Unimplemented}}<div class="warnbox"><b>Settings accepted but without effect in this version:</b><ul>{{range .Config.Unimplemented}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
     {{if .Tuning.Error}}{{template "error-state" (errState "Settings are not available" .Tuning.Error)}}{{else}}
@@ -238,6 +239,12 @@
               {{if .Custom}}<option value="{{.Value}}" selected>{{.Value}} (as written in the file)</option>{{end}}
               {{$cur := .Value}}{{range .Options}}<option value="{{.}}"{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}
             </select>
+            {{else if eq .Kind "tunnel"}}<select name="{{.Key}}" data-tuning="{{.Key}}" data-orig="{{.Value}}">
+              <option value=""{{if not .Set}} selected{{end}}>{{.Default}}</option>
+              {{if .Custom}}<option value="{{.Value}}" selected>{{.Value}} (as written in the file)</option>{{end}}
+              {{$cur := .Value}}{{range .Choices}}<option value="{{.Value}}"{{if eq .Value $cur}} selected{{end}}>{{.Label}}</option>{{end}}
+            </select>
+            {{else if eq .Kind "lines"}}<textarea name="{{.Key}}" data-tuning="{{.Key}}" data-orig="{{.Value}}" rows="4" class="mono" placeholder="{{if .Default}}default: {{.Default}}{{end}}">{{.Value}}</textarea>
             {{else if eq .Kind "list"}}<textarea name="{{.Key}}" data-tuning="{{.Key}}" data-orig="{{.Value}}" rows="2" class="mono" placeholder="{{if .Default}}default: {{.Default}}{{end}}"{{if .Required}} required{{end}}>{{.Value}}</textarea>
             {{else}}<input type="text" name="{{.Key}}" data-tuning="{{.Key}}" data-orig="{{.Value}}" value="{{.Value}}" placeholder="{{if .Default}}default: {{.Default}}{{end}}" class="mono"{{if .Required}} required{{end}}>{{end}}
             <small class="field-hint">{{.Help}}</small>
@@ -268,6 +275,23 @@
     </div>
     {{end}}
   </section>
+  {{if .CanAdmin}}<section class="card" id="config-versions" data-pipeline="{{.View.Name}}" data-revision="{{.Tuning.Revision}}"><div class="cardhead"><h2>Previous versions</h2></div>
+    <p class="card-desc">Every save keeps the replaced configuration on this host. Restoring one checks it with <code>strand validate</code> and keeps the current configuration as a new previous version. Pipeline credentials are not part of it and stay as they are.</p>
+    {{if .ConfigVersions}}<div class="tablewrap"><table class="data-table"><caption class="sr-only">Previous versions of the configuration</caption>
+      <thead><tr><th scope="col">Saved</th><th scope="col">Size</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>
+      {{range .ConfigVersions}}<tr><td>{{ts .Saved}}</td><td>{{bytes64 .Bytes}}</td>
+        <td><button class="btn small" type="button" data-version-check="{{.ID}}">Compare</button>
+        <button class="btn small" type="button" data-version-restore="{{.ID}}">Restore</button></td></tr>{{end}}
+      </tbody></table></div>
+    <label class="check"><input type="checkbox" id="version-restart"><span>Restart pipeline after restoring</span></label>
+    <div id="version-result" class="mt14" hidden>
+      <h3 id="version-result-title">Changes</h3>
+      <table class="data-table"><caption class="sr-only">Settings the restore changes</caption><thead><tr><th scope="col">Setting</th><th scope="col">Now</th><th scope="col">In this version</th></tr></thead><tbody id="version-changes"></tbody></table>
+      <p class="muted small" id="version-other" hidden></p>
+      <pre class="code wrapcode" id="version-validate-output" hidden></pre>
+    </div>
+    {{else}}<p class="muted">No previous versions yet: one is kept each time the settings are saved.</p>{{end}}
+  </section>{{end}}
 
   {{if .CanAdmin}}
   <section class="card"><div class="cardhead"><h2>{{if .Env.Database}}Pipeline credentials{{else}}Credentials &amp; Environment (.env){{end}}</h2></div>

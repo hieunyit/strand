@@ -109,6 +109,7 @@ var readRules = []routeRule{
 	{"GET", "/audit/**", PermAdmin}, {"GET", "/audit", PermAdmin}, {"GET", "/api/v1/audit/**", PermAdmin}, {"GET", "/api/v1/audit", PermAdmin},
 	{"GET", "/api/v1/pipelines/{name}/env", PermAdmin},
 	{"GET", "/api/v1/pipelines/{name}/config/download", PermAdmin},
+	{"GET", "/api/v1/pipelines/{name}/config/versions", PermAdmin},
 	{"GET", "/pipelines/new", PermAdmin},
 	// Added by Web UI standardisation: sensitive operational pages and exported database artifacts.
 	{"GET", "/api/v1/jobs/{id}/download", PermAdmin},

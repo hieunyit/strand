@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"strand/internal/sshprofile"
 )
 
 // Tuning: các khóa điều chỉnh tốc độ/an toàn của snapshot, sửa qua Web UI/API. Chỉ gồm khóa ĐÃ có tác dụng
@@ -38,6 +40,10 @@ const (
 	kText // one-line string, checked against Pattern
 	kList // list of strings (YAML sequence), each checked against Pattern
 	kBool
+	kMap      // mapping of strings, one "key = value" per line (Pattern: keys, ValuePattern: values)
+	kPerTable // bootstrap.per_table: one "table = logical|seed" per line; other keys of an entry are kept
+	kTunnel   // ssh_tunnel of a side: a saved SSH host profile (Tunnels page), or none
+	kMongoDBs // MongoDB source databases: database (one) or databases (several)
 )
 
 // Sections of the Settings form (Config tab), in display order.
@@ -46,11 +52,12 @@ const (
 	secTarget  = "Target"
 	secTables  = "Tables"
 	secInitial = "Initial copy"
+	secVerify  = "Verification"
 	secSpeed   = "Speed & safety"
 	secLogging = "Logging"
 )
 
-var settingSections = []string{secSource, secTarget, secTables, secInitial, secSpeed, secLogging}
+var settingSections = []string{secSource, secTarget, secTables, secInitial, secVerify, secSpeed, secLogging}
 
 type tuningDef struct {
 	Key     string
@@ -73,6 +80,9 @@ type tuningDef struct {
 	// Pattern (kText, kList items) and what it means, for the error message.
 	Pattern     *regexp.Regexp
 	PatternHelp string
+	// ValuePattern / ValueHelp check the values of a kMap.
+	ValuePattern *regexp.Regexp
+	ValueHelp    string
 	// Required: an empty value is refused instead of removing the key.
 	Required bool
 	// MinDur/MaxDur bound a kDuration (default 1ms..24h).
@@ -128,6 +138,17 @@ func mysqlToMySQL(root *yaml.Node) bool {
 	return kindOf(root, "source") == "mysql" && kindOf(root, "target") == "mysql"
 }
 
+// tunnelSide: the side's kind can connect through an SSH tunnel.
+func tunnelSide(side string) func(*yaml.Node) bool {
+	return func(root *yaml.Node) bool {
+		switch kindOf(root, side) {
+		case "mysql", "mariadb", "postgres", "postgresql", "pg", "mongodb":
+			return true
+		}
+		return false
+	}
+}
+
 func mysqlToPG(root *yaml.Node) bool {
 	return kindOf(root, "source") == "mysql" && kindOf(root, "target") == "postgres"
 }
@@ -140,6 +161,10 @@ var (
 	dbNameRE   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	tablePatRE = regexp.MustCompile(`^[^\s,"'\\]{1,256}$`)
 	oneLineRE  = regexp.MustCompile(`^[^\r\n"\\]{1,1000}$`)
+	// One table, schema.table, without wildcards (tables.rename, bootstrap.per_table).
+	tableNameRE = regexp.MustCompile(`^[^\s.,"'\\*?=]{1,64}\.[^\s,"'\\*?=]{1,64}$`)
+	// A MongoDB database name.
+	mongoDBRE = regexp.MustCompile(`^[^\s/\\."$*<>:|?=,]{1,63}$`)
 )
 
 var tuningDefs = []tuningDef{
@@ -166,6 +191,19 @@ var tuningDefs = []tuningDef{
 		Pattern: dbNameRE, PatternHelp: "a database name (letters, digits, _ -)", Label: "Metadata database", Help: "Database on the target that holds Strand's checkpoint tables (_strand_*). It must exist."},
 	{Key: "commit_order", Path: []string{"target", "commit_order"}, Kind: kEnum, Options: []string{"relaxed", "strict"}, Default: "relaxed", Section: secTarget, When: sqlTarget,
 		Label: "Commit order", Help: "relaxed = parallel apply, order kept per row; strict = the source's commit order."},
+	{Key: "source_ssh_tunnel", Path: []string{"source", "ssh_tunnel"}, Kind: kTunnel, Section: secSource, Both: true, When: tunnelSide("source"), Default: "none (direct connection)",
+		Label: "SSH tunnel", Help: "Connect to the source through a saved SSH host (Tunnels page)."},
+	{Key: "target_ssh_tunnel", Path: []string{"target", "ssh_tunnel"}, Kind: kTunnel, Section: secTarget, Both: true, When: tunnelSide("target"), Default: "none (direct connection)",
+		Label: "SSH tunnel", Help: "Connect to the target through a saved SSH host (Tunnels page)."},
+	{Key: "source_databases", Path: []string{"source", "databases"}, Kind: kMongoDBs, Section: secSource, Mongo: true, Required: true,
+		Pattern: mongoDBRE, PatternHelp: "a MongoDB database name", Label: "Databases",
+		Help: "Source databases to copy, comma-separated. Include must select collections of each of them (for example app.*)."},
+	{Key: "target_database", Path: []string{"target", "database"}, Kind: kText, Section: secTarget, Mongo: true, Default: "same name as the source database",
+		Pattern: mongoDBRE, PatternHelp: "a MongoDB database name", Label: "Target database",
+		Help: "With one source database: the database it is copied into. Leave empty with several source databases."},
+	{Key: "target_databases", Path: []string{"target", "databases"}, Kind: kMap, Section: secTarget, Mongo: true, Default: "each keeps its name",
+		Pattern: mongoDBRE, PatternHelp: "a MongoDB database name", ValuePattern: mongoDBRE, ValueHelp: "a MongoDB database name",
+		Label: "Target database per source database", Help: "One per line: source = target, for example app = app_copy. A database not listed keeps its name."},
 	// --- Tables ---
 	{Key: "include", Path: []string{"tables", "include"}, Kind: kList, Section: secTables, Required: true, Both: true,
 		Pattern: tablePatRE, PatternHelp: "patterns like db.table, db.* or db.log_*", Label: "Include", Help: "Tables to replicate, comma-separated: db.table, db.* or db.prefix_*."},
@@ -177,6 +215,9 @@ var tuningDefs = []tuningDef{
 		Label: "Allow FLOAT/DOUBLE in keyless tables", Help: "Floating-point columns may not compare equal; refused unless enabled."},
 	{Key: "zero_date", Path: []string{"tables", "zero_date"}, Kind: kEnum, Options: []string{"reject", "set_null", "epoch"}, Default: "reject", Section: secTables, When: mysqlToPG,
 		Label: "MySQL zero dates", Help: "reject = stop; set_null = write NULL (nullable columns); epoch = write 1970-01-01."},
+	{Key: "rename", Path: []string{"tables", "rename"}, Kind: kMap, Section: secTables, When: sqlTarget, Default: "none",
+		Pattern: tableNameRE, PatternHelp: "a table as schema.table", ValuePattern: tableNameRE, ValueHelp: "a table as schema.table",
+		Label: "Rename tables on the target", Help: "One per line: source table = target table, for example app.orders = sales.orders. Each target table must come from one source table."},
 	// --- Initial copy ---
 	{Key: "bootstrap_default", Path: []string{"bootstrap", "default"}, Kind: kEnum, Options: []string{"logical", "start_at", "seed"}, Default: "logical", Section: secInitial, When: sqlTarget,
 		Label: "Initial copy", Help: "logical = Strand copies the tables; start_at = the target already holds a copy taken at Start position; seed = from a seed manifest."},
@@ -189,6 +230,15 @@ var tuningDefs = []tuningDef{
 	{Key: "chunk_timeout", Path: []string{"bootstrap", "logical", "chunk_timeout"}, Kind: kDuration, Default: "5s", Section: secInitial, When: sqlTarget,
 		MinDur: 100 * time.Millisecond, MaxDur: time.Hour,
 		Label: "Chunk read timeout", Help: "Longest a single snapshot read may take before Strand reads a smaller part, for example 30s for a slow source."},
+	{Key: "per_table", Path: []string{"bootstrap", "per_table"}, Kind: kPerTable, Section: secInitial, When: sqlTarget, Default: "none",
+		Pattern: tableNameRE, PatternHelp: "a table as schema.table", Label: "Initial copy per table",
+		Help: "One per line: table = logical or table = seed, for example app.big = seed. Read by strand plan (per-table estimate); a seed's other settings in the file are kept."},
+	// --- Verification ---
+	{Key: "verify_delta", Path: []string{"verify", "delta"}, Kind: kEnum, Options: []string{"on", "off"}, Default: "off", Section: secVerify, When: mysqlToMySQL,
+		Label: "Verify changed rows", Help: "on = keep the keys CDC changes so strand verify --mode delta can compare them with the source."},
+	{Key: "post_seed_window", Path: []string{"verify", "post_seed_window"}, Kind: kDuration, Default: "30m", Section: secVerify, When: sqlTarget,
+		MinDur: time.Minute, MaxDur: 7 * 24 * time.Hour,
+		Label: "Verification window after a seed", Help: "After a seed or a start position: every key CDC changes during this time is verified, for example 30m."},
 	// --- Logging ---
 	{Key: "log_level", Path: []string{"observability", "log", "level"}, Kind: kEnum, Options: []string{"debug", "info", "warn", "error"}, Default: "info", Section: secLogging, Both: true,
 		Label: "Log level", Help: "Takes effect after a restart."},
@@ -375,6 +425,35 @@ func parseTuningValue(d *tuningDef, raw any) (string, error) {
 			return "", fmt.Errorf("%q: want true or false", s)
 		}
 		return strconv.FormatBool(b), nil
+	case kMap, kPerTable:
+		pairs, err := parsePairs(d, s)
+		if err != nil {
+			return "", err
+		}
+		return joinPairs(pairs), nil
+	case kTunnel:
+		if !sshprofile.ValidID(s) {
+			return "", fmt.Errorf("%q is not a saved SSH host", s)
+		}
+		return s, nil
+	case kMongoDBs:
+		var dbs []string
+		for _, it := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == '\n' || r == ';' }) {
+			if it = strings.TrimSpace(it); it == "" {
+				continue
+			}
+			if !d.Pattern.MatchString(it) {
+				return "", fmt.Errorf("%q is not %s", it, d.PatternHelp)
+			}
+			if slices.Contains(dbs, it) {
+				return "", fmt.Errorf("%q is listed twice", it)
+			}
+			dbs = append(dbs, it)
+		}
+		if len(dbs) == 0 {
+			return "", errors.New("required")
+		}
+		return strings.Join(dbs, ","), nil
 	case kInt:
 		n, err := strconv.Atoi(s)
 		if err != nil || n < d.Min || n > d.Max {
@@ -429,6 +508,199 @@ func parseTuningValue(d *tuningDef, raw any) (string, error) {
 		return strconv.FormatFloat(x, 'f', -1, 64), nil
 	}
 	return "", errors.New("unknown field kind")
+}
+
+type pair struct{ K, V string }
+
+// parsePairs reads one "key = value" per line (kMap, kPerTable).
+func parsePairs(d *tuningDef, s string) ([]pair, error) {
+	var out []pair
+	seen := map[string]bool{}
+	for _, line := range strings.Split(s, "\n") {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			return nil, fmt.Errorf("%q: write one entry per line as key = value", line)
+		}
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if !d.Pattern.MatchString(k) {
+			return nil, fmt.Errorf("%q is not %s", k, d.PatternHelp)
+		}
+		if d.Kind == kPerTable {
+			v = strings.ToLower(v)
+			if v != "logical" && v != "seed" {
+				return nil, fmt.Errorf("%s = %q: want logical or seed", k, v)
+			}
+		} else if !d.ValuePattern.MatchString(v) {
+			return nil, fmt.Errorf("%s = %q: the value is not %s", k, v, d.ValueHelp)
+		}
+		if seen[k] {
+			return nil, fmt.Errorf("%q is listed twice", k)
+		}
+		seen[k] = true
+		out = append(out, pair{k, v})
+	}
+	return out, nil
+}
+
+func joinPairs(ps []pair) string {
+	lines := make([]string, len(ps))
+	for i, p := range ps {
+		lines[i] = p.K + " = " + p.V
+	}
+	return strings.Join(lines, "\n")
+}
+
+// settingValueText is how the form shows a setting's value from the file ("" = not set).
+func settingValueText(root *yaml.Node, d *tuningDef) string {
+	if root == nil {
+		return ""
+	}
+	switch d.Kind {
+	case kMongoDBs:
+		if n := lookupPath(root, d.Path); n != nil && nodeText(n) != "" {
+			return nodeText(n)
+		}
+		if n := lookupPath(root, []string{d.Path[0], "database"}); n != nil {
+			return nodeText(n)
+		}
+		return ""
+	}
+	n := lookupPath(root, d.Path)
+	if n == nil {
+		return ""
+	}
+	switch d.Kind {
+	case kMap, kPerTable:
+		if n.Kind != yaml.MappingNode {
+			return nodeText(n)
+		}
+		var ps []pair
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			v := n.Content[i+1]
+			if d.Kind == kPerTable {
+				v = lookupPathOr(v, "mode")
+			}
+			ps = append(ps, pair{n.Content[i].Value, nodeText(v)})
+		}
+		return joinPairs(ps)
+	case kTunnel:
+		if n.Kind != yaml.MappingNode {
+			return nodeText(n)
+		}
+		if id := nodeText(lookupPathOr(n, "profile")); id != "" {
+			return id
+		}
+		addr := nodeText(lookupPathOr(n, "host"))
+		if port := nodeText(lookupPathOr(n, "port")); port != "" {
+			addr += ":" + port
+		}
+		if user := nodeText(lookupPathOr(n, "user")); user != "" {
+			addr = user + "@" + addr
+		}
+		return "inline " + addr
+	}
+	return nodeText(n)
+}
+
+// setSpecial writes a kMap, kPerTable, kTunnel or kMongoDBs value ("" = remove), keeping what it can of the
+// existing nodes (comments, the other keys of a per_table entry).
+func setSpecial(root *yaml.Node, d *tuningDef, val string) {
+	parent := lookupPath(root, d.Path[:len(d.Path)-1])
+	last := d.Path[len(d.Path)-1]
+	switch d.Kind {
+	case kMongoDBs:
+		dbs := strings.Split(val, ",")
+		if len(dbs) == 1 {
+			removePath(root, d.Path)
+			setPath(root, &tuningDef{Path: []string{d.Path[0], "database"}, Kind: kText}, dbs[0])
+			return
+		}
+		removePath(root, []string{d.Path[0], "database"})
+		setPath(root, &tuningDef{Path: d.Path, Kind: kList}, val)
+		if n := lookupPath(root, d.Path); n != nil {
+			n.Style = 0
+		}
+		return
+	case kTunnel:
+		if val == "" {
+			removePath(root, d.Path)
+			return
+		}
+		node := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+			{Kind: yaml.ScalarNode, Tag: "!!str", Value: "profile"}, {Kind: yaml.ScalarNode, Tag: "!!str", Value: val}}}
+		setNode(root, d.Path, node)
+		return
+	}
+	if val == "" {
+		removePath(root, d.Path)
+		return
+	}
+	var old *yaml.Node
+	if parent != nil {
+		old = mapGet(parent, last)
+	}
+	pairs, _ := parsePairs(d, val)
+	m := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	for _, p := range pairs {
+		var k, v *yaml.Node
+		if old != nil && old.Kind == yaml.MappingNode {
+			for i := 0; i+1 < len(old.Content); i += 2 {
+				if old.Content[i].Value == p.K {
+					k, v = old.Content[i], old.Content[i+1]
+				}
+			}
+		}
+		if k == nil {
+			k = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: p.K, Style: yaml.DoubleQuotedStyle}
+		}
+		switch {
+		case d.Kind == kMap:
+			if v == nil || v.Kind != yaml.ScalarNode || v.Value != p.V {
+				v = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: p.V, Style: yaml.DoubleQuotedStyle}
+			}
+		case v != nil && v.Kind == yaml.MappingNode:
+			setPath(v, &tuningDef{Path: []string{"mode"}, Kind: kText}, p.V)
+		default:
+			v = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+				{Kind: yaml.ScalarNode, Tag: "!!str", Value: "mode"}, {Kind: yaml.ScalarNode, Tag: "!!str", Value: p.V}}}
+		}
+		m.Content = append(m.Content, k, v)
+	}
+	if old != nil {
+		m.HeadComment, m.LineComment, m.FootComment = old.HeadComment, old.LineComment, old.FootComment
+	}
+	setNode(root, d.Path, m)
+}
+
+// setNode puts node at path, creating the parent mappings.
+func setNode(root *yaml.Node, path []string, node *yaml.Node) {
+	m := root
+	for _, k := range path[:len(path)-1] {
+		next := mapGet(m, k)
+		switch {
+		case next == nil:
+			next = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: k}, next)
+		case next.Kind != yaml.MappingNode:
+			next.Kind, next.Tag, next.Value, next.Style, next.Content = yaml.MappingNode, "!!map", "", 0, nil
+		}
+		m = next
+	}
+	last := path[len(path)-1]
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == last {
+			m.Content[i+1] = node
+			return
+		}
+	}
+	m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: last}, node)
+}
+
+func specialKind(k tuningKind) bool {
+	return k == kMap || k == kPerTable || k == kTunnel || k == kMongoDBs
 }
 
 // ---- thao tác trên cây node YAML ----
@@ -502,6 +774,11 @@ func fillValueNode(n *yaml.Node, d *tuningDef, val string) {
 		n.Kind, n.Tag, n.Value, n.Style, n.Content = yaml.ScalarNode, "!!bool", val, 0, nil
 	default:
 		n.Kind, n.Tag, n.Value, n.Style, n.Content = yaml.ScalarNode, "!!str", val, 0, nil
+		// on/off/yes/no are booleans to YAML 1.1 readers: keep them a string.
+		switch strings.ToLower(val) {
+		case "on", "off", "yes", "no", "y", "n", "true", "false":
+			n.Style = yaml.DoubleQuotedStyle
+		}
 	}
 }
 
@@ -566,6 +843,13 @@ type TuningField struct {
 	// Custom: an enum/bool whose value in the file is written differently from the options (Strict,
 	// TRUE...); the form keeps it as its own selected choice so saving another field does not drop it.
 	Custom bool `json:"custom,omitempty"`
+	// Choices: the options of a tunnel field with their labels (saved SSH hosts).
+	Choices []TuningChoice `json:"choices,omitempty"`
+}
+
+type TuningChoice struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
 }
 
 type TuningView struct {
@@ -631,13 +915,6 @@ func sectionNote(root *yaml.Node, section string) string {
 	if kind != "" && !fieldConn(side)(root) {
 		parts = append(parts, kind+": the connection string is kept encrypted in Pipeline credentials below.")
 	}
-	if t := lookupPath(root, []string{side, "ssh_tunnel"}); t != nil {
-		via := nodeText(lookupPathOr(t, "profile"))
-		if via == "" {
-			via = nodeText(lookupPathOr(t, "host"))
-		}
-		parts = append(parts, "Connects through the SSH tunnel "+via+" (Tunnels page).")
-	}
 	return strings.Join(parts, " ")
 }
 
@@ -671,19 +948,25 @@ func (s *Server) tuningView(p *Pipeline) TuningView {
 	}
 	bySection := map[string][]TuningField{}
 	covered := map[string]bool{}
+	var tunnels []TuningChoice
+	for _, pv := range s.sshProfileViews(context.Background()) {
+		tunnels = append(tunnels, TuningChoice{Value: pv.ID, Label: pv.ID + " (" + pv.Address + ")"})
+	}
 	for _, d := range tuningDefs {
 		covered[strings.Join(d.Path, ".")] = true
 		if !d.appliesTo(root) {
 			continue // khóa của loại pipeline khác
 		}
+		if d.Kind == kMongoDBs {
+			covered[d.Path[0]+".database"] = true
+		}
 		f := TuningField{Key: d.Key, Label: d.Label, Help: d.Help, Default: d.Default,
 			YAMLKey: strings.Join(d.Path, "."), Options: d.Options, Kind: kindName(d.Kind), Required: d.Required}
-		if root != nil {
-			if n := lookupPath(root, d.Path); n != nil {
-				if t := nodeText(n); t != "" {
-					f.Value, f.Set = t, true
-				}
-			}
+		if t := settingValueText(root, &d); t != "" {
+			f.Value, f.Set = t, true
+		}
+		if d.Kind == kTunnel {
+			f.Choices = tunnels
 		}
 		switch {
 		case !f.Set:
@@ -691,6 +974,8 @@ func (s *Server) tuningView(p *Pipeline) TuningView {
 			f.Custom = f.Value != "true" && f.Value != "false"
 		case d.Kind == kEnum:
 			f.Custom = !slices.Contains(d.Options, f.Value)
+		case d.Kind == kTunnel:
+			f.Custom = !slices.ContainsFunc(tunnels, func(c TuningChoice) bool { return c.Value == f.Value })
 		}
 		v.Fields = append(v.Fields, f)
 		bySection[d.section()] = append(bySection[d.section()], f)
@@ -704,7 +989,7 @@ func (s *Server) tuningView(p *Pipeline) TuningView {
 		var leaves []string
 		leafKeys(root, "", &leaves)
 		for _, k := range leaves {
-			if !covered[k] && !managedKeys[k] {
+			if !covered[k] && !managedKeys[k] && !coveredPrefix(covered, k) {
 				v.OtherKeys = append(v.OtherKeys, k)
 			}
 		}
@@ -712,10 +997,24 @@ func (s *Server) tuningView(p *Pipeline) TuningView {
 	return v
 }
 
+// coveredPrefix: k is inside a mapping the form edits as a whole (tables.rename.<table>...).
+func coveredPrefix(covered map[string]bool, k string) bool {
+	for i := strings.LastIndexByte(k, '.'); i > 0; i = strings.LastIndexByte(k[:i], '.') {
+		if covered[k[:i]] {
+			return true
+		}
+	}
+	return false
+}
+
 func kindName(k tuningKind) string {
 	switch k {
-	case kList, kWindows:
+	case kList, kWindows, kMongoDBs:
 		return "list"
+	case kMap, kPerTable:
+		return "lines"
+	case kTunnel:
+		return "tunnel"
 	case kBool:
 		return "bool"
 	case kEnum:
@@ -817,7 +1116,11 @@ func applyTuning(orig []byte, req map[string]any) ([]byte, []string, error) {
 	}
 	var paths [][]string
 	for k := range vals {
-		paths = append(paths, tuningDefByKey(k).Path)
+		d := tuningDefByKey(k)
+		paths = append(paths, d.Path)
+		if d.Kind == kMongoDBs {
+			paths = append(paths, []string{d.Path[0], "database"})
+		}
 	}
 	if err := unsafeYAMLDoc(orig, root, paths); err != nil {
 		return nil, nil, err
@@ -856,14 +1159,18 @@ func applyTuning(orig []byte, req map[string]any) ([]byte, []string, error) {
 		if !ok {
 			continue
 		}
-		before := ""
-		if n := lookupPath(root, d.Path); n != nil {
-			before = nodeText(n)
-		}
-		if d.Kind == kWindows || d.Kind == kList {
+		before := settingValueText(root, d)
+		if d.Kind == kWindows || d.Kind == kList || d.Kind == kMongoDBs {
 			before = strings.ReplaceAll(before, ", ", ",")
 		}
 		if sameSetting(d, before, v) {
+			continue
+		}
+		if specialKind(d.Kind) {
+			if before != v {
+				setSpecial(root, d, v)
+				changed = append(changed, d.Key)
+			}
 			continue
 		}
 		if v == "" {
@@ -922,15 +1229,7 @@ func settingChanges(orig, out []byte, keys []string) []settingChange {
 	_ = yaml.Unmarshal(out, &b)
 	ra, _ := docMapping(&a)
 	rb, _ := docMapping(&b)
-	get := func(root *yaml.Node, d *tuningDef) string {
-		if root == nil {
-			return ""
-		}
-		if n := lookupPath(root, d.Path); n != nil {
-			return nodeText(n)
-		}
-		return ""
-	}
+	get := settingValueText
 	res := []settingChange{}
 	for _, k := range keys {
 		d := tuningDefByKey(k)
@@ -1010,6 +1309,14 @@ func (s *Server) saveTuning(ctx context.Context, p *Pipeline, req map[string]any
 		return nil, Conflict("the configuration changed since this page was loaded: reload the page and make your change again")
 	}
 	delete(req, "base_revision")
+	// A tunnel must name an SSH host saved on the Tunnels page (its credentials are kept there).
+	for _, k := range []string{"source_ssh_tunnel", "target_ssh_tunnel"} {
+		if id, ok := req[k].(string); ok && strings.TrimSpace(id) != "" && sshprofile.ValidID(strings.TrimSpace(id)) {
+			if _, err := s.savedTunnel(ctx, strings.TrimSpace(id)); err != nil {
+				return nil, tuningFieldErrors{k: "no saved SSH host with this name (Tunnels page)"}
+			}
+		}
+	}
 	out, changed, err := applyTuning(orig, req)
 	if err != nil {
 		return nil, err

@@ -1310,6 +1310,54 @@
   });
   onSwap.push(updateLogWrap);
 
+  // ---- Previous versions of the config (Config tab): Compare = dry run (validate, list the settings a
+  // restore changes), Restore = confirm, then write through the normal save path and reload. ----
+  document.addEventListener('click', function (ev) {
+    var b = ev.target && ev.target.closest && ev.target.closest('[data-version-check],[data-version-restore]');
+    if (!b) { return; }
+    var card = document.getElementById('config-versions');
+    if (!card) { return; }
+    ev.preventDefault();
+    var restore = b.hasAttribute('data-version-restore');
+    var id = b.getAttribute(restore ? 'data-version-restore' : 'data-version-check');
+    if (restore && !window.confirm('Restore the configuration saved at ' + b.closest('tr').cells[0].textContent.trim() + '? The current configuration is kept as a previous version.')) { return; }
+    var body = {
+      dry_run: !restore,
+      restart: restore && !!(document.getElementById('version-restart') || {}).checked,
+      base_revision: card.getAttribute('data-revision') || ''
+    };
+    var box = document.getElementById('version-result');
+    var title = document.getElementById('version-result-title');
+    var rows = document.getElementById('version-changes');
+    var other = document.getElementById('version-other');
+    var out = document.getElementById('version-validate-output');
+    function shown(v) { return v === '' || v == null ? '(default)' : v; }
+    toast(restore ? 'Restoring...' : 'Checking...', true);
+    api('POST', '/api/v1/pipelines/' + encodeURIComponent(card.getAttribute('data-pipeline')) + '/config/versions/' + encodeURIComponent(id) + '/restore', body)
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (res) {
+        box.hidden = false;
+        if (!res.ok) {
+          title.textContent = 'Not restored'; rows.innerHTML = ''; other.hidden = true;
+          out.hidden = false; out.textContent = res.j.error || 'error';
+          toast(res.j.error || 'error', false);
+          return;
+        }
+        var ch = res.j.changes || [];
+        title.textContent = restore ? 'Restored' : (ch.length || res.j.other_changes ? 'A restore would change' : 'Same settings as now');
+        rows.innerHTML = ch.map(function (c) {
+          return '<tr><td>' + escHtml(c.section + ': ' + c.label) + '</td><td class="mono">' + escHtml(shown(c.before)) + '</td><td class="mono">' + escHtml(shown(c.after)) + '</td></tr>';
+        }).join('');
+        other.hidden = !res.j.other_changes;
+        other.textContent = res.j.other_changes ? res.j.other_changes + ' other setting(s) not shown in the form also differ.' : '';
+        out.hidden = !res.j.output;
+        out.textContent = res.j.output ? ((res.j.valid === false ? 'Validation failed:\n' : 'Validation:\n') + res.j.output) : '';
+        toast(res.j.message || 'Done', res.j.valid !== false);
+        if (restore) { setTimeout(function () { location.reload(); }, 2000); }
+      })
+      .catch(function (err) { toast('Restore error: ' + err, false); });
+  });
+
   // ---- Doctor (preflight): POST /api/v1/pipelines/{name}/doctor runs `strand doctor --json` and lists every
   // problem. The result lives here (not in the DOM) so the periodic refresh, which replaces #content, does
   // not wipe it: every [data-doctor-result="<pipeline>"] is re-rendered after a swap. ----

@@ -101,12 +101,15 @@ func TestConfigDownloadAndMCPPage(t *testing.T) {
 	if a := e.auditFor("config.download"); len(a) != 1 {
 		t.Errorf("config.download audit: %v", a)
 	}
-	// The Config tab is a form: no YAML text, editor, upload or download link (the download stays an API).
+	// The Config tab is a form: no YAML text, editor or upload; the masked YAML can be downloaded.
 	_, page := e.do(c, "GET", "/pipelines/orders/config", "", nil)
-	for _, gone := range []string{`id="cfg-upload"`, "/pipelines/orders/config.yaml", `id="cfg-yaml-textarea"`, "YAML configuration"} {
+	for _, gone := range []string{`id="cfg-upload"`, `id="cfg-yaml-textarea"`, "YAML configuration"} {
 		if strings.Contains(page, gone) {
 			t.Errorf("config tab still shows %s", gone)
 		}
+	}
+	if !strings.Contains(page, `href="/pipelines/orders/config.yaml"`) {
+		t.Error("config tab has no Download YAML link")
 	}
 	resp, page = e.do(c, "GET", "/mcp", "", nil)
 	for _, want := range []string{"strand mcp", "list_backups", "get_backup", "backup_status", "mcpServers", "claude mcp add"} {

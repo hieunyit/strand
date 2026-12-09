@@ -922,6 +922,8 @@ type detailBody struct {
 
 	AddedTables      []string
 	AddedTablesError bool
+	// ConfigVersions: previous versions of the config file on this host (admin: restore).
+	ConfigVersions []ConfigVersion
 }
 
 // Controls quyết định nút nào hiện ở trang chi tiết (chỉ là gợi ý UI: API vẫn kiểm lại).
@@ -1097,6 +1099,9 @@ func (s *Server) pageDetail(w http.ResponseWriter, r *http.Request, sess *Sessio
 			sort.Strings(b.AddedTables)
 		}
 		b.Tuning = s.tuningView(p)
+		if b.CanAdmin {
+			b.ConfigVersions = configVersions(p)
+		}
 		b.Env = s.getEnvView(p)
 	case "logs":
 		n, _ := strconv.Atoi(r.URL.Query().Get("lines"))

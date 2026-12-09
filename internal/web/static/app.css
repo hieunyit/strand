@@ -1300,3 +1300,4 @@ a.badge { text-decoration: none; }
 .settings-section > legend, .settings-section > summary { font-weight: 600; padding: 0 6px 0 0; }
 .settings-section textarea { width: 100%; resize: vertical; }
 .tuning [aria-invalid="true"] { border-color: var(--bad); }
+#tuning-changes td.mono, #version-changes td.mono { white-space: pre-line; overflow-wrap: anywhere; }
