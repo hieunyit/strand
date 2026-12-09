@@ -59,6 +59,11 @@ func IssueToken(ctx context.Context, st store.Store, owner store.User, createdBy
 	if role != "" && !store.RoleAtMost(role, owner.Role) {
 		return store.UserToken{}, "", &ActionError{Status: http.StatusForbidden, Msg: fmt.Sprintf("a token cannot have more rights than its user (%s)", owner.Role)}
 	}
+	// No role asked: the token gets owner.Role, which callers set to the asking session's role. An empty role
+	// would mean "the user's full role", so a role-capped token could mint (or rotate into) an uncapped one.
+	if role == "" {
+		role = owner.Role
+	}
 	days := req.ExpiresInDays
 	if days == 0 {
 		days = TokenDefaultDays
