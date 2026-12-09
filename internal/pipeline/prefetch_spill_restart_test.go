@@ -131,6 +131,8 @@ func TestPrefetchSpilledTxnSurvivesRouteAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	sim.p.sched.Close()
+	// Another transaction (the router skips one it already routed in this run).
+	replay.SourcePos.GTID = "3e11fa47-71ca-11e1-9e33-c80aa9429562:2"
 	if err := sim.p.route(ctx, replay); err == nil {
 		t.Fatal("expected scheduler failure")
 	}
