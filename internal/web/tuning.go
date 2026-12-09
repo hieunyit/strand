@@ -198,7 +198,7 @@ var tuningDefs = []tuningDef{
 	{Key: "source_databases", Path: []string{"source", "databases"}, Kind: kMongoDBs, Section: secSource, Mongo: true, Required: true,
 		Pattern: mongoDBRE, PatternHelp: "a MongoDB database name", Label: "Databases",
 		Help: "Source databases to copy, comma-separated. Include must select collections of each of them (for example app.*)."},
-	{Key: "target_database", Path: []string{"target", "database"}, Kind: kText, Section: secTarget, Mongo: true, Default: "same as the source",
+	{Key: "mongo_target_database", Path: []string{"target", "database"}, Kind: kText, Section: secTarget, Mongo: true, Default: "same as the source",
 		Pattern: mongoDBRE, PatternHelp: "a MongoDB database name", Label: "Target database",
 		Help: "With one source database: the database it is copied into. Leave empty with several source databases."},
 	{Key: "target_databases", Path: []string{"target", "databases"}, Kind: kMap, Section: secTarget, Mongo: true, Default: "each keeps its name",
@@ -925,7 +925,9 @@ func lookupPathOr(n *yaml.Node, key string) *yaml.Node {
 	return &yaml.Node{Kind: yaml.ScalarNode}
 }
 
-func (s *Server) tuningView(p *Pipeline) TuningView {
+// tuningView: admin = the caller may see the saved SSH hosts (the Tunnels page is admin-only); others see
+// the tunnel a pipeline uses by its name only.
+func (s *Server) tuningView(p *Pipeline, admin bool) TuningView {
 	v := TuningView{Path: p.ConfigPath, Fields: []TuningField{}}
 	s.materialize(p.Name)
 	raw := s.getOriginalConfig(p)
@@ -949,8 +951,10 @@ func (s *Server) tuningView(p *Pipeline) TuningView {
 	bySection := map[string][]TuningField{}
 	covered := map[string]bool{}
 	var tunnels []TuningChoice
-	for _, pv := range s.sshProfileViews(context.Background()) {
-		tunnels = append(tunnels, TuningChoice{Value: pv.ID, Label: pv.ID + " (" + pv.Address + ")"})
+	if admin {
+		for _, pv := range s.sshProfileViews(context.Background()) {
+			tunnels = append(tunnels, TuningChoice{Value: pv.ID, Label: pv.ID + " (" + pv.Address + ")"})
+		}
 	}
 	for _, d := range tuningDefs {
 		covered[strings.Join(d.Path, ".")] = true
@@ -1084,8 +1088,25 @@ func unsafeYAMLDoc(orig []byte, root *yaml.Node, paths [][]string) error {
 				return BadRequest("%s uses a YAML anchor or alias; edit it with the CLI or the API", strings.Join(path, "."))
 			}
 		}
+		// Inside the value too (a per_table entry that is an alias of another): rewriting it would change
+		// every alias of the anchor or drop what the alias carried.
+		if n := lookupPath(root, path); n != nil && sharesNodes(n) {
+			return BadRequest("%s uses a YAML anchor or alias; edit it with the CLI or the API", strings.Join(path, "."))
+		}
 	}
 	return nil
+}
+
+func sharesNodes(n *yaml.Node) bool {
+	if n.Kind == yaml.AliasNode || n.Anchor != "" || (n.Kind == yaml.ScalarNode && n.Value == "<<" && n.Tag == "!!merge") {
+		return true
+	}
+	for _, c := range n.Content {
+		if sharesNodes(c) {
+			return true
+		}
+	}
+	return false
 }
 
 // applyTuning áp các thay đổi (khóa vắng trong req = giữ nguyên; giá trị rỗng = xóa khóa) lên YAML gốc.
@@ -1247,7 +1268,7 @@ func (s *Server) apiTuningGet(w http.ResponseWriter, r *http.Request, sess *Sess
 		writeErr(w, http.StatusNotFound, "unknown pipeline")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.tuningView(p))
+	writeJSON(w, http.StatusOK, s.tuningView(p, sess != nil && RoleAllows(sess.Role, PermAdmin)))
 }
 
 func (s *Server) apiTuningSave(w http.ResponseWriter, r *http.Request, sess *Session) {

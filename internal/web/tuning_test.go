@@ -54,7 +54,7 @@ func TestConcurrentTuningPreservesIndependentUpdates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	view := e.srv.tuningView(p)
+	view := e.srv.tuningView(p, true)
 	for _, field := range view.Fields {
 		if want, ok := updates[field.Key]; ok && field.Value != want {
 			t.Errorf("concurrent update lost for %s: got %q want %q", field.Key, field.Value, want)

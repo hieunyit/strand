@@ -645,7 +645,7 @@ func TestTuningAndEnvViewSaveWhenDiskFileMissing(t *testing.T) {
 	_ = os.Remove(p.ConfigPath)
 
 	// 1. tuningView phải đọc được từ DB
-	tv := e.srv.tuningView(p)
+	tv := e.srv.tuningView(p, true)
 	if tv.Error != "" {
 		t.Fatalf("tuningView returned error: %s", tv.Error)
 	}

@@ -335,6 +335,9 @@ func (s *Server) saveConfigContentLocked(ctx context.Context, p *Pipeline, yamlC
 			break
 		}
 		bakPath = fmt.Sprintf("%s.bak.%s-%d", p.ConfigPath, ts, i)
+		if i == 99 {
+			bakPath = fmt.Sprintf("%s.bak.%s-%d", p.ConfigPath, s.now().UTC().Format("20060102T150405.000000000Z"), i)
+		}
 	}
 	if len(origBytes) > 0 {
 		if err := writeBackup(bakPath, origBytes, p.ConfigPath, perm); err != nil {

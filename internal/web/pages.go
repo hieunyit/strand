@@ -1098,7 +1098,7 @@ func (s *Server) pageDetail(w http.ResponseWriter, r *http.Request, sess *Sessio
 			}
 			sort.Strings(b.AddedTables)
 		}
-		b.Tuning = s.tuningView(p)
+		b.Tuning = s.tuningView(p, b.CanAdmin)
 		if b.CanAdmin {
 			b.ConfigVersions = configVersions(p)
 		}

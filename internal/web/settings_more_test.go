@@ -156,6 +156,18 @@ func TestSettingsFormAdvancedFields(t *testing.T) {
 	if resp, _ := e.do(e.client(), "POST", "/api/v1/pipelines/orders/config/versions/"+first.ID+"/restore", `{}`, bearer); resp.StatusCode != 403 {
 		t.Errorf("viewer restores: %d", resp.StatusCode)
 	}
+	// Saved SSH hosts are on the admin-only Tunnels page: a viewer's form does not list them.
+	if resp, body := e.do(e.client(), "GET", "/api/v1/pipelines/orders/tuning", "", bearer); resp.StatusCode != 200 || strings.Contains(body, "bastion.example.com") {
+		t.Errorf("viewer tuning view: %d lists saved SSH hosts: %v", resp.StatusCode, strings.Contains(body, "bastion.example.com"))
+	}
+	// A per_table entry that is an alias of another is not rewritten (its seed settings would be lost).
+	aliased := strings.Replace(yml, "    \"app.big\":\n      mode: seed\n", "    \"app.big\": &s\n      mode: seed\n", 1)
+	aliased = strings.Replace(aliased, "tables:\n", "", 1)
+	aliased = strings.Replace(aliased, "   # keep seed\n", "   # keep seed\n    \"app.copy\": *s\ntables:\n", 1)
+	e.writePipelineFile("orders", path, aliased, 0o640)
+	if code, out := post(map[string]any{"per_table": "app.big = logical\napp.copy = seed"}); code != 400 || !strings.Contains(out, "alias") {
+		t.Errorf("per_table with an alias: %d %s", code, out)
+	}
 }
 
 // A MongoDB pipeline's databases: one source database is written as database, several as databases; the
@@ -183,7 +195,7 @@ observability:
 `, filepath.Join(e.dir, "spool"), e.sock)
 	e.writePipelineFile("orders", path, yml, 0o640)
 	_, page := e.do(c, "GET", "/pipelines/orders/config", "", nil)
-	for _, want := range []string{`data-tuning="source_databases"`, `data-orig="app"`, `data-tuning="target_databases"`, `data-tuning="source_ssh_tunnel"`} {
+	for _, want := range []string{`data-tuning="source_databases"`, `data-orig="app"`, `data-tuning="target_databases"`, `data-tuning="source_ssh_tunnel"`, `data-tuning="mongo_target_database"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("config tab lacks %s", want)
 		}
@@ -210,6 +222,11 @@ observability:
 	after, _ = os.ReadFile(path)
 	if cfg := readMongoSides(t, after); cfg.Source.Database != "billing" || len(cfg.Source.Databases) != 0 || len(cfg.Target.Databases) != 0 {
 		t.Errorf("saved config:\n%s", after)
+	}
+	if code, out := post(map[string]any{"mongo_target_database": "billing_copy"}); code != 200 {
+		t.Fatalf("save target database: %d %s", code, out)
+	} else if after, _ := os.ReadFile(path); !strings.Contains(string(after), "database: billing_copy") {
+		t.Errorf("target database not saved:\n%s", after)
 	}
 	if code, out := post(map[string]any{"source_databases": "a/b"}); code != 400 {
 		t.Errorf("bad database: %d %s", code, out)
