@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 
 	gomysql "github.com/go-mysql-org/go-mysql/mysql"
@@ -187,6 +188,20 @@ func infoMismatch(tm *replication.TableMapEvent, info *TableInfo) string {
 		}
 	}
 	return ""
+}
+
+// sameColumns: hai info có cùng cột (tên, thứ tự, kiểu, dấu, charset, nhãn ENUM/SET).
+func sameColumns(a, b *TableInfo) bool {
+	if len(a.Columns) != len(b.Columns) {
+		return false
+	}
+	for i, x := range a.Columns {
+		y := b.Columns[i]
+		if x.Name != y.Name || x.DataType != y.DataType || x.Unsigned != y.Unsigned || x.Charset != y.Charset || !slices.Equal(x.Values, y.Values) {
+			return false
+		}
+	}
+	return true
 }
 
 // applyInfo sửa tại chỗ giá trị của rows theo info cho những phần TABLE_MAP không mang metadata:

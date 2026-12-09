@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"maps"
 	"net"
 	"strconv"
 	"strings"
@@ -261,6 +262,7 @@ func (r *MySQLReader) Start(ctx context.Context, from checkpoint.AppliedSet) (<-
 			} else {
 				st.hist, st.infoCache = openSchemaHistory(r.cfg.SchemaHistory, gset)
 			}
+			st.known = maps.Clone(st.infoCache)
 		}
 		var budget *semaphore.Weighted
 		if r.cfg.MaxBufferedBytes > 0 {
@@ -342,6 +344,10 @@ type streamState struct {
 	compressed map[uint64][]int
 	infoCache  map[string]*TableInfo // schema.table -> info đã đọc (hoặc nạp từ lịch sử bền); xóa khi gặp DDL
 	hist       *schemaHistory        // lịch sử bền (nil = không lưu)
+	// known: info dùng gần nhất của mỗi bảng, KHÔNG xóa khi gặp DDL; ddlNamed: bảng được nhắc tên trong một DDL
+	// đã đọc kể từ khi known được đặt. Dùng để phát hiện information_schema đã chạy trước binlog (resolveInfo).
+	known    map[string]*TableInfo
+	ddlNamed map[string]bool
 	// Chế độ vị trí binlog (xem binlogpos.go).
 	posMode  bool
 	fileBase string // tên gốc của file binlog; đổi giữa chừng là lỗi
@@ -375,6 +381,46 @@ func isTxnControlQuery(q string) bool {
 	return false
 }
 
+// markDDLNamed đánh dấu các bảng trong known được nhắc tên (như một từ, không phân biệt hoa thường) trong DDL q.
+// Nhận nhầm (nhắc tên mà không đổi bảng) chỉ quay về hành vi cũ; bỏ sót thì dừng an toàn ở resolveInfo.
+func (st *streamState) markDDLNamed(q string) {
+	lq := strings.ToLower(q)
+	for key := range st.known {
+		_, table, _ := strings.Cut(key, ".")
+		if mentionsWord(lq, strings.ToLower(table)) {
+			if st.ddlNamed == nil {
+				st.ddlNamed = map[string]bool{}
+			}
+			st.ddlNamed[key] = true
+		}
+	}
+}
+
+// mentionsWord: w xuất hiện trong s mà hai bên không phải ký tự định danh.
+func mentionsWord(s, w string) bool {
+	if w == "" {
+		return false
+	}
+	ident := func(i int) bool {
+		if i < 0 || i >= len(s) {
+			return false
+		}
+		c := s[i]
+		return c == '_' || c == '$' || c >= 0x80 || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z')
+	}
+	for i := 0; ; {
+		j := strings.Index(s[i:], w)
+		if j < 0 {
+			return false
+		}
+		j += i
+		if !ident(j-1) && !ident(j+len(w)) {
+			return true
+		}
+		i = j + 1
+	}
+}
+
 // resolveInfo trả info cho TABLE_MAP không có tên cột. Dùng cache; lệch số cột/kiểu thì đọc lại một lần từ
 // information_schema, vẫn lệch thì lỗi (fail closed, không ánh xạ cột sai). Bảng không còn tồn tại: nil.
 func (r *MySQLReader) resolveInfo(st *streamState, tm *replication.TableMapEvent) (*TableInfo, error) {
@@ -398,6 +444,19 @@ func (r *MySQLReader) resolveInfo(st *streamState, tm *replication.TableMapEvent
 			fmt.Sprintf("table %s: source schema cannot be reconciled with the binlog (%s); the table was probably altered again "+
 				"after this position (MySQL 5.7 binlog has no column names). Restart strand after the source schema is stable", key, why), nil)
 	}
+	if prev := st.known[key]; len(tm.ColumnName) == 0 && prev != nil && !st.ddlNamed[key] && !sameColumns(prev, info) {
+		// Cấu trúc đổi mà chưa đọc DDL nào nhắc tới bảng: information_schema đã ở SAU vị trí này (DDL chưa đọc,
+		// ví dụ đổi thứ tự/tên cột cùng kiểu). Ánh xạ theo vị trí sẽ tráo giá trị âm thầm: dừng.
+		return nil, exitcode.New(exitcode.ErrSchemaChangePending, exitcode.NeedsDecision,
+			fmt.Sprintf("table %s: information_schema no longer matches the table structure at this binlog position (columns were "+
+				"renamed, reordered or retyped by a DDL that strand has not read yet) and the binlog has no column names to map "+
+				"row values safely; set binlog_row_metadata=FULL on MySQL 8.x, or re-snapshot the table", key), nil)
+	}
+	if st.known == nil {
+		st.known = map[string]*TableInfo{}
+	}
+	st.known[key] = info
+	delete(st.ddlNamed, key)
 	if st.infoCache == nil {
 		st.infoCache = map[string]*TableInfo{}
 	}
@@ -636,6 +695,7 @@ func (r *MySQLReader) handleEventDepth(st *streamState, ev *replication.BinlogEv
 		if qEv, ok := ev.Event.(*replication.QueryEvent); ok {
 			if !isTxnControlQuery(string(qEv.Query)) {
 				st.infoCache = nil // DDL: cấu trúc bảng có thể đã đổi, đọc lại ở TABLE_MAP kế tiếp
+				st.markDDLNamed(string(qEv.Query))
 				if st.hist != nil {
 					// Ghi bền "version cũ kết thúc ở DDL này" TRƯỚC khi phát QUERY: checkpoint không vượt DDL được.
 					mark := r.Position().GTID

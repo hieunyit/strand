@@ -798,3 +798,54 @@ func TestM57_E2E_GTIDOffLogicalBootstrap(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 	}
 }
+
+// Strand chậm sau nguồn 5.7: row ghi TRƯỚC một DDL đổi thứ tự hai cột cùng kiểu, có một DDL khác (không liên quan)
+// đứng trước nên cache cấu trúc bị xóa và phải đọc lại information_schema — lúc đó đã ở SAU DDL đổi thứ tự.
+// Ánh xạ theo vị trí sẽ tráo a/b ở đích. Hợp đồng: không bao giờ tráo âm thầm; dừng schema_change_pending.
+func TestM57_E2E_StaleColumnOrderNotSwapped(t *testing.T) {
+	src := startM57Source(t, "src", 1, nil)
+	dst := startMySQL(t, m57TargetImage(), "dst", 2, nil)
+	const roDDL = "CREATE TABLE app.ro (id INT PRIMARY KEY, a INT NOT NULL, b INT NOT NULL)"
+	src.exec(t, "CREATE DATABASE IF NOT EXISTS app", roDDL, "INSERT INTO app.ro VALUES (1, 1, 101)")
+	dst.exec(t, "CREATE DATABASE IF NOT EXISTS app", roDDL, "CREATE DATABASE IF NOT EXISTS strand")
+
+	cfg := strandCfg{Name: "e2e-m57-reorder", CreateSchema: "off", SourceDSN: src.RootDSN, TargetDSN: dst.RootDSN + "strand",
+		Include: []string{"app.ro"}, Dir: testDir(t)}
+	cfgPath := cfg.write(t)
+	p := startStrand(t, cfgPath)
+	waitSynced(t, &cfg, p, 3*time.Minute)
+	// Row qua CDC: reader đọc information_schema (a, b) và ghi vào lịch sử schema.
+	src.exec(t, "INSERT INTO app.ro VALUES (2, 2, 102)")
+	waitCaughtUp(t, src, dst, &cfg, p, 2*time.Minute)
+	if code := p.stop(t); code != 0 {
+		t.Fatalf("exit %d\n%s", code, p.tail())
+	}
+
+	src.exec(t,
+		"CREATE DATABASE IF NOT EXISTS other", "CREATE TABLE other.x (x INT PRIMARY KEY)", // DDL không liên quan
+		"INSERT INTO app.ro VALUES (3, 3, 103)",
+		"ALTER TABLE app.ro MODIFY b INT NOT NULL AFTER id") // information_schema giờ là (id, b, a)
+
+	p2 := startStrand(t, cfgPath)
+	deadline := time.Now().Add(2 * time.Minute)
+	var a, b int
+	for {
+		err := dst.DB.QueryRow("SELECT a, b FROM app.ro WHERE id = 3").Scan(&a, &b)
+		if err == nil || p2.exited() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("row 3 not applied and strand still running\n%s", p2.tail())
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err := dst.DB.QueryRow("SELECT a, b FROM app.ro WHERE id = 3").Scan(&a, &b); err == nil && (a != 3 || b != 103) {
+		t.Fatalf("row 3 at target has a=%d b=%d, want a=3 b=103 (columns swapped)\n%s", a, b, p2.tail())
+	}
+	for d := time.Now().Add(time.Minute); !p2.exited() && time.Now().Before(d); {
+		time.Sleep(200 * time.Millisecond)
+	}
+	if !p2.exited() || p2.exitCode() != 10 || !strings.Contains(p2.output.String(), "binlog_row_metadata=FULL") {
+		t.Fatalf("want exit 10 with binlog_row_metadata=FULL hint, exited=%v code=%d\n%s", p2.exited(), p2.exitCode(), p2.tail())
+	}
+}

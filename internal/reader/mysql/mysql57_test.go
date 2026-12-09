@@ -212,3 +212,43 @@ func TestM57DDLInvalidatesInfoCache(t *testing.T) {
 		t.Fatalf("rows=%#v", rows)
 	}
 }
+
+// Reader chậm sau nguồn: một DDL không liên quan làm cache vô hiệu, rồi TABLE_MAP của row viết TRƯỚC một DDL
+// đổi thứ tự cột cùng kiểu (chưa đọc tới). information_schema đã ở sau DDL đó: số cột/kiểu vẫn khớp nên
+// trước đây tên cột bị gán sai vị trí (tráo giá trị âm thầm). Phải dừng schema_change_pending.
+func TestM57StaleInfoSchemaReorderFailsClosed(t *testing.T) {
+	L := gomysql.MYSQL_TYPE_LONG
+	p := &fakeInfo{tables: map[string]*TableInfo{"app.t": {Columns: []ColumnInfo{col("id", "int"), col("a", "int"), col("b", "int")}, PK: []string{"id"}}}}
+	tm := tm57([]byte{L, L, L}, make([]uint16, 3))
+	// Nguồn đã chạy `ALTER TABLE t MODIFY b INT AFTER id` (reader chưa đọc tới).
+	reordered := &TableInfo{Columns: []ColumnInfo{col("id", "int"), col("b", "int"), col("a", "int")}, PK: []string{"id"}}
+	r, _ := New(Config{Host: "127.0.0.1", User: "x", ServerID: 9, TableInfo: p})
+	st := &streamState{tableMap: map[uint64]*replication.TableMapEvent{}}
+	var got []reader.Event
+	emit := func(e reader.Event) bool { got = append(got, e); return true }
+	r.handleEvent(st, tmEv(tm), emit)
+	r.handleEvent(st, queryEv("CREATE TABLE other (x INT)"), emit)
+	p.tables["app.t"] = reordered
+	if r.handleEvent(st, tmEv(tm), emit) {
+		t.Fatalf("stale information_schema accepted: columns=%v", got[len(got)-1].Columns)
+	}
+	last := got[len(got)-1]
+	if last.Type != reader.EventError || !strings.Contains(last.Err.Error(), exitcode.ErrSchemaChangePending) ||
+		!strings.Contains(last.Err.Error(), "binlog_row_metadata=FULL") {
+		t.Fatalf("got=%+v", last)
+	}
+
+	// DDL đã đọc có nhắc tới bảng: đổi thứ tự hợp lệ, nhận cấu trúc mới.
+	p.tables["app.t"] = &TableInfo{Columns: []ColumnInfo{col("id", "int"), col("a", "int"), col("b", "int")}, PK: []string{"id"}}
+	st = &streamState{tableMap: map[uint64]*replication.TableMapEvent{}}
+	got = nil
+	r.handleEvent(st, tmEv(tm), emit)
+	p.tables["app.t"] = reordered
+	r.handleEvent(st, queryEv("ALTER TABLE `t` MODIFY b INT AFTER id"), emit)
+	if !r.handleEvent(st, tmEv(tm), emit) {
+		t.Fatalf("named DDL rejected: %+v", got[len(got)-1])
+	}
+	if c := got[len(got)-1].Columns; !reflect.DeepEqual(c, []string{"id", "b", "a"}) {
+		t.Fatalf("columns=%v", c)
+	}
+}
