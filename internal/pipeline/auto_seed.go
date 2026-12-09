@@ -367,6 +367,16 @@ func (p *Pipeline) autoSeed(ctx context.Context, empty checkpoint.AppliedSet) (c
 	if err != nil {
 		return nil, err
 	}
+	// The anchor becomes the first checkpoint, so initialPosition will not
+	// reset the other tables: forget copies and plans of earlier runs here, as
+	// no checkpoint covers what changed on the source since.
+	for _, id := range ids {
+		if !tableInSortedGroup(group, id) {
+			if err := p.state.SetDone(id.String(), false); err != nil {
+				return nil, err
+			}
+		}
+	}
 	p.log.Info("auto-seed initial copy started", append([]any{"tables", len(group)}, anchor.attrs...)...)
 	if err := p.copyAutoSeed(ctx, source, group, anchor); err != nil {
 		return nil, err
