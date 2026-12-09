@@ -21,12 +21,21 @@ var (
 	dsnPassRE = regexp.MustCompile(`([^\s:@/"']+:)([^@\s"']*)(@(?:tcp|unix)\()`)
 	// password = value / secret=value dạng key=value của keyword DSN PG hoặc log; giá trị được quét bằng scanKVValue.
 	kvKeyRE = regexp.MustCompile(`(?i)\b(password|passwd|secret|token)([ \t]*=[ \t]*)`)
+
+	// Free text only (logs, job output, errors); the config masking above must keep its exact round trip.
+	// A key ending in password/passwd/pwd/secret/token, also after a prefix (STRAND_..._PASSWORD, PGPASSWORD,
+	// MYSQL_PWD), with "=" or ":" and an optional JSON/YAML quote: password=x, PGPASSWORD=x, "password":"x",
+	// password: x.
+	logKVKeyRE = regexp.MustCompile(`(?i)\b([A-Za-z0-9_]*(?:password|passwd|pwd|secret|token))(["']?[ \t]*[=:][ \t]*)`)
+	// URL and go-sql-driver DSN passwords that contain "@": up to the last "@" before the host.
+	urlPassLogRE = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*://[^:/@\s"']*:)([^\s"'/]*)(@)`)
+	dsnPassLogRE = regexp.MustCompile(`([^\s:@/"']+:)([^\s"']*)(@(?:tcp|unix)\()`)
 )
 
 // MaskSecrets che mật khẩu trong chuỗi tự do (dòng log, DSN).
 func MaskSecrets(s string) string {
-	s = urlPassRE.ReplaceAllString(s, "${1}"+maskStr+"${3}")
-	s = dsnPassRE.ReplaceAllString(s, "${1}"+maskStr+"${3}")
+	s = urlPassLogRE.ReplaceAllString(s, "${1}"+maskStr+"${3}")
+	s = dsnPassLogRE.ReplaceAllString(s, "${1}"+maskStr+"${3}")
 	s, _ = maskKVSecrets(s)
 	return s
 }
@@ -35,7 +44,7 @@ func MaskSecrets(s string) string {
 // started before offset or ended after end. Offsets remain raw log byte offsets.
 func maskJobLogPage(log string, offset, end int) string {
 	hits := findKVSecrets(log)
-	for _, re := range []*regexp.Regexp{urlPassRE, dsnPassRE} {
+	for _, re := range []*regexp.Regexp{urlPassLogRE, dsnPassLogRE} {
 		for _, m := range re.FindAllStringSubmatchIndex(log, -1) {
 			if m[4] < m[5] {
 				hits = append(hits, kvHit{m[4], m[5]})
@@ -105,9 +114,12 @@ type kvHit struct{ valStart, end int }
 func findKVSecrets(s string) []kvHit {
 	var hits []kvHit
 	pos := 0
-	for _, loc := range kvKeyRE.FindAllStringSubmatchIndex(s, -1) {
+	for _, loc := range logKVKeyRE.FindAllStringSubmatchIndex(s, -1) {
 		if loc[0] < pos {
 			continue // nằm trong giá trị đã quét
+		}
+		if safeKeyRE.MatchString(s[loc[2]:loc[3]]) {
+			continue
 		}
 		valStart := loc[1]
 		end := scanKVValue(s, valStart)
