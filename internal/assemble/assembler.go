@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strand/internal/txntrace"
 	"strings"
@@ -419,6 +420,14 @@ func (a *Assembler) Push(ev reader.Event) (*model.Txn, error) {
 			a.ensureTxnStartedEv(ev)
 			a.currentTxn.DDL = ev.Query
 			a.currentTxn.DDLSchema = ev.Schema
+			// MySQL 8.0.21+ logs CREATE TABLE ... SELECT atomically: this QUERY ends with START TRANSACTION and
+			// the copied rows follow in the same transaction up to its XID. Keep it one transaction (the DDL,
+			// then its rows): closed here, the rows became a second transaction with the same GTID.
+			if ddl, ok := atomicCTAS(ev.Query); ok {
+				a.currentTxn.DDL = ddl
+				a.sawBegin = true
+				return nil, nil
+			}
 			return a.finishTxnAt(ev)
 		}
 
@@ -690,4 +699,16 @@ func allIn(xs, set []string) bool {
 		}
 	}
 	return true
+}
+
+var atomicCTASRE = regexp.MustCompile(`(?is)^\s*CREATE\b.*\bTABLE\b.*\s+START\s+TRANSACTION\s*;?\s*$`)
+var startTxnSuffixRE = regexp.MustCompile(`(?is)\s+START\s+TRANSACTION\s*;?\s*$`)
+
+// atomicCTAS: q is the CREATE TABLE QUERY of an atomic CREATE TABLE ... SELECT (MySQL 8.0.21+), which ends
+// with START TRANSACTION; ddl is the statement without it.
+func atomicCTAS(q string) (ddl string, ok bool) {
+	if !atomicCTASRE.MatchString(q) {
+		return "", false
+	}
+	return startTxnSuffixRE.ReplaceAllString(q, ""), true
 }
