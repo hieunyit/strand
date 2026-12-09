@@ -869,9 +869,15 @@
         restart: !dry && !!(document.getElementById('tuning-restart') || {}).checked,
         force: !dry && !!(document.getElementById('tuning-force') || {}).checked
       };
+      // Only the fields the operator changed: an untouched field keeps the file's value as written (a value
+      // the form would spell differently, an ${VAR}, or a change made elsewhere since the page loaded).
       Array.prototype.forEach.call(tform.querySelectorAll('[data-tuning]'), function (el) {
-        body[el.getAttribute('data-tuning')] = el.value.trim(); // rỗng = bỏ khóa (về mặc định)
+        var v = el.value.trim();
+        if (v !== (el.getAttribute('data-orig') || '').trim()) {
+          body[el.getAttribute('data-tuning')] = v; // rỗng = bỏ khóa (về mặc định)
+        }
       });
+      body.base_revision = tform.getAttribute('data-revision') || '';
       Array.prototype.forEach.call(tform.querySelectorAll('[data-error-for]'), function (el) { el.hidden = true; el.textContent = ''; });
       Array.prototype.forEach.call(tform.querySelectorAll('[aria-invalid]'), function (el) { el.removeAttribute('aria-invalid'); });
       var rbox = document.getElementById('tuning-result');

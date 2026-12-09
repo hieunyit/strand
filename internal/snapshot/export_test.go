@@ -58,3 +58,6 @@ func NewKeyChunkForTest(t model.TableID, codec *PKCodec, lo, hi Bound, est int64
 
 // ReadLimitForTest: giới hạn row mà lần đọc kế tiếp (phần đuôi sau SplitReading) sẽ dùng.
 func ReadLimitForTest(c *Chunk) int64 { return c.readLimit }
+
+// SetReadLimitForTest: a chunk already read with a row limit (after an earlier timeout).
+func SetReadLimitForTest(c *Chunk, n int64) { c.readLimit = n }

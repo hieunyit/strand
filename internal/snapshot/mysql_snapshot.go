@@ -296,7 +296,10 @@ func (s *MySQLSnapshotter) readChunkWatermarked(
 		if err != nil {
 			return nil, 0, err
 		}
-		return conn.QueryChunk(selectCtx, query, args, columnNames, pkIdxs, table, maxBytes)
+		start := time.Now()
+		rows, n, err := conn.QueryChunk(selectCtx, query, args, columnNames, pkIdxs, table, maxBytes)
+		RecordSelect(qCtx, start, selectCtx)
+		return rows, n, err
 	}
 
 	// Đọc chunk có cơ chế adaptive split, timeout và trần byte (spec 02 §5)

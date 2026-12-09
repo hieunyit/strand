@@ -86,7 +86,8 @@ type NewPipelineOpts struct {
 	IOPSHard int    `json:"iops_hard,omitempty"`
 
 	ChunkRows       int      `json:"chunk_rows,omitempty"`
-	MaxParallel     int      `json:"max_parallel,omitempty"` // bootstrap.logical.max_parallel: số bảng snapshot cùng lúc
+	ChunkTimeout    string   `json:"chunk_timeout,omitempty"` // bootstrap.logical.chunk_timeout, e.g. 30s
+	MaxParallel     int      `json:"max_parallel,omitempty"`  // bootstrap.logical.max_parallel: số bảng snapshot cùng lúc
 	StartAt         string   `json:"start_at,omitempty"`
 	AutoSeed        bool     `json:"auto_seed,omitempty"`
 	Windows         []string `json:"windows,omitempty"`
@@ -259,7 +260,7 @@ bootstrap:
 {{- if .AutoSeed}}
   auto_seed: true
 {{- end}}
-{{- if or .ChunkRows .Windows .MaxParallel}}
+{{- if or .ChunkRows .Windows .MaxParallel .ChunkTimeout}}
   logical: { {{logical .}} }
 {{- end}}
 {{- end}}
@@ -322,6 +323,7 @@ type tmplData struct {
 	IOPSSoft          int
 	IOPSHard          int
 	ChunkRows         int
+	ChunkTimeout      string
 	MaxParallel       int
 	StartAt           string
 	AutoSeed          bool
@@ -351,6 +353,9 @@ func logicalYAML(td tmplData) string {
 	}
 	if td.MaxParallel > 0 {
 		parts = append(parts, fmt.Sprintf("max_parallel: %d", td.MaxParallel))
+	}
+	if td.ChunkTimeout != "" {
+		parts = append(parts, "chunk_timeout: "+td.ChunkTimeout)
 	}
 	if len(td.Windows) > 0 {
 		ws := make([]string, len(td.Windows))
@@ -407,6 +412,7 @@ func buildNewPipelineYAML(opts NewPipelineOpts, spoolDir, socketPath string) (st
 		IOPSSoft:          opts.IOPSSoft,
 		IOPSHard:          opts.IOPSHard,
 		ChunkRows:         opts.ChunkRows,
+		ChunkTimeout:      strings.TrimSpace(opts.ChunkTimeout),
 		MaxParallel:       opts.MaxParallel,
 		StartAt:           opts.StartAt,
 		AutoSeed:          opts.AutoSeed,
@@ -647,6 +653,11 @@ func checkOpts(opts NewPipelineOpts) error {
 	}
 	if opts.ChunkRows < 0 || opts.ChunkRows > 10000000 {
 		return fmt.Errorf("chunk_rows: %d is not an integer between 1 and 10000000", opts.ChunkRows)
+	}
+	if ct := strings.TrimSpace(opts.ChunkTimeout); ct != "" {
+		if d, err := time.ParseDuration(ct); err != nil || d < 100*time.Millisecond || d > time.Hour {
+			return fmt.Errorf("chunk_timeout: %q is not a duration between 100ms and 1h (for example 30s)", ct)
+		}
 	}
 	if opts.MaxParallel < 0 || opts.MaxParallel > config.MaxSnapshotParallel {
 		return fmt.Errorf("max_parallel: %d is not an integer between 1 and %d", opts.MaxParallel, config.MaxSnapshotParallel)
@@ -1084,6 +1095,7 @@ func parseFormOpts(r *http.Request) (NewPipelineOpts, error) {
 	opts.Keyless = f.Get("keyless")
 	opts.ZeroDate = f.Get("zero_date")
 	opts.Windows = splitList(f.Get("windows"))
+	opts.ChunkTimeout = strings.TrimSpace(f.Get("chunk_timeout"))
 	for field, dst := range map[string]*int{
 		"source_port": &opts.SourcePort, "target_port": &opts.TargetPort, "workers": &opts.Workers,
 		"server_id": &opts.ServerID, "iops_soft": &opts.IOPSSoft, "iops_hard": &opts.IOPSHard,

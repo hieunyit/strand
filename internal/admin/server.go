@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strand/internal/config"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -28,6 +29,10 @@ type Server struct {
 	// up to 30 minutes) does not hold shutdown.
 	base       context.Context
 	cancelBase context.CancelFunc
+	// lock: flock on <socket>.lock, held from Start to Close. Only its holder removes a stale socket file,
+	// binds or unlinks the path, so two processes starting at once cannot both bind (one on an unlinked
+	// inode) and the one that exits cannot remove the other's socket.
+	lock *os.File
 }
 
 // NewServer khởi tạo Server.
@@ -71,8 +76,29 @@ func (s *Server) Start() error {
 		}
 	}
 
+	if max := config.MaxUnixSocketPath(); len(s.socketPath) > max {
+		return fmt.Errorf("admin socket path is too long (%d bytes, limit %d): %s; set observability.admin_socket to a shorter path", len(s.socketPath), max, s.socketPath)
+	}
+	lf, err := os.OpenFile(s.socketPath+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("admin socket lock %s.lock: %w", s.socketPath, err)
+	}
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = lf.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return fmt.Errorf("admin socket %s: %w", s.socketPath, ErrSocketInUse)
+		}
+		return fmt.Errorf("admin socket lock %s.lock: %w", s.socketPath, err)
+	}
+	locked := false
+	defer func() {
+		if !locked {
+			_ = lf.Close() // releases the flock
+		}
+	}()
+
 	// Nếu đường dẫn socket đã tồn tại, thử kết nối trước khi xóa: nếu kết nối thành công
-	// thì đang có một instance sống lắng nghe trên socket này.
+	// thì đang có một instance sống lắng nghe trên socket này (một bản cũ không giữ lock).
 	if _, err := os.Lstat(s.socketPath); err == nil {
 		conn, dialErr := net.DialTimeout("unix", s.socketPath, 500*time.Millisecond)
 		if dialErr == nil {
@@ -84,9 +110,6 @@ func (s *Server) Start() error {
 		}
 	}
 
-	if max := config.MaxUnixSocketPath(); len(s.socketPath) > max {
-		return fmt.Errorf("admin socket path is too long (%d bytes, limit %d): %s; set observability.admin_socket to a shorter path", len(s.socketPath), max, s.socketPath)
-	}
 	ln, err := net.Listen("unix", s.socketPath)
 	if err != nil {
 		return fmt.Errorf("listen unix socket %s: %w", s.socketPath, err)
@@ -100,6 +123,7 @@ func (s *Server) Start() error {
 
 	s.listener = ln
 	s.closed = false
+	s.lock, locked = lf, true
 
 	s.wg.Add(1)
 	go s.acceptLoop(ln)
@@ -338,5 +362,11 @@ func (s *Server) Close() error {
 	if hadListener {
 		_ = os.Remove(s.socketPath)
 	}
+	s.mu.Lock()
+	if s.lock != nil {
+		_ = s.lock.Close() // releases the flock after the path is gone
+		s.lock = nil
+	}
+	s.mu.Unlock()
 	return err
 }

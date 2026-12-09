@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -10,12 +11,20 @@ import (
 
 // startupStep is what the process is doing before it runs (admin `top` while state is "starting").
 type startupStep struct {
-	name string
-	at   time.Time
+	name        string
+	at          time.Time
+	done, total int // progress of a step that goes table by table (0 = none)
 }
 
 func (p *Pipeline) setStep(name string) {
 	p.step.Store(&startupStep{name: name, at: time.Now()})
+}
+
+// stepProgress records how far the current step is (done of total), keeping its start time.
+func (p *Pipeline) stepProgress(done, total int) {
+	if s := p.step.Load(); s != nil {
+		p.step.Store(&startupStep{name: s.name, at: s.at, done: done, total: total})
+	}
 }
 
 // startupStep returns the current step and how long it has taken ("" once running).
@@ -24,7 +33,24 @@ func (p *Pipeline) startupStep() (string, float64) {
 	if s == nil || p.running.Load() {
 		return "", 0
 	}
-	return s.name, time.Since(s.at).Seconds()
+	name := s.name
+	if s.total > 0 {
+		name = fmt.Sprintf("%s (%d/%d tables)", s.name, s.done, s.total)
+	}
+	return name, time.Since(s.at).Seconds()
+}
+
+type tableProgressKey struct{}
+
+// withTableProgress lets a table-by-table load report its progress.
+func withTableProgress(ctx context.Context, f func(done, total int)) context.Context {
+	return context.WithValue(ctx, tableProgressKey{}, f)
+}
+
+func reportTableProgress(ctx context.Context, done, total int) {
+	if f, ok := ctx.Value(tableProgressKey{}).(func(done, total int)); ok {
+		f(done, total)
+	}
 }
 
 // startAdminSocket opens the admin socket. The process opens it first thing, so `top` answers

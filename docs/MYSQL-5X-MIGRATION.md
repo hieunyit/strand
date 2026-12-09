@@ -461,6 +461,7 @@ Lỗi thường gặp:
 | `binlog_format must be ROW` | `SET GLOBAL binlog_format=ROW`, ghi vào `my.cnf`, cho ứng dụng kết nối lại |
 | `missing_pk` | Thêm PRIMARY KEY cho bảng, hoặc `exclude` bảng đó, hoặc `tables.keyless: full_row` kèm cách B/C hay `bootstrap.auto_seed` (mục 2) |
 | `bootstrap.auto_seed currently requires binlog file position mode` | Bản cũ chưa hỗ trợ auto-seed với nguồn `gtid_mode=ON`: nâng cấp Strand |
+| `source gtid_mode is ON_PERMISSIVE` (hoặc `OFF_PERMISSIVE`), exit 3 | Binlog đang trộn transaction có và không có GTID: không chế độ nào của Strand đọc đúng (bản cũ chạy ở chế độ GTID và bỏ qua transaction không GTID, mất dữ liệu ở đích). Hoàn tất chuyển đổi: `SET GLOBAL gtid_mode` từng bước tới `ON` (hoặc về `OFF`) rồi Start lại |
 
 ---
 

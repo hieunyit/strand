@@ -44,8 +44,8 @@ func rejectBinlogPos(what string) error {
 }
 
 // detectBinlogPosMode quyết định chế độ định danh Txn của source MySQL: gtid_mode = OFF, hoặc biến
-// không tồn tại (MySQL 5.5) thì dùng vị trí binlog. Mọi giá trị khác (ON, ON_PERMISSIVE...) giữ đường
-// GTID như cũ. Ghi log một lần, rõ ràng.
+// không tồn tại (MySQL 5.5, MariaDB) thì dùng vị trí binlog; ON dùng GTID; ON_PERMISSIVE/OFF_PERMISSIVE
+// bị từ chối (binlog trộn Txn có và không có GTID).
 func (p *Pipeline) detectBinlogPosMode(ctx context.Context) error {
 	if p.srcEngine != model.EngineMySQL {
 		return nil
@@ -60,8 +60,16 @@ func (p *Pipeline) detectBinlogPosMode(ctx context.Context) error {
 			return fmt.Errorf("read source gtid_mode: %w", err)
 		}
 	}
-	if !strings.EqualFold(strings.TrimSpace(mode), "OFF") {
+	switch strings.ToUpper(strings.TrimSpace(mode)) {
+	case "ON":
 		return nil
+	case "OFF":
+	default:
+		// ON_PERMISSIVE / OFF_PERMISSIVE: the binlog mixes transactions with and without a GTID. The GTID
+		// reader skips the anonymous ones (their rows would carry the previous GTID, already applied, and
+		// be dropped) and position mode would miss GTID ones: neither mode is correct, so refuse to start.
+		return exitcode.New(exitcode.ErrBinlogConfigInvalid, exitcode.Rejected, fmt.Sprintf(
+			"source gtid_mode is %s: transactions with and without a GTID are mixed; finish the transition (SET GLOBAL gtid_mode step by step to ON, or back to OFF) before starting the pipeline", mode), nil)
 	}
 	p.posMode = true
 	p.lsns = &lsnTracker{}

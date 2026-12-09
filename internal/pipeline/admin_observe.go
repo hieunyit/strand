@@ -24,7 +24,6 @@ func (h *adminHandler) Status(ctx context.Context) (*admin.StatusInfo, error) {
 		State:          h.state(),
 		StartedAt:      p.startedAt,
 		UptimeSeconds:  time.Since(p.startedAt).Seconds(),
-		StartAt:        p.opts.StartAt,
 		SourceKind:     p.cfg.Source.Kind,
 		TargetKind:     p.cfg.Target.Kind,
 		Paused:         p.paused.Load(),
@@ -37,6 +36,9 @@ func (h *adminHandler) Status(ctx context.Context) (*admin.StatusInfo, error) {
 	gi := admin.GovernorInfo{}
 	if p.owned.Load() { // the epoch is set before owned
 		info.Epoch = p.epoch
+	}
+	if h.ready() == nil { // startup rewrites opts.StartAt
+		info.StartAt = p.opts.StartAt
 	}
 	if h.ready() == nil {
 		info.Workers, info.CommitOrder = len(p.writers), "relaxed"

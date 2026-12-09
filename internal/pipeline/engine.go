@@ -208,7 +208,8 @@ func loadSourceTablesPG(ctx context.Context, db *sql.DB, f *tableFilter) (map[mo
 		return nil, err
 	}
 	out := make(map[model.TableID]*tableMeta, len(rels))
-	for _, r := range rels {
+	for i, r := range rels {
+		reportTableProgress(ctx, i, len(rels))
 		m := &tableMeta{ID: r.id}
 		cr, err := db.QueryContext(ctx, `
 			SELECT a.attname, base.typname, a.atttypid, a.atttypmod FROM pg_attribute a

@@ -140,6 +140,11 @@ func (p *Pipeline) currentVerification() *admin.VerificationEvidence {
 }
 
 func (h *adminHandler) Pause(ctx context.Context) (*admin.PauseResult, error) {
+	// Before the instance owns the pipeline it may still exit (pipeline locked); a pause then would be
+	// lost, or silently carried into a run the operator did not see start.
+	if !h.p.owned.Load() {
+		return nil, errNotReady
+	}
 	h.p.paused.Store(true)
 	return &admin.PauseResult{State: "paused", Paused: true}, nil
 }

@@ -139,3 +139,72 @@ func TestConfigTabSettingsForm(t *testing.T) {
 		t.Errorf("host on a dsn source: %d %s", code, out)
 	}
 }
+
+// Review of the settings form:
+//   - an enum/bool written differently from the form's options (tls: TRUE, commit_order: Strict) showed as
+//     "default", so saving any other field removed it (TLS off, commit order relaxed, tables created);
+//   - "$" in a value is expanded as an environment variable when the config is read (app$prod → app, a
+//     user ${VAR} → a password in the DSN);
+//   - a config changed since the page was loaded was overwritten with the page's values;
+//   - a value with a port in the host or ':' in the user made a broken DSN; an alias was rewritten.
+func TestSettingsFormKeepsValuesAndRefusesUnsafeInput(t *testing.T) {
+	e := opsEnv(t, false, nil)
+	c, csrf := e.loginOK()
+	e.setExit(0)
+	path := filepath.Join(e.dir, "orders.yaml")
+	yml := strings.NewReplacer("  server_id: 47001\n", "  server_id: 47001\n  tls: TRUE\n",
+		"  commit_order: relaxed\n", "  commit_order: Strict   # keep strict\n",
+		"tables:\n", "bootstrap:\n  auto_seed: True\n  create_schema: OFF\ntables:\n").Replace(fmt.Sprintf(settingsYAML, filepath.Join(e.dir, "spool"), e.sock))
+	e.writePipelineFile("orders", path, yml, 0o640)
+
+	_, page := e.do(c, "GET", "/pipelines/orders/config", "", nil)
+	for _, want := range []string{`<option value="TRUE" selected>TRUE (as written in the file)</option>`,
+		`<option value="Strict" selected>Strict (as written in the file)</option>`, `<option value="OFF" selected>OFF (as written in the file)</option>`,
+		`data-orig="Strict"`, `data-revision="`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("config tab lacks %s", want)
+		}
+	}
+	var view TuningView
+	_, raw := e.do(c, "GET", "/api/v1/pipelines/orders/tuning", "", nil)
+	if err := json.Unmarshal([]byte(raw), &view); err != nil || view.Revision == "" {
+		t.Fatalf("tuning view: %v %s", err, raw)
+	}
+	post := func(body map[string]any) (int, string) {
+		b, _ := json.Marshal(body)
+		resp, out := e.do(c, "POST", "/api/v1/pipelines/orders/tuning", string(b), tuningHdr(csrf))
+		return resp.StatusCode, out
+	}
+	// An older page (or client) that sends every field, spelled the form's way, changes nothing else.
+	if code, out := post(map[string]any{"source_port": 3307, "source_tls": "true", "commit_order": "strict", "auto_seed": true,
+		"create_schema": "off", "base_revision": view.Revision}); code != 200 {
+		t.Fatalf("save: %d %s", code, out)
+	}
+	after, _ := os.ReadFile(path)
+	for _, want := range []string{"tls: TRUE", "commit_order: Strict", "# keep strict", "auto_seed: True", "create_schema: OFF", "port: 3307"} {
+		if !strings.Contains(string(after), want) {
+			t.Errorf("saved config lacks %q:\n%s", want, after)
+		}
+	}
+	// The page's revision is now stale.
+	if code, out := post(map[string]any{"log_level": "debug", "base_revision": view.Revision}); code != 409 {
+		t.Errorf("stale page: %d %s", code, out)
+	}
+	for field, bad := range map[string]string{"target_database": "app$prod", "source_user": "${STRAND_PIPELINE_SOURCE_PASSWORD}",
+		"exclude": "app.t$1", "source_host": "10.0.0.1:3307", "target_user": "a:b"} {
+		code, out := post(map[string]any{field: bad})
+		var fe struct {
+			Fields map[string]string `json:"fields"`
+		}
+		if code != 400 || json.Unmarshal([]byte(out), &fe) != nil || fe.Fields[field] == "" {
+			t.Errorf("%s=%q: %d %s", field, bad, code, out)
+		}
+	}
+	// An alias on a path the form would change is not rewritten.
+	aliased := strings.Replace(yml, "observability:\n", "defaults: &obs\n  log: { level: info }\nobservability:\n", 1)
+	aliased = strings.Replace(aliased, "  admin_socket:", "  log: *obs\n  admin_socket:", 1)
+	e.writePipelineFile("orders", path, aliased, 0o640)
+	if code, out := post(map[string]any{"log_level": "debug"}); code != 400 || !strings.Contains(out, "alias") {
+		t.Errorf("alias: %d %s", code, out)
+	}
+}

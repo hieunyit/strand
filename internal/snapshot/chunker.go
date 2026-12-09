@@ -171,6 +171,26 @@ func isQueryTimeout(ctx, queryCtx context.Context, err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(queryCtx.Err(), context.DeadlineExceeded)
 }
 
+// selectStats: what a QueryChunkFunc measured around its SELECT alone (not the connection or the wait for
+// the low watermark that come before it), so the chunker sizes the next read and recognises a timeout of
+// the SELECT itself. A QueryChunkFunc that does not record it falls back to the whole call.
+type selectStats struct {
+	measured bool
+	elapsed  time.Duration
+	timedOut bool
+}
+
+type selectStatsKey struct{}
+
+// RecordSelect is called by a QueryChunkFunc right after its SELECT: start is when the SELECT was sent,
+// selectCtx the context it ran under (ctx is the one the chunker passed in).
+func RecordSelect(ctx context.Context, start time.Time, selectCtx context.Context) {
+	if st, ok := ctx.Value(selectStatsKey{}).(*selectStats); ok {
+		st.measured, st.elapsed = true, time.Since(start)
+		st.timedOut = errors.Is(selectCtx.Err(), context.DeadlineExceeded)
+	}
+}
+
 func (c *Chunker) readBounded(ctx context.Context, chunk *Chunk, opts ChunkOptions, queryFn QueryChunkFunc, budget int64) (ChunkRead, error) {
 	splittable := codecOrInt(chunk.codec).IsSingleInt()
 	// limit > 0: chỉ đọc tối đa limit row đầu của chunk (khóa tổng quát sau khi hết giờ, xem ReadChunkAdaptive).
@@ -190,14 +210,24 @@ func (c *Chunker) readBounded(ctx context.Context, chunk *Chunk, opts ChunkOptio
 		// "Không áp khi chunk chỉ còn 1 row" -> Chạy trực tiếp với parent ctx (không áp opts.Timeout)
 		isSingleRow := rowsWanted <= opts.MinChunkRows
 
-		queryCtx, cancel := ctx, context.CancelFunc(func() {})
+		st := &selectStats{}
+		base := context.WithValue(ctx, selectStatsKey{}, st)
+		var queryCtx context.Context
+		var cancel context.CancelFunc
 		if !isSingleRow && opts.Timeout > 0 {
-			queryCtx, cancel = context.WithTimeout(ctx, opts.Timeout)
+			queryCtx, cancel = context.WithTimeout(base, opts.Timeout)
+		} else {
+			queryCtx, cancel = context.WithCancel(base) // spec 02 §5: no timeout once the chunk is one row
 		}
 		start := time.Now()
 		rows, totalBytes, err := queryFn(queryCtx, chunk, budget)
 		elapsed := time.Since(start)
 		timedOut := err != nil && !isSingleRow && isQueryTimeout(ctx, queryCtx, err)
+		if st.measured {
+			// Only the SELECT counts: a slow wait for the watermark is neither a timeout nor a slow read.
+			elapsed = st.elapsed
+			timedOut = err != nil && !isSingleRow && ctx.Err() == nil && st.timedOut
+		}
 		cancel()
 		if err != nil {
 			if timedOut && splittable {

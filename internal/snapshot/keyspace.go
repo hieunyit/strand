@@ -1,6 +1,8 @@
 package snapshot
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -162,16 +164,32 @@ func describeBound(codec *PKCodec, b Bound) string {
 	return "(" + strings.Join(parts, ", ") + ")"
 }
 
+// keyLabelKey keys the fingerprints of key values in logs: random per process, so a fingerprint tells
+// two log lines of one run apart without letting anyone test guesses (phone numbers, short codes) offline.
+var keyLabelKey = func() []byte {
+	k := make([]byte, 32)
+	_, _ = rand.Read(k)
+	return k
+}()
+
+func keyFingerprint(raw []byte) string {
+	m := hmac.New(sha256.New, keyLabelKey)
+	m.Write(raw)
+	return hex.EncodeToString(m.Sum(nil)[:6])
+}
+
 func describeKeyPart(kind PKKind, v model.Value) string {
 	if v == nil {
 		return "NULL"
 	}
 	switch kind {
-	case PKInt, PKUint, PKDecimal, PKDateTime, PKTime, PKUUID:
+	case PKInt, PKUint, PKDecimal, PKDateTime, PKTime:
 		if b, ok := v.([]byte); ok {
 			return string(b)
 		}
 		return fmt.Sprint(v)
+	case PKUUID: // often a user or session id
+		return "<uuid id:" + keyFingerprint([]byte(fmt.Sprint(v))) + ">"
 	}
 	var raw []byte
 	switch x := v.(type) {
@@ -182,6 +200,13 @@ func describeKeyPart(kind PKKind, v model.Value) string {
 	default:
 		raw = []byte(fmt.Sprint(x))
 	}
-	sum := sha256.Sum256(raw)
-	return fmt.Sprintf("<str len=%d sha256:%s>", len(raw), hex.EncodeToString(sum[:4]))
+	return fmt.Sprintf("<str len=%d id:%s>", len(raw), keyFingerprint(raw))
+}
+
+// boundLabel: a bound for an error message, without key bytes (a string key's encoding is its value).
+func boundLabel(codec *PKCodec, b Bound) string {
+	if len(b.V) > 0 {
+		return describeBound(codecOrInt(codec), b)
+	}
+	return fmt.Sprintf("<key len=%d>", len(b.K))
 }

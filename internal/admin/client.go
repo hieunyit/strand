@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"time"
 )
@@ -18,6 +19,10 @@ type Client struct {
 func NewClient(socketPath string) *Client {
 	return &Client{socketPath: socketPath}
 }
+
+// MaxResponseBytes bounds one reply read from a socket (metrics of a pipeline with many tables are the
+// largest), so a misbehaving peer cannot make the caller hold an unbounded reply in memory.
+const MaxResponseBytes = 64 << 20
 
 // Call gửi một Request qua socket và nhận Response.
 func (c *Client) Call(ctx context.Context, req Request) (*Response, error) {
@@ -39,7 +44,7 @@ func (c *Client) Call(ctx context.Context, req Request) (*Response, error) {
 	}
 
 	var resp Response
-	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(conn, MaxResponseBytes)).Decode(&resp); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
 

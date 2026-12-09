@@ -182,14 +182,29 @@ type metricsPoller interface {
 	Metrics(ctx context.Context) (string, error)
 }
 
-// pipelineMetricsText reads the pipeline's metrics over its admin socket; an error when the client or
-// the pipeline (an older binary, a MongoDB pipeline) has no metrics command.
+// errNoMetricsCommand: the pipeline (an older binary) or the client has no metrics command; only then is
+// the pipeline's own /metrics port (observability.metrics) read instead.
+var errNoMetricsCommand = errors.New("metrics are not available over the admin socket")
+
+// pipelineMetricsText reads the pipeline's metrics over its admin socket.
 func pipelineMetricsText(ctx context.Context, c AdminPoller) (string, error) {
 	mp, ok := c.(metricsPoller)
 	if !ok {
-		return "", errors.New("metrics are not available over the admin socket")
+		return "", errNoMetricsCommand
 	}
-	return mp.Metrics(ctx)
+	text, err := mp.Metrics(ctx)
+	if err != nil && strings.Contains(err.Error(), "unknown command") {
+		return "", errNoMetricsCommand
+	}
+	return text, err
+}
+
+// pipelineIDOf is the name a pipeline reports on its admin socket (its config name).
+func pipelineIDOf(p *Pipeline) string {
+	if p.Cfg != nil && p.Cfg.Name != "" {
+		return p.Cfg.Name
+	}
+	return p.Name
 }
 
 // MaxConcurrentPolls giới hạn số pipeline được hỏi cùng lúc.
@@ -445,13 +460,17 @@ func (s *Sampler) sampleOne(ctx context.Context, p *Pipeline, force bool) {
 		topErr = errNoSocket
 	}
 	if snap.Reachable {
-		if text, err := pipelineMetricsText(actx, s.Dial(p.AdminSocket())); err == nil {
-			if m, err := ParseProm(strings.NewReader(text)); err == nil {
-				snap.Metrics = m
-			}
-		} else if url := p.MetricsURL(); url != "" {
-			if m, err := s.fetchMetrics(actx, url); err == nil {
-				snap.Metrics = m
+		// A socket shared by mistake answers for another pipeline: its metrics are not this pipeline's.
+		if id := snap.Top.PipelineID; id == "" || id == pipelineIDOf(p) {
+			text, err := pipelineMetricsText(actx, s.Dial(p.AdminSocket()))
+			if err == nil {
+				if m, err := ParseProm(strings.NewReader(text)); err == nil {
+					snap.Metrics = m
+				}
+			} else if url := p.MetricsURL(); url != "" && errors.Is(err, errNoMetricsCommand) {
+				if m, err := s.fetchMetrics(actx, url); err == nil {
+					snap.Metrics = m
+				}
 			}
 		}
 		snap.LastOK = now

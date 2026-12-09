@@ -180,7 +180,7 @@ func (m *RangeStateManager) CarveChunkKeys(table model.TableID, lo, hi Bound) (*
 			continue
 		}
 		if c.State != StatePending || !geLo(hi.K, c.Lo) || hi.K > c.Hi.K {
-			return nil, fmt.Errorf("cannot carve [%x,%x] from chunk [%x,%x] in state %s", lo.K, hi.K, c.Lo.K, c.Hi.K, c.State)
+			return nil, fmt.Errorf("cannot carve [%s, %s] from chunk %s in state %s", boundLabel(tr.Codec, lo), boundLabel(tr.Codec, hi), c.KeyRange(), c.State)
 		}
 		if hi.K == c.Hi.K {
 			return c, nil
@@ -200,7 +200,7 @@ func (m *RangeStateManager) CarveChunkKeys(table model.TableID, lo, hi Bound) (*
 		tr.Chunks = append(tr.Chunks[:i+1], append([]*Chunk{rest}, tr.Chunks[i+1:]...)...)
 		return c, nil
 	}
-	return nil, fmt.Errorf("no pending chunk starts at %x in %s", lo.K, table)
+	return nil, fmt.Errorf("no pending chunk starts at %s in %s", boundLabel(tr.Codec, lo), table)
 }
 
 // StateCounts trả về số range theo trạng thái của từng bảng đang snapshot (metric).
@@ -515,7 +515,7 @@ func (m *RangeStateManager) SplitReading(chunk *Chunk, cut Bound) (*Chunk, error
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if chunk.State != StateReading || chunk.KeySet != nil || !geLo(cut.K, chunk.Lo) || cut.K >= chunk.Hi.K {
-		return nil, fmt.Errorf("cannot split chunk [%x,%x] (state %s) at %x", chunk.Lo.K, chunk.Hi.K, chunk.State, cut.K)
+		return nil, fmt.Errorf("cannot split chunk %s (state %s) at %s", chunk.KeyRange(), chunk.State, boundLabel(chunk.codec, cut))
 	}
 	tr, ok := m.tables[chunk.Table.String()]
 	if !ok {
@@ -529,7 +529,7 @@ func (m *RangeStateManager) SplitReading(chunk *Chunk, cut Bound) (*Chunk, error
 		}
 	}
 	if idx < 0 {
-		return nil, fmt.Errorf("chunk [%x,%x] of %s is not a main range", chunk.Lo.K, chunk.Hi.K, chunk.Table)
+		return nil, fmt.Errorf("chunk %s of %s is not a main range", chunk.KeyRange(), chunk.Table)
 	}
 	restLo, ok := after(codecOrInt(tr.Codec), cut)
 	if !ok {

@@ -15,7 +15,7 @@
 
   // ---------------------------------------------------------------- New pipeline wizard
   var ENGINES = { mysql: 'MySQL', mariadb: 'MariaDB', postgres: 'PostgreSQL', mongodb: 'MongoDB' };
-  var OPTION_FIELDS = [['commit_order', 'relaxed'], ['workers', '8'], ['spool_dir', ''], ['iops_soft', ''], ['iops_hard', ''], ['chunk_rows', ''],
+  var OPTION_FIELDS = [['commit_order', 'relaxed'], ['workers', '8'], ['spool_dir', ''], ['iops_soft', ''], ['iops_hard', ''], ['chunk_rows', ''], ['chunk_timeout', ''],
     ['max_parallel', ''], ['windows', ''], ['governor_algorithm', ''], ['lag_slo', ''], ['breaker_max_ratio', ''],
     ['replica_lag_max', ''], ['snapshot_batch', ''], ['stream_batch', ''], ['lease_ttl', '']];
 

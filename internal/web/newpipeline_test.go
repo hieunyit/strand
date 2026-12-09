@@ -675,3 +675,29 @@ func TestNewPipelinePageConditionalFields(t *testing.T) {
 		}
 	}
 }
+
+// A slow source needed bootstrap.logical.chunk_timeout, which the new-pipeline form could not set: it can
+// now, and an out-of-range value is refused before anything is created.
+func TestNewPipelineChunkTimeout(t *testing.T) {
+	e, c, csrf := npEnv(t)
+	base := url.Values{"from": {"mysql"}, "to": {"mysql"}, "source_host": {"10.0.0.1"}, "target_host": {"10.0.0.2"}, "databases": {"shop"}}
+	form := func(name, ct string) url.Values {
+		v := url.Values{}
+		for k, x := range base {
+			v[k] = x
+		}
+		v.Set("name", name)
+		v.Set("chunk_timeout", ct)
+		return v
+	}
+	code, _, y, out := createNPForm(t, e, c, csrf, form("ct1", "30s"))
+	if code != 200 || !strings.Contains(y, "chunk_timeout: 30s") {
+		t.Fatalf("create: %d %s\n%s", code, out, y)
+	}
+	if _, err := config.LoadBytesForPaths([]byte(y)); err != nil {
+		t.Fatalf("generated config does not load: %v\n%s", err, y)
+	}
+	if code, _, _, out := createNPForm(t, e, c, csrf, form("ct2", "2h")); code != 400 || !strings.Contains(out, "chunk_timeout") {
+		t.Fatalf("out of range: %d %s", code, out)
+	}
+}

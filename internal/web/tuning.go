@@ -3,10 +3,13 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
@@ -130,9 +133,11 @@ func mysqlToPG(root *yaml.Node) bool {
 }
 
 var (
-	hostRE     = regexp.MustCompile(`^[A-Za-z0-9._:\[\]-]{1,255}$`)
-	userRE     = regexp.MustCompile(`^[^\s"'\\]{1,128}$`)
-	dbNameRE   = regexp.MustCompile(`^[A-Za-z0-9_$-]{1,64}$`)
+	// A host name or IPv4 address (no port: that is its own field); a bare IPv6 address is checked apart.
+	hostRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,255}$`)
+	// No ':', '@', '/', '?' either: the driver would split the user name into user and password or host.
+	userRE     = regexp.MustCompile(`^[^\s"'\\:@/?]{1,128}$`)
+	dbNameRE   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	tablePatRE = regexp.MustCompile(`^[^\s,"'\\]{1,256}$`)
 	oneLineRE  = regexp.MustCompile(`^[^\r\n"\\]{1,1000}$`)
 )
@@ -140,33 +145,33 @@ var (
 var tuningDefs = []tuningDef{
 	// --- Source / Target (MySQL with host fields; a connection string lives in the credentials) ---
 	{Key: "source_host", Path: []string{"source", "host"}, Kind: kText, Section: secSource, When: fieldConn("source"), Required: true,
-		Pattern: hostRE, PatternHelp: "a host name or IP address", Label: "Host", Help: "Source server address."},
+		Pattern: hostRE, PatternHelp: "a host name or IP address, without a port", Label: "Host", Help: "Source server address."},
 	{Key: "source_port", Path: []string{"source", "port"}, Kind: kInt, Min: 1, Max: 65535, Default: "3306", Section: secSource, When: fieldConn("source"),
 		Label: "Port", Help: "Source server port."},
 	{Key: "source_user", Path: []string{"source", "user"}, Kind: kText, Section: secSource, When: fieldConn("source"), Required: true,
-		Pattern: userRE, PatternHelp: "a user name without spaces or quotes", Label: "User", Help: "Replication user. Its password is in Pipeline credentials below."},
+		Pattern: userRE, PatternHelp: "a user name without spaces, quotes or : @ / ?", Label: "User", Help: "Replication user. Its password is in Pipeline credentials below."},
 	{Key: "source_tls", Path: []string{"source", "tls"}, Kind: kEnum, Options: []string{"skip-verify", "true"}, Default: "no TLS", Section: secSource, When: fieldConn("source"),
 		Label: "TLS", Help: "skip-verify = encrypt without checking the certificate; true = encrypt and verify the certificate and host name."},
 	{Key: "server_id", Path: []string{"source", "server_id"}, Kind: kInt, Min: 1, Max: 4294967295, Default: "automatic", Section: secSource, When: func(r *yaml.Node) bool { return kindOf(r, "source") == "mysql" },
 		Label: "Replica server ID", Help: "Server ID Strand uses to read the binlog; unique among the source's replicas."},
 	{Key: "target_host", Path: []string{"target", "host"}, Kind: kText, Section: secTarget, When: fieldConn("target"), Required: true,
-		Pattern: hostRE, PatternHelp: "a host name or IP address", Label: "Host", Help: "Target server address."},
+		Pattern: hostRE, PatternHelp: "a host name or IP address, without a port", Label: "Host", Help: "Target server address."},
 	{Key: "target_port", Path: []string{"target", "port"}, Kind: kInt, Min: 1, Max: 65535, Default: "3306", Section: secTarget, When: fieldConn("target"),
 		Label: "Port", Help: "Target server port."},
 	{Key: "target_user", Path: []string{"target", "user"}, Kind: kText, Section: secTarget, When: fieldConn("target"), Required: true,
-		Pattern: userRE, PatternHelp: "a user name without spaces or quotes", Label: "User", Help: "Target user. Its password is in Pipeline credentials below."},
+		Pattern: userRE, PatternHelp: "a user name without spaces, quotes or : @ / ?", Label: "User", Help: "Target user. Its password is in Pipeline credentials below."},
 	{Key: "target_tls", Path: []string{"target", "tls"}, Kind: kEnum, Options: []string{"skip-verify", "true"}, Default: "no TLS", Section: secTarget, When: fieldConn("target"),
 		Label: "TLS", Help: "skip-verify = encrypt without checking the certificate; true = encrypt and verify the certificate and host name."},
 	{Key: "target_database", Path: []string{"target", "database"}, Kind: kText, Section: secTarget, When: fieldConn("target"), Default: "strand",
-		Pattern: dbNameRE, PatternHelp: "a database name (letters, digits, _ $ -)", Label: "Metadata database", Help: "Database on the target that holds Strand's checkpoint tables (_strand_*). It must exist."},
+		Pattern: dbNameRE, PatternHelp: "a database name (letters, digits, _ -)", Label: "Metadata database", Help: "Database on the target that holds Strand's checkpoint tables (_strand_*). It must exist."},
 	{Key: "commit_order", Path: []string{"target", "commit_order"}, Kind: kEnum, Options: []string{"relaxed", "strict"}, Default: "relaxed", Section: secTarget, When: sqlTarget,
 		Label: "Commit order", Help: "relaxed = parallel apply, order kept per row; strict = the source's commit order."},
 	// --- Tables ---
-	{Key: "include", Path: []string{"tables", "include"}, Kind: kList, Section: secTables, Required: true, When: sqlTarget,
+	{Key: "include", Path: []string{"tables", "include"}, Kind: kList, Section: secTables, Required: true, Both: true,
 		Pattern: tablePatRE, PatternHelp: "patterns like db.table, db.* or db.log_*", Label: "Include", Help: "Tables to replicate, comma-separated: db.table, db.* or db.prefix_*."},
-	{Key: "exclude", Path: []string{"tables", "exclude"}, Kind: kList, Section: secTables, When: sqlTarget, Default: "none",
+	{Key: "exclude", Path: []string{"tables", "exclude"}, Kind: kList, Section: secTables, Both: true, Default: "none",
 		Pattern: tablePatRE, PatternHelp: "patterns like db.table, db.* or db.log_*", Label: "Exclude", Help: "Tables to leave out, same patterns."},
-	{Key: "keyless", Path: []string{"tables", "keyless"}, Kind: kEnum, Options: []string{"full_row"}, Default: "refuse tables without a key", Section: secTables, When: sqlTarget,
+	{Key: "keyless", Path: []string{"tables", "keyless"}, Kind: kEnum, Options: []string{"full_row"}, Default: "off (key required)", Section: secTables, When: sqlTarget,
 		Label: "Tables without a usable key", Help: "full_row = replicate them by matching every column (their first copy must come from auto-seed or a seed)."},
 	{Key: "keyless_allow_float", Path: []string{"tables", "keyless_allow_float"}, Kind: kBool, Default: "false", Section: secTables, When: sqlTarget,
 		Label: "Allow FLOAT/DOUBLE in keyless tables", Help: "Floating-point columns may not compare equal; refused unless enabled."},
@@ -332,8 +337,19 @@ func parseTuningValue(d *tuningDef, raw any) (string, error) {
 		}
 		return "", nil
 	}
+	// Strand expands ${VAR} and $VAR anywhere in the config text before reading it (there is no escape), so
+	// a "$" would change the value or put an environment value, a password included, in its place.
+	if strings.Contains(s, "$") {
+		return "", errors.New(`"$" is not allowed: the config expands environment variables`)
+	}
 	switch d.Kind {
 	case kText:
+		if d.Pattern == hostRE && strings.Contains(s, ":") {
+			if ip := net.ParseIP(s); ip == nil || ip.To4() != nil {
+				return "", fmt.Errorf("%q is not %s", s, d.PatternHelp)
+			}
+			return s, nil
+		}
 		if d.Pattern != nil && !d.Pattern.MatchString(s) {
 			return "", fmt.Errorf("%q is not %s", s, d.PatternHelp)
 		}
@@ -547,6 +563,9 @@ type TuningField struct {
 	// Kind: text, list, enum or bool (how the form shows it); Required: cannot be left empty.
 	Kind     string `json:"kind"`
 	Required bool   `json:"required,omitempty"`
+	// Custom: an enum/bool whose value in the file is written differently from the options (Strict,
+	// TRUE...); the form keeps it as its own selected choice so saving another field does not drop it.
+	Custom bool `json:"custom,omitempty"`
 }
 
 type TuningView struct {
@@ -557,6 +576,14 @@ type TuningView struct {
 	Sections []TuningSection `json:"sections,omitempty"`
 	// OtherKeys: keys of the config file the form does not cover (kept as they are when saving).
 	OtherKeys []string `json:"other_keys,omitempty"`
+	// Revision identifies the config text the values come from (send it back as base_revision).
+	Revision string `json:"revision,omitempty"`
+}
+
+// settingsRevision: a short fingerprint of the config text.
+func settingsRevision(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
 }
 
 type TuningSection struct {
@@ -633,6 +660,7 @@ func (s *Server) tuningView(p *Pipeline) TuningView {
 			return v
 		}
 	}
+	v.Revision = settingsRevision(raw)
 	var doc yaml.Node
 	var root *yaml.Node
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
@@ -656,6 +684,13 @@ func (s *Server) tuningView(p *Pipeline) TuningView {
 					f.Value, f.Set = t, true
 				}
 			}
+		}
+		switch {
+		case !f.Set:
+		case d.Kind == kBool:
+			f.Custom = f.Value != "true" && f.Value != "false"
+		case d.Kind == kEnum:
+			f.Custom = !slices.Contains(d.Options, f.Value)
 		}
 		v.Fields = append(v.Fields, f)
 		bySection[d.section()] = append(bySection[d.section()], f)
@@ -707,6 +742,53 @@ func (e tuningFieldErrors) Error() string {
 	return strings.Join(parts, "; ")
 }
 
+// sameSetting: the value already in the file means the same as v (Strand reads enums case-insensitively,
+// and YAML booleans have several spellings), so the key is left as written.
+func sameSetting(d *tuningDef, before, v string) bool {
+	switch d.Kind {
+	case kEnum:
+		return strings.EqualFold(strings.TrimSpace(before), v)
+	case kBool:
+		b, err := strconv.ParseBool(strings.TrimSpace(before))
+		return err == nil && strconv.FormatBool(b) == v
+	}
+	return false
+}
+
+// unsafeYAMLDoc: a document the form must not rewrite: more than one YAML document (only the first would
+// be kept) or an alias on a path the form changes (the shared anchor would change or be lost).
+func unsafeYAMLDoc(orig []byte, root *yaml.Node, paths [][]string) error {
+	dec := yaml.NewDecoder(bytes.NewReader(orig))
+	docs := 0
+	for {
+		var n yaml.Node
+		if err := dec.Decode(&n); err != nil {
+			break
+		}
+		if docs++; docs > 1 {
+			return BadRequest("the config file holds several YAML documents; edit it with the CLI or the API")
+		}
+	}
+	for _, path := range paths {
+		n := root
+		for _, k := range path {
+			if n == nil || n.Kind != yaml.MappingNode {
+				break
+			}
+			for i := 0; i+1 < len(n.Content); i += 2 {
+				if n.Content[i].Value == "<<" {
+					return BadRequest("the config file uses YAML merge keys; edit it with the CLI or the API")
+				}
+			}
+			n = mapGet(n, k)
+			if n != nil && (n.Kind == yaml.AliasNode || n.Anchor != "") {
+				return BadRequest("%s uses a YAML anchor or alias; edit it with the CLI or the API", strings.Join(path, "."))
+			}
+		}
+	}
+	return nil
+}
+
 // applyTuning áp các thay đổi (khóa vắng trong req = giữ nguyên; giá trị rỗng = xóa khóa) lên YAML gốc.
 // Trả YAML mới và danh sách khóa đã đổi.
 func applyTuning(orig []byte, req map[string]any) ([]byte, []string, error) {
@@ -732,6 +814,13 @@ func applyTuning(orig []byte, req map[string]any) ([]byte, []string, error) {
 	root, err := docMapping(&doc)
 	if err != nil {
 		return nil, nil, BadRequest("%s", err.Error())
+	}
+	var paths [][]string
+	for k := range vals {
+		paths = append(paths, tuningDefByKey(k).Path)
+	}
+	if err := unsafeYAMLDoc(orig, root, paths); err != nil {
+		return nil, nil, err
 	}
 	// Kiểm tra chéo hard >= soft trên giá trị hiệu lực sau khi áp.
 	eff := func(k string) int {
@@ -773,6 +862,9 @@ func applyTuning(orig []byte, req map[string]any) ([]byte, []string, error) {
 		}
 		if d.Kind == kWindows || d.Kind == kList {
 			before = strings.ReplaceAll(before, ", ", ",")
+		}
+		if sameSetting(d, before, v) {
+			continue
 		}
 		if v == "" {
 			if lookupPath(root, d.Path) != nil {
@@ -912,6 +1004,12 @@ func (s *Server) saveTuning(ctx context.Context, p *Pipeline, req map[string]any
 			return nil, fmt.Errorf("read config: %w", err)
 		}
 	}
+	// The form sends the revision it was rendered from: a config changed since (another admin, the CLI, the
+	// API) must not be overwritten with the values that page still shows.
+	if base, _ := req["base_revision"].(string); base != "" && base != settingsRevision(orig) {
+		return nil, Conflict("the configuration changed since this page was loaded: reload the page and make your change again")
+	}
+	delete(req, "base_revision")
 	out, changed, err := applyTuning(orig, req)
 	if err != nil {
 		return nil, err

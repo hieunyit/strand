@@ -341,6 +341,11 @@
         <small class="field-hint">Rows per snapshot chunk. Empty = auto-tuned.</small>
       </label>
       <label class="field">
+        <span class="field-label">Chunk read timeout</span>
+        <input type="text" name="chunk_timeout" class="mono" placeholder="default: 5s">
+        <small class="field-hint">Longest a single snapshot read may take before Strand reads a smaller part, for example 30s for a slow or busy source.</small>
+      </label>
+      <label class="field">
         <span class="field-label">Tables in parallel</span>
         <input type="number" name="max_parallel" class="mono" min="1" max="32" placeholder="default: 1">
         <small class="field-hint">How many tables the snapshot copies at the same time (1-32). They share the source read limit; memory and target connections grow with this number. Ignored for PostgreSQL sources.</small>

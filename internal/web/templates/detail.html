@@ -218,7 +218,7 @@
     {{if .Config.Unimplemented}}<div class="warnbox"><b>Settings accepted but without effect in this version:</b><ul>{{range .Config.Unimplemented}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
     {{if .Tuning.Error}}{{template "error-state" (errState "Settings are not available" .Tuning.Error)}}{{else}}
     <p class="card-desc">Leave a field empty to use Strand's default (shown in grey). Saving checks the values and runs <code>strand validate</code>; nothing is written when it fails (unless you choose Save anyway). Comments and other settings of the pipeline are kept. Changes apply after a restart. For an <b>immediate</b> change of the read rate use <a href="/pipelines/{{.View.Name}}#throttle">Throttle (Overview)</a>.</p>
-    <form {{if .CanAdmin}}id="tuning-form" data-guard{{else}}id="settings-view" inert{{end}} class="tuning" data-pipeline="{{.View.Name}}">
+    <form {{if .CanAdmin}}id="tuning-form" data-guard{{else}}id="settings-view" inert{{end}} class="tuning" data-pipeline="{{.View.Name}}" data-revision="{{.Tuning.Revision}}">
       {{range .Tuning.Sections}}
       <fieldset class="settings-section">
         <legend>{{.Name}}</legend>
@@ -227,17 +227,19 @@
           {{range .Fields}}
           <label class="field" data-field="{{.Key}}">
             <span class="field-label">{{.Label}}{{if .Required}} <span class="req" aria-hidden="true">*</span>{{end}}</span>
-            {{if eq .Kind "bool"}}<select name="{{.Key}}" data-tuning="{{.Key}}">
+            {{if eq .Kind "bool"}}<select name="{{.Key}}" data-tuning="{{.Key}}" data-orig="{{.Value}}">
               <option value=""{{if not .Set}} selected{{end}}>default: {{.Default}}</option>
+              {{if .Custom}}<option value="{{.Value}}" selected>{{.Value}} (as written in the file)</option>{{end}}
               <option value="true"{{if and .Set (eq .Value "true")}} selected{{end}}>yes</option>
               <option value="false"{{if and .Set (eq .Value "false")}} selected{{end}}>no</option>
             </select>
-            {{else if .Options}}<select name="{{.Key}}" data-tuning="{{.Key}}">
+            {{else if .Options}}<select name="{{.Key}}" data-tuning="{{.Key}}" data-orig="{{.Value}}">
               <option value=""{{if not .Set}} selected{{end}}>default: {{.Default}}</option>
+              {{if .Custom}}<option value="{{.Value}}" selected>{{.Value}} (as written in the file)</option>{{end}}
               {{$cur := .Value}}{{range .Options}}<option value="{{.}}"{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}
             </select>
-            {{else if eq .Kind "list"}}<textarea name="{{.Key}}" data-tuning="{{.Key}}" rows="2" class="mono" placeholder="{{if .Default}}default: {{.Default}}{{end}}"{{if .Required}} required{{end}}>{{.Value}}</textarea>
-            {{else}}<input type="text" name="{{.Key}}" data-tuning="{{.Key}}" value="{{.Value}}" placeholder="{{if .Default}}default: {{.Default}}{{end}}" class="mono"{{if .Required}} required{{end}}>{{end}}
+            {{else if eq .Kind "list"}}<textarea name="{{.Key}}" data-tuning="{{.Key}}" data-orig="{{.Value}}" rows="2" class="mono" placeholder="{{if .Default}}default: {{.Default}}{{end}}"{{if .Required}} required{{end}}>{{.Value}}</textarea>
+            {{else}}<input type="text" name="{{.Key}}" data-tuning="{{.Key}}" data-orig="{{.Value}}" value="{{.Value}}" placeholder="{{if .Default}}default: {{.Default}}{{end}}" class="mono"{{if .Required}} required{{end}}>{{end}}
             <small class="field-hint">{{.Help}}</small>
             <small class="field-error" data-error-for="{{.Key}}" hidden></small>
           </label>

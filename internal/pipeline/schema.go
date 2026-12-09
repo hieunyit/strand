@@ -260,7 +260,8 @@ func loadSourceTables(ctx context.Context, db *sql.DB, f *tableFilter) (map[mode
 	}
 
 	out := make(map[model.TableID]*tableMeta, len(ids))
-	for _, id := range ids {
+	for i, id := range ids {
+		reportTableProgress(ctx, i, len(ids))
 		m := &tableMeta{ID: id}
 		_ = db.QueryRowContext(ctx, "SELECT COALESCE(AVG_ROW_LENGTH, 0) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
 			id.Schema, id.Table).Scan(&m.AvgRow)

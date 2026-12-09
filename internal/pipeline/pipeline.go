@@ -505,7 +505,14 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 	if p.release, err = p.store.Lock(ctx, p.id); err != nil {
 		return err
 	}
-	defer func() { _ = p.release() }()
+	// The admin socket closes before the lock is released: an instance taking over sees the socket free
+	// and can open its own while it starts (Close is idempotent).
+	defer func() {
+		if adminSrv != nil {
+			_ = adminSrv.Close()
+		}
+		_ = p.release()
+	}()
 	p.setStep("reading the pipeline state")
 	// --- Metadata source ---
 	// State cục bộ mở trước khi đọc metadata: các bảng thêm qua `snapshot add` phải vào bộ lọc trước loadTables.
@@ -534,7 +541,7 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 	addedTables := p.state.AddedTables()
 	excludedAddedTables := mergeAddedTables(p.filter, addedTables)
 	p.setStep("loading the source table metadata")
-	if p.tables, err = p.loadTables(ctx, p.filter); err != nil {
+	if p.tables, err = p.loadTables(withTableProgress(ctx, p.stepProgress), p.filter); err != nil {
 		return fmt.Errorf("load source schema: %w", err)
 	}
 	p.setStep("checking the source and target tables")

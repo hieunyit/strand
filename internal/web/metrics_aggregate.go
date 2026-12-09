@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -38,12 +39,12 @@ type pipelineScrape struct {
 // scrapePipelineMetrics reads /metrics of every pipeline that has one, in parallel, sorted by name.
 func (s *Server) scrapePipelineMetrics(ctx context.Context) []pipelineScrape {
 	var out []pipelineScrape
-	var urls, socks []string
+	var urls, socks, ids []string
 	for _, p := range s.reg.List() {
 		u, sock := p.MetricsURL(), p.AdminSocket()
 		if u != "" || sock != "" {
 			out = append(out, pipelineScrape{name: p.Name})
-			urls, socks = append(urls, u), append(socks, sock)
+			urls, socks, ids = append(urls, u), append(socks, sock), append(ids, pipelineIDOf(p))
 		}
 	}
 	sem := make(chan struct{}, pipelineMetricsParallel)
@@ -55,7 +56,7 @@ func (s *Server) scrapePipelineMetrics(ctx context.Context) []pipelineScrape {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			start := time.Now()
-			out[i].fams, out[i].err = s.pipelineFamilies(ctx, socks[i], urls[i])
+			out[i].fams, out[i].err = s.pipelineFamilies(ctx, socks[i], urls[i], ids[i])
 			out[i].duration = time.Since(start)
 		}(i)
 	}
@@ -66,23 +67,30 @@ func (s *Server) scrapePipelineMetrics(ctx context.Context) []pipelineScrape {
 
 // pipelineFamilies reads a pipeline's metrics over its admin socket (no port needed), or from its own
 // /metrics (observability.metrics) when the socket has no metrics command (an older binary).
-func (s *Server) pipelineFamilies(ctx context.Context, sock, url string) (map[string]*dto.MetricFamily, error) {
-	var sockErr error
+func (s *Server) pipelineFamilies(ctx context.Context, sock, url, id string) (map[string]*dto.MetricFamily, error) {
 	if sock != "" {
-		cctx, cancel := context.WithTimeout(ctx, pipelineMetricsTimeout)
-		text, err := pipelineMetricsText(cctx, s.Sampler().Dial(sock))
-		cancel()
-		if err == nil {
+		// One deadline for the socket (and the HTTP fallback): a hung pipeline costs one timeout.
+		ctx, cancel := context.WithTimeout(ctx, pipelineMetricsTimeout)
+		defer cancel()
+		c := s.Sampler().Dial(sock)
+		if top, err := c.Top(ctx); err == nil && top != nil && top.PipelineID != "" && top.PipelineID != id {
+			return nil, fmt.Errorf("the admin socket %s answers for pipeline %q", sock, top.PipelineID)
+		}
+		text, err := pipelineMetricsText(ctx, c)
+		switch {
+		case err == nil:
 			if len(text) > pipelineMetricsMaxBytes {
 				return nil, fmt.Errorf("metrics larger than %d bytes", pipelineMetricsMaxBytes)
 			}
 			var p expfmt.TextParser
 			return p.TextToMetricFamilies(strings.NewReader(text))
+		case !errors.Is(err, errNoMetricsCommand) || url == "":
+			return nil, err
 		}
-		sockErr = err
+		return fetchPromFamilies(ctx, url)
 	}
 	if url == "" {
-		return nil, sockErr
+		return nil, errors.New("no admin socket and no metrics address")
 	}
 	return fetchPromFamilies(ctx, url)
 }

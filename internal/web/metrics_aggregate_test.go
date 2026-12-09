@@ -82,16 +82,25 @@ func TestConsoleMetricsAggregatesPipelines(t *testing.T) {
 type metricsPipeline struct {
 	*recPipeline
 	text string
+	id   string // PipelineID reported by top
 }
 
 func (m metricsPipeline) Metrics(context.Context) (string, error) { return m.text, nil }
+
+func (m metricsPipeline) Top(ctx context.Context) (*admin.TopInfo, error) {
+	t, err := m.recPipeline.Top(ctx)
+	if t != nil && m.id != "" {
+		t.PipelineID = m.id
+	}
+	return t, err
+}
 
 // A pipeline created by the wizard no longer has a /metrics port (observability.metrics): the console
 // reads its metrics over the admin socket, labels them with the pipeline and counts it as up.
 func TestConsoleMetricsOverAdminSocket(t *testing.T) {
 	e := newEnv(t, func(e *testEnv, c *Config) {
 		sock := filepath.Join(filepath.Dir(e.sock), "b.sock")
-		asrv := admin.NewServer(sock, metricsPipeline{recPipeline: &recPipeline{mockPipeline: &mockPipeline{}},
+		asrv := admin.NewServer(sock, metricsPipeline{recPipeline: &recPipeline{mockPipeline: &mockPipeline{}}, id: "billing",
 			text: "# HELP strand_lag_seconds Replication lag.\n# TYPE strand_lag_seconds gauge\nstrand_lag_seconds{phase=\"synced\"} 7\n"}, nil)
 		if err := asrv.Start(); err != nil {
 			t.Fatal(err)
@@ -121,5 +130,35 @@ func TestConsoleMetricsOverAdminSocket(t *testing.T) {
 	e.sampleNow()
 	if sn := e.srv.Sampler().Latest("billing"); sn == nil || len(sn.Metrics) == 0 {
 		t.Errorf("sampler did not read the metrics over the socket: %+v", sn)
+	}
+}
+
+// Review: two pipelines whose configs name the same admin socket (a copied YAML) read the same process,
+// so the second one's /metrics carried the first one's series under its own name. The console now checks
+// the pipeline the socket answers for and reports the other one as not read.
+func TestConsoleMetricsSharedSocketNotAttributed(t *testing.T) {
+	e := newEnv(t, func(e *testEnv, c *Config) {
+		sock := filepath.Join(filepath.Dir(e.sock), "s.sock")
+		asrv := admin.NewServer(sock, metricsPipeline{recPipeline: &recPipeline{mockPipeline: &mockPipeline{}}, id: "orders",
+			text: "# HELP strand_lag_seconds Replication lag.\n# TYPE strand_lag_seconds gauge\nstrand_lag_seconds{phase=\"synced\"} 9\n"}, nil)
+		if err := asrv.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = asrv.Close() })
+		copied := filepath.Join(e.dir, "copied.yaml")
+		yml := strings.Replace(fmt.Sprintf(pipelineYAML, filepath.Join(e.dir, "spool"), sock), "name: orders", "name: copied", 1)
+		if err := os.WriteFile(copied, []byte(yml), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		c.Pipelines = append(c.Pipelines, PipelineEntry{Name: "copied", Config: copied})
+	})
+	c, _ := e.loginOK()
+	_, body := e.do(c, "GET", "/metrics", "", nil)
+	if strings.Contains(body, `pipeline="copied"} 9`) || !strings.Contains(body, `strand_web_pipeline_metrics_up{pipeline="copied"} 0`) {
+		t.Errorf("metrics of another pipeline attributed to copied:\n%s", body)
+	}
+	e.sampleNow()
+	if sn := e.srv.Sampler().Latest("copied"); sn == nil || len(sn.Metrics) != 0 {
+		t.Errorf("sampler took another pipeline's metrics: %+v", sn)
 	}
 }
