@@ -469,35 +469,51 @@ func DivideTableChunks(ctx context.Context, db *sql.DB, engine model.Engine, t m
 	if err := db.QueryRowContext(ctx, fmt.Sprintf("SELECT MIN(%s), MAX(%s) FROM %s", qpk, qpk, qt)).Scan(&mn, &mx); err != nil {
 		return nil, fmt.Errorf("min/max pk of %s: %w", t, err)
 	}
-	const infMin, infMax = int64(math.MinInt64), int64(math.MaxInt64)
 	if !mn.Valid {
 		// Source rỗng: một chunk phủ mọi khóa để bắt row thừa ở target.
-		return []ChunkRange{{ID: 0, Start: infMin, End: infMax}}, nil
-	}
-	var chunks []ChunkRange
-	add := func(lo, hi int64) { chunks = append(chunks, ChunkRange{ID: len(chunks), Start: lo, End: hi}) }
-	if mn.Int64 > infMin {
-		add(infMin, mn.Int64-1)
+		return []ChunkRange{{ID: 0, Start: math.MinInt64, End: math.MaxInt64}}, nil
 	}
 	walk := fmt.Sprintf("SELECT MAX(%s) FROM (SELECT %s FROM %s WHERE %s >= %s ORDER BY %s LIMIT %d) x",
 		qpk, qpk, qt, qpk, keyPh(engine, 1), qpk, chunkSize)
-	next := mn.Int64
-	for next <= mx.Int64 {
+	return chunksFromWalk(mn.Int64, mx.Int64, func(next int64) (sql.NullInt64, error) {
 		var end sql.NullInt64
 		if err := db.QueryRowContext(ctx, walk, next).Scan(&end); err != nil {
-			return nil, fmt.Errorf("keyset walk on %s: %w", t, err)
+			return end, fmt.Errorf("keyset walk on %s: %w", t, err)
+		}
+		return end, nil
+	})
+}
+
+// chunksFromWalk covers the whole int64 key space for keys mn..mx read at the start: the open chunks below mn
+// and above mx, and between them the chunks walk returns (walk(next) = the largest key of the next chunk
+// starting at next, NULL when no key >= next is left).
+func chunksFromWalk(mn, mx int64, walk func(next int64) (sql.NullInt64, error)) ([]ChunkRange, error) {
+	const infMin, infMax = int64(math.MinInt64), int64(math.MaxInt64)
+	var chunks []ChunkRange
+	add := func(lo, hi int64) { chunks = append(chunks, ChunkRange{ID: len(chunks), Start: lo, End: hi}) }
+	if mn > infMin {
+		add(infMin, mn-1)
+	}
+	next := mn
+	for next <= mx {
+		end, err := walk(next)
+		if err != nil {
+			return nil, err
 		}
 		if !end.Valid {
+			// The rows from next on were deleted after MIN/MAX was read. The range must still be compared:
+			// rows the target still holds there are exactly the mismatches verify exists to find.
+			add(next, mx)
 			break
 		}
 		add(next, end.Int64)
-		if end.Int64 >= mx.Int64 || end.Int64 == math.MaxInt64 {
+		if end.Int64 >= mx || end.Int64 == math.MaxInt64 {
 			break
 		}
 		next = end.Int64 + 1
 	}
-	if mx.Int64 < infMax {
-		add(mx.Int64+1, infMax)
+	if mx < infMax {
+		add(mx+1, infMax)
 	}
 	return chunks, nil
 }
