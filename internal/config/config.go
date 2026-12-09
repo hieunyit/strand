@@ -273,6 +273,9 @@ const MaxSnapshotParallel = 32
 
 type LogicalBootstrapConfig struct {
 	ChunkRows string `yaml:"chunk_rows,omitempty" json:"chunk_rows,omitempty"` // auto | số dòng
+	// ChunkTimeout: thời hạn của một câu SELECT chunk (vắng = 5s). Hết hạn thì chunk được chia nhỏ và đọc
+	// lại (không làm hỏng pipeline); tăng khi source chậm để bớt lần đọc bị hủy.
+	ChunkTimeout string `yaml:"chunk_timeout,omitempty" json:"chunk_timeout,omitempty"`
 	// MaxParallel: số bảng snapshot logic cùng lúc (1..32; vắng = 1). Chunk của một bảng vẫn tuần tự; ngân
 	// sách đọc nguồn (token bucket) dùng chung. Source PostgreSQL: bỏ qua (luôn 1).
 	MaxParallel int      `yaml:"max_parallel,omitempty" json:"max_parallel,omitempty"`
@@ -631,6 +634,13 @@ func loadYAMLStrict(data []byte, secretEnv map[string]string) (*Config, error) {
 	if n := cfg.Bootstrap.Logical.MaxParallel; n < 0 || n > MaxSnapshotParallel {
 		return nil, exitcode.New("invalid_syntax", exitcode.InvalidSyntax,
 			fmt.Sprintf("invalid bootstrap.logical.max_parallel %d (want 1..%d)", n, MaxSnapshotParallel), nil)
+	}
+
+	if v := strings.TrimSpace(cfg.Bootstrap.Logical.ChunkTimeout); v != "" {
+		if d, err := time.ParseDuration(v); err != nil || d < 100*time.Millisecond || d > time.Hour {
+			return nil, exitcode.New("invalid_syntax", exitcode.InvalidSyntax,
+				fmt.Sprintf("invalid bootstrap.logical.chunk_timeout %q (want a duration between 100ms and 1h)", v), nil)
+		}
 	}
 
 	// Thiết lập giá trị mặc định theo spec nếu chưa có

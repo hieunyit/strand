@@ -302,10 +302,13 @@ func (c *PGChunkSource) ReadChunk(ctx context.Context, s *MySQLSnapshotter, chun
 			// ("10" < "9") — chunk bị cắt theo max_chunk_bytes khi đó không phủ trọn [Start, Cut] (mất row).
 			query := fmt.Sprintf("SELECT %s FROM %s AS t WHERE %s AND (%s) ORDER BY %s",
 				strings.Join(sel, ", "), quotePGTable(table), model.PGRelationRows(quotePGTable(table), "t."), cond, kq.OrderBy(false))
+			if n := ch.QueryLimit(); n > 0 { // khóa tổng quát sau khi hết giờ (ReadChunkAdaptive)
+				query += fmt.Sprintf(" LIMIT %d", n)
+			}
 			return c.queryChunk(qCtx, query, columnNames, pkIdxs, types, table, maxBytes, args...)
 		}
 		if read, err = s.Chunker.ReadChunkAdaptive(ctx, chunk, s.opts, queryFn); err != nil {
-			return ChunkRead{}, nil, fmt.Errorf("adaptive read failed for chunk [%x, %x]: %w", chunk.Lo.K, chunk.Hi.K, err)
+			return ChunkRead{}, nil, fmt.Errorf("adaptive read failed for chunk %s: %w", chunk.KeyRange(), err)
 		}
 	}
 

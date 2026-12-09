@@ -210,6 +210,20 @@ func (c *sqlChunkConn) Close() error {
 	return c.conn.Close()
 }
 
+// chunkSelect: SELECT của chunk theo tuple PK (cùng thứ tự với range-state); LIMIT khi ReadChunkAdaptive
+// giới hạn số row của lần đọc (khóa tổng quát sau khi hết giờ, xem Chunk.QueryLimit).
+func chunkSelect(kq keySQL, c *Chunk, colsStr string, table model.TableID) (string, []any, error) {
+	cond, args, err := kq.rangeCond(c.Lo, c.Hi)
+	if err != nil {
+		return "", nil, err
+	}
+	query := fmt.Sprintf("SELECT %s FROM %s WHERE %s ORDER BY %s", colsStr, quoteTable(table), cond, kq.orderBy(false))
+	if n := c.QueryLimit(); n > 0 {
+		query += fmt.Sprintf(" LIMIT %d", n)
+	}
+	return query, args, nil
+}
+
 // readChunkWatermarked đọc một chunk theo đúng thứ tự RS-2 (02 §5): low = gtid_executed →
 // WAIT_FOR_EXECUTED_GTID_SET(low) → SELECT → high. Chờ và SELECT chạy trên cùng một kết nối;
 // mỗi lần SELECT (kể cả sub-chunk sau khi chia đôi vì timeout) mở kết nối mới và chờ lại,
@@ -249,6 +263,12 @@ func (s *MySQLSnapshotter) readChunkWatermarked(
 	}
 
 	queryFn := func(qCtx context.Context, c *Chunk, maxBytes int64) ([]*model.RowChange, int64, error) {
+		// Timeout của SELECT (opts.Timeout) chỉ tính cho chính câu SELECT: mở kết nối và chờ GTID dùng ctx
+		// cha, rồi SELECT nhận lại trọn thời hạn (selectCtx), không bị phần chờ replica ăn mất.
+		limit, hasLimit := time.Duration(0), false
+		if dl, ok := qCtx.Deadline(); ok {
+			limit, hasLimit = time.Until(dl), true
+		}
 		conn, err := src.OpenChunkConn(ctx)
 		if err != nil {
 			return nil, 0, err
@@ -265,19 +285,24 @@ func (s *MySQLSnapshotter) readChunkWatermarked(
 			}
 			time.Sleep(time.Duration(attempt*attempt) * 5 * time.Millisecond)
 		}
+		selectCtx := qCtx
+		if hasLimit {
+			var cancel context.CancelFunc
+			selectCtx, cancel = context.WithTimeout(ctx, limit)
+			defer cancel()
+		}
 		// Watermark (RS-2): SELECT chunk theo tuple PK, cùng thứ tự với range-state (pkey.go, keysql.go).
-		cond, args, err := kq.rangeCond(c.Lo, c.Hi)
+		query, args, err := chunkSelect(kq, c, colsStr, table)
 		if err != nil {
 			return nil, 0, err
 		}
-		query := fmt.Sprintf("SELECT %s FROM %s WHERE %s ORDER BY %s", colsStr, quoteTable(table), cond, kq.orderBy(false))
-		return conn.QueryChunk(qCtx, query, args, columnNames, pkIdxs, table, maxBytes)
+		return conn.QueryChunk(selectCtx, query, args, columnNames, pkIdxs, table, maxBytes)
 	}
 
 	// Đọc chunk có cơ chế adaptive split, timeout và trần byte (spec 02 §5)
 	read, err := s.Chunker.ReadChunkAdaptive(ctx, chunk, s.opts, queryFn)
 	if err != nil {
-		return ChunkRead{}, nil, fmt.Errorf("adaptive read failed for chunk [%d, %d]: %w", chunk.StartPK, chunk.EndPK, err)
+		return ChunkRead{}, nil, fmt.Errorf("adaptive read failed for chunk %s: %w", chunk.KeyRange(), err)
 	}
 
 	if discarded != nil {
@@ -321,16 +346,15 @@ func (s *MySQLSnapshotter) readChunkPos(
 			return nil, 0, err
 		}
 		defer conn.Close()
-		cond, args, err := kq.rangeCond(c.Lo, c.Hi)
+		query, args, err := chunkSelect(kq, c, colsStr, table)
 		if err != nil {
 			return nil, 0, err
 		}
-		query := fmt.Sprintf("SELECT %s FROM %s WHERE %s ORDER BY %s", colsStr, quoteTable(table), cond, kq.orderBy(false))
 		return conn.QueryChunk(qCtx, query, args, columnNames, pkIdxs, table, maxBytes)
 	}
 	read, err := s.Chunker.ReadChunkAdaptive(ctx, chunk, s.opts, queryFn)
 	if err != nil {
-		return ChunkRead{}, nil, fmt.Errorf("adaptive read failed for chunk [%d, %d]: %w", chunk.StartPK, chunk.EndPK, err)
+		return ChunkRead{}, nil, fmt.Errorf("adaptive read failed for chunk %s: %w", chunk.KeyRange(), err)
 	}
 	high, err := s.Pos.High(ctx)
 	if err != nil {
@@ -388,7 +412,8 @@ type MySQLSnapshotter struct {
 	NextChunkRows func(table model.TableID, st ChunkStat) int64
 	// OnChunk reports phase timings for operational diagnosis; credentials and row values are never included.
 	OnChunk func(ChunkDiagnostic)
-	OnPhase func(table model.TableID, startPK, endPK int64, phase string, elapsed time.Duration)
+	// keys: Chunk.KeyRange (cận thật, kể cả với khóa tổng quát mà startPK/endPK = 0).
+	OnPhase func(table model.TableID, startPK, endPK int64, keys, phase string, elapsed time.Duration)
 	// OnTargetFlush reports MySQL target transaction timing without SQL arguments or row data.
 	OnTargetFlush func(table model.TableID, d TargetFlushDiagnostic)
 
@@ -440,6 +465,7 @@ type MySQLSnapshotter struct {
 type ChunkDiagnostic struct {
 	Table                              model.TableID
 	StartPK, EndPK                     int64
+	Keys                               string // Chunk.KeyRange: cận thật của chunk (khóa tổng quát: StartPK/EndPK = 0)
 	Rows                               int
 	Bytes                              int64
 	Read, Rendezvous, Flush, Pace      time.Duration
@@ -1069,7 +1095,7 @@ func (s *MySQLSnapshotter) SnapshotAddKeys(
 		}
 		diag.Read = time.Since(readStart)
 		if s.OnPhase != nil {
-			s.OnPhase(table, chunk.StartPK, chunk.EndPK, "read", diag.Read)
+			s.OnPhase(table, chunk.StartPK, chunk.EndPK, chunk.KeyRange(), "read", diag.Read)
 		}
 		stat.Elapsed += diag.Read
 		stat.Bytes += read.Bytes
@@ -1099,7 +1125,7 @@ func (s *MySQLSnapshotter) SnapshotAddKeys(
 		}
 		diag.Rendezvous = time.Since(rendezvousStart)
 		if s.OnPhase != nil {
-			s.OnPhase(table, chunk.StartPK, chunk.EndPK, "rendezvous", diag.Rendezvous)
+			s.OnPhase(table, chunk.StartPK, chunk.EndPK, chunk.KeyRange(), "rendezvous", diag.Rendezvous)
 		}
 
 		// Flush: merge có thứ tự snapshot và buffer trong 1 transaction ở target và chuyển sang StateDone
@@ -1134,13 +1160,13 @@ func (s *MySQLSnapshotter) SnapshotAddKeys(
 		}
 		diag.Flush = time.Since(flushStart)
 		if s.OnPhase != nil {
-			s.OnPhase(table, chunk.StartPK, chunk.EndPK, "flush", diag.Flush)
+			s.OnPhase(table, chunk.StartPK, chunk.EndPK, chunk.KeyRange(), "flush", diag.Flush)
 		}
 		if err == nil && chunk.KeySet != nil {
 			s.RereadKeysTotal.Add(int64(len(chunk.KeySet)))
 		}
 		if err != nil {
-			return nil, fmt.Errorf("failed to flush chunk [%d, %d] to target: %w", chunk.StartPK, chunk.EndPK, err)
+			return nil, fmt.Errorf("failed to flush chunk %s to target: %w", chunk.KeyRange(), err)
 		}
 
 		// Throttling nếu có
@@ -1154,9 +1180,10 @@ func (s *MySQLSnapshotter) SnapshotAddKeys(
 		}
 		diag.Pace = time.Since(paceStart)
 		if s.OnPhase != nil {
-			s.OnPhase(table, chunk.StartPK, chunk.EndPK, "pace", diag.Pace)
+			s.OnPhase(table, chunk.StartPK, chunk.EndPK, chunk.KeyRange(), "pace", diag.Pace)
 		}
 		if s.OnChunk != nil {
+			diag.Keys = chunk.KeyRange()
 			s.OnChunk(diag)
 		}
 		return rest, nil

@@ -538,7 +538,7 @@ func (m *RangeStateManager) SplitReading(chunk *Chunk, cut Bound) (*Chunk, error
 	rest := &Chunk{ID: chunk.ID*10 + 3, Table: chunk.Table, PKCol: chunk.PKCol, Lo: restLo, Hi: chunk.Hi,
 		IsTail: chunk.IsTail, EstimatedRows: chunk.EstimatedRows, State: StateReading,
 		LowWatermark: chunk.LowWatermark, LowSnapshot: chunk.LowSnapshot,
-		BufferedChanges: map[Key]*model.RowChange{}, Continuation: true, codec: tr.Codec}
+		BufferedChanges: map[Key]*model.RowChange{}, Continuation: true, codec: tr.Codec, readLimit: chunk.readLimit}
 	for pk, rc := range chunk.BufferedChanges {
 		if pk > cut.K {
 			rest.BufferedChanges[pk] = rc

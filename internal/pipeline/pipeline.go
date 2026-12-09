@@ -1085,6 +1085,9 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 		}
 		opts.DefaultChunkRows = n
 	}
+	if v := strings.TrimSpace(p.cfg.Bootstrap.Logical.ChunkTimeout); v != "" {
+		opts.Timeout, _ = time.ParseDuration(v) // đã kiểm ở config.Load
+	}
 	p.snapChunkRows.Store(opts.DefaultChunkRows)
 	p.snap = snapshot.NewMySQLSnapshotter(opts)
 	p.snap.Barrier = p.barrier
@@ -1107,12 +1110,12 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 		snapRows.Add(float64(rows))
 		snapBytes.Add(float64(bytes))
 	}
-	p.snap.OnPhase = func(table model.TableID, startPK, endPK int64, phase string, elapsed time.Duration) {
-		p.log.Info("snapshot chunk phase", "table", table.String(), "start_pk", startPK, "end_pk", endPK,
+	p.snap.OnPhase = func(table model.TableID, startPK, endPK int64, keys, phase string, elapsed time.Duration) {
+		p.log.Info("snapshot chunk phase", "table", table.String(), "start_pk", startPK, "end_pk", endPK, "keys", keys,
 			"phase", phase, "duration", elapsed.Round(time.Millisecond).String())
 	}
 	p.snap.OnChunk = func(d snapshot.ChunkDiagnostic) {
-		p.log.Info("snapshot chunk", "table", d.Table.String(), "start_pk", d.StartPK, "end_pk", d.EndPK,
+		p.log.Info("snapshot chunk", "table", d.Table.String(), "start_pk", d.StartPK, "end_pk", d.EndPK, "keys", d.Keys,
 			"rows", d.Rows, "bytes", d.Bytes, "reread", d.Reread,
 			"read", d.Read.Round(time.Millisecond).String(), "rendezvous", d.Rendezvous.Round(time.Millisecond).String(),
 			"flush", d.Flush.Round(time.Millisecond).String(),

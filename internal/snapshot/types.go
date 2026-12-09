@@ -139,7 +139,17 @@ type Chunk struct {
 	// với low watermark và buffer từ low của chunk gốc; lần đọc kế tiếp KHÔNG lấy low mới (xem
 	// SplitReading vì sao đọc muộn hơn vẫn đúng).
 	Continuation bool
+
+	// readLimit (khóa tổng quát): số row tối đa của lần đọc kế tiếp, đặt sau khi SELECT của chunk hết giờ
+	// (ReadChunkAdaptive) và được SplitReading chép sang phần đuôi. 0 = không giới hạn.
+	readLimit int64
+	// queryLimit: giới hạn số row của lần gọi QueryChunkFunc đang chạy (xem QueryLimit).
+	queryLimit int64
 }
+
+// QueryLimit: số row tối đa mà QueryChunkFunc cần trả cho lần đọc này (0 = cả chunk). Khi > 0, hàm đọc
+// nên thêm LIMIT (ORDER BY khóa giữ nguyên) để source ngừng quét sớm; trả nhiều row hơn vẫn đúng, chỉ chậm.
+func (c *Chunk) QueryLimit() int64 { return c.queryLimit }
 
 // RowCount trả về số lượng hàng ước tính trong chunk.
 func (c *Chunk) RowCount() int64 {

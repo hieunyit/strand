@@ -544,6 +544,7 @@ Mỗi phía chọn **một** trong các cách:
 | `bootstrap.start_at` | rỗng | Vị trí bắt đầu như `--start-at` (cờ thắng). Chỉ dùng khi target chưa có checkpoint; có checkpoint thì bị bỏ qua |
 | `bootstrap.per_table.<t>.mode` | — | Chỉ `strand plan` đọc (ETA theo bảng); `sync` không dùng |
 | `bootstrap.logical.chunk_rows` | `auto` (5000) | Số row mỗi chunk snapshot |
+| `bootstrap.logical.chunk_timeout` | `5s` | Thời hạn của **một** câu SELECT chunk (100ms–1h; không tính thời gian mở kết nối và chờ GTID). Hết hạn **không** làm hỏng pipeline: chunk được hủy rồi đọc lại nhỏ hơn — PK một cột số nguyên chia đôi theo khóa; PK chuỗi/nhiều cột (ví dụ `django_session.session_key`) đọc lại phần đầu với `LIMIT` giảm một nửa mỗi lần, phần còn lại đọc tiếp ngay sau (không mất, không trùng row). Lần đọc còn 1 row không bị giới hạn thời gian. Tăng (ví dụ `30s`) khi source chậm hoặc row to để bớt lần đọc bị hủy. Áp dụng cho source MySQL/MariaDB và PostgreSQL; MongoDB bỏ qua |
 | `bootstrap.logical.max_parallel` | 1 | Số bảng snapshot logic **cùng lúc** (1–32). Chunk của một bảng vẫn đọc tuần tự; các bảng khác nhau chạy song song và cùng chia **một** ngân sách đọc nguồn (`iops.soft/hard`). Bảng lớn được bắt đầu trước. Source PostgreSQL: bỏ qua (luôn 1, có cảnh báo). MongoDB: tổng số worker copy collection, collection lớn được chia thành khoảng `_id` cho nhiều worker (mục "Pipeline MongoDB → MongoDB"). Mục 8.1 |
 | `bootstrap.logical.windows` | rỗng (mọi lúc) | Khung giờ cho phép snapshot, ví dụ `["22:00-06:00"]` (giờ địa phương của process; qua nửa đêm được). Khi `bootstrap_retention_risk` bật, snapshot chạy cả ngoài khung |
 | `bootstrap.create_schema` | `auto` | Mục 3.1 |
@@ -1634,6 +1635,7 @@ strand verify -c billing.yaml --mode full --table public.orders
 | `top`/`pause`/... báo `sets no observability.admin_socket` | File `-c` không khai báo admin socket | Thêm `observability.admin_socket` rồi restart, hoặc dùng `--socket` |
 | Snapshot đứng yên | Governor dừng (zone Red), breaker mở, ngoài `windows`, `pause --snapshot` | `strand top`; xem `strand_governor_*`, `strand_breaker_open` |
 | Lag tăng mãi | Target ghi chậm hơn source | `relaxed` + tăng `workers.max`; kiểm IO target |
+| Bản cũ: sync dừng với `adaptive read failed for chunk [0, 0]: chunk read query failed ...: context deadline exceeded` | SELECT một chunk của bảng PK chuỗi/nhiều cột (ví dụ `django_session`) chậm hơn `bootstrap.logical.chunk_timeout` (5s); bản cũ không chia nhỏ được chunk loại này | Nâng cấp: chunk hết hạn được đọc lại với `LIMIT` nhỏ dần, snapshot chậm lại thay vì dừng; plan đã lưu được dùng tiếp sau restart. Log `snapshot chunk phase` / `snapshot chunk` có trường `keys` ghi cận thật của chunk (cột chuỗi chỉ in độ dài + `sha256:` 8 ký tự hex, không in giá trị). Source chậm kéo dài: tăng `bootstrap.logical.chunk_timeout` (ví dụ `30s`) |
 
 ### 10.3 Giới hạn đã biết
 

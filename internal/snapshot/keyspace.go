@@ -1,7 +1,11 @@
 package snapshot
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"math"
+	"strings"
 
 	"strand/internal/model"
 )
@@ -104,4 +108,80 @@ func (c *Chunk) fillFromIntFields() {
 // contains: khóa k thuộc range chính [Lo, Hi] của chunk.
 func (c *Chunk) contains(k Key) bool {
 	return geLo(k, c.Lo) && k <= c.Hi.K
+}
+
+// KeyRange mô tả range khóa của chunk cho log và thông báo lỗi. PK một cột số nguyên: "[start, end]" như
+// trước. Khóa tổng quát (StartPK/EndPK luôn 0 nên "[0, 0]" vô nghĩa): cận thật theo từng cột PK, "(" khi
+// cận dưới loại trừ. Cột số / thời gian / UUID in nguyên giá trị; cột chuỗi / nhị phân (có thể là token
+// phiên, email...) chỉ in độ dài và dấu vân tay sha256 — không đưa giá trị row vào log.
+func (c *Chunk) KeyRange() string {
+	codec := codecOrInt(c.codec)
+	if codec.IsSingleInt() {
+		if c.KeySet != nil || c.Keys != nil {
+			n := len(c.KeySet)
+			if n == 0 {
+				n = len(c.Keys)
+			}
+			return fmt.Sprintf("%d keys in [%d, %d]", n, c.StartPK, c.EndPK)
+		}
+		if c.IsTail {
+			return fmt.Sprintf("[%d, +inf)", c.StartPK)
+		}
+		return fmt.Sprintf("[%d, %d]", c.StartPK, c.EndPK)
+	}
+	if c.KeySet != nil {
+		return fmt.Sprintf("%d keys", len(c.KeySet))
+	}
+	open := "["
+	if c.Lo.Excl {
+		open = "("
+	}
+	hi := describeBound(codec, c.Hi) + "]"
+	if c.IsTail {
+		hi = "+inf)"
+	}
+	return open + describeBound(codec, c.Lo) + ", " + hi
+}
+
+// describeBound: giá trị cận theo cột PK (xem KeyRange); tuple nhiều cột in trong ngoặc.
+func describeBound(codec *PKCodec, b Bound) string {
+	if len(b.V) == 0 {
+		return "?"
+	}
+	parts := make([]string, len(b.V))
+	for i, v := range b.V {
+		kind := PKBytes
+		if i < len(codec.Cols) {
+			kind = codec.Cols[i].Kind
+		}
+		parts[i] = describeKeyPart(kind, v)
+	}
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	return "(" + strings.Join(parts, ", ") + ")"
+}
+
+func describeKeyPart(kind PKKind, v model.Value) string {
+	if v == nil {
+		return "NULL"
+	}
+	switch kind {
+	case PKInt, PKUint, PKDecimal, PKDateTime, PKTime, PKUUID:
+		if b, ok := v.([]byte); ok {
+			return string(b)
+		}
+		return fmt.Sprint(v)
+	}
+	var raw []byte
+	switch x := v.(type) {
+	case []byte:
+		raw = x
+	case string:
+		raw = []byte(x)
+	default:
+		raw = []byte(fmt.Sprint(x))
+	}
+	sum := sha256.Sum256(raw)
+	return fmt.Sprintf("<str len=%d sha256:%s>", len(raw), hex.EncodeToString(sum[:4]))
 }

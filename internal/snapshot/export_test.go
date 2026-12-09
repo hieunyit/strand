@@ -45,3 +45,16 @@ func KeyRangeDebugForTest(ctx context.Context, db *sql.DB, t model.TableID, code
 	err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quoteTable(t)+" WHERE "+cond, args...).Scan(&n)
 	return fmt.Sprintf("%s %#v %#v", cond, lo.V, hi.V), n, err
 }
+
+// NewSQLSourceQuerierForTest: SourceQuerier thật trên db (như khi MySQLSnapshotter.Source = nil), để test
+// bọc kết nối đọc chunk.
+func NewSQLSourceQuerierForTest(db *sql.DB) SourceQuerier { return &sqlSourceQuerier{db: db} }
+
+// NewKeyChunkForTest: chunk khóa tổng quát [lo, hi] với ước lượng est row (như keyset walk tạo).
+func NewKeyChunkForTest(t model.TableID, codec *PKCodec, lo, hi Bound, est int64) *Chunk {
+	return &Chunk{ID: 1, Table: t, Lo: lo, Hi: hi, EstimatedRows: est, State: StateReading,
+		BufferedChanges: map[Key]*model.RowChange{}, codec: codec}
+}
+
+// ReadLimitForTest: giới hạn row mà lần đọc kế tiếp (phần đuôi sau SplitReading) sẽ dùng.
+func ReadLimitForTest(c *Chunk) int64 { return c.readLimit }

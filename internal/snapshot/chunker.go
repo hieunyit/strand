@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync/atomic"
+	"time"
 
 	"strand/internal/model"
 )
@@ -134,8 +136,12 @@ type ChunkRead struct {
 }
 
 // ReadChunkAdaptive đọc dữ liệu của một chunk và tự động thích ứng theo các quy tắc trong spec/02 §5:
-//  1. Timeout SELECT của chunk (mặc định 5s): Hủy, chia đôi, chạy lại.
-//     QUY TẮC BẮT BUỘC: Không áp timeout khi chunk chỉ còn 1 row (min_chunk_rows = 1).
+//  1. Timeout SELECT của chunk (mặc định 5s): Hủy, chia nhỏ, chạy lại. PK một cột số nguyên: chia đôi
+//     theo khóa. Khóa tổng quát (chuỗi, tuple — không có "điểm giữa"): đọc lại với giới hạn số row
+//     (ORDER BY khóa LIMIT n, n giảm một nửa mỗi lần hết giờ); kết quả bị cắt ở khóa cuối đã đọc
+//     (Truncated) và phần còn lại đọc tiếp như khi chạm max_chunk_bytes, bắt đầu từ cỡ n vừa đọc được.
+//     QUY TẮC BẮT BUỘC: Không áp timeout khi chunk (hoặc giới hạn) chỉ còn 1 row (min_chunk_rows = 1) —
+//     một lần đọc chậm không bao giờ làm hỏng pipeline, chỉ làm snapshot chậm lại.
 //  2. max_chunk_bytes (mặc định 64MB) là trần RAM của phần đã đọc (review R10): truy vấn dừng khi chạm
 //     trần và kết quả bị cắt ở khóa cuối đã đọc (Truncated). Trần vượt tối đa một row: row lớn hơn
 //     max_chunk_bytes vẫn được đọc (một mình), không gây vòng lặp.
@@ -155,55 +161,108 @@ func (c *Chunker) ReadChunkAdaptive(
 	return c.readBounded(ctx, chunk, opts, queryFn, opts.MaxChunkBytes)
 }
 
-func (c *Chunker) readBounded(ctx context.Context, chunk *Chunk, opts ChunkOptions, queryFn QueryChunkFunc, budget int64) (ChunkRead, error) {
-	// Kiểm tra nếu chunk chỉ có <= min_chunk_rows:
-	// "Không áp khi chunk chỉ còn 1 row" -> Chạy trực tiếp với parent ctx (không áp opts.Timeout)
-	isSingleRow := chunk.RowCount() <= opts.MinChunkRows
+// isQueryTimeout: lần SELECT hỏng vì hết opts.Timeout của chính nó (không phải vì ctx cha bị hủy). Driver
+// có thể trả lỗi khác (ví dụ kết nối bị đóng giữa chừng) khi deadline cắt ngang lúc đang đọc row, nên xét
+// cả trạng thái của queryCtx.
+func isQueryTimeout(ctx, queryCtx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(queryCtx.Err(), context.DeadlineExceeded)
+}
 
-	queryCtx, cancel := ctx, context.CancelFunc(func() {})
-	if !isSingleRow && opts.Timeout > 0 {
-		queryCtx, cancel = context.WithTimeout(ctx, opts.Timeout)
+func (c *Chunker) readBounded(ctx context.Context, chunk *Chunk, opts ChunkOptions, queryFn QueryChunkFunc, budget int64) (ChunkRead, error) {
+	splittable := codecOrInt(chunk.codec).IsSingleInt()
+	// limit > 0: chỉ đọc tối đa limit row đầu của chunk (khóa tổng quát sau khi hết giờ, xem ReadChunkAdaptive).
+	limit := chunk.readLimit
+	if splittable {
+		limit = 0
 	}
-	rows, totalBytes, err := queryFn(queryCtx, chunk, budget)
-	cancel()
-	if err != nil {
-		// Timeout của câu SELECT chunk: chia đôi, đọc nửa trái rồi nửa phải với phần ngân sách còn lại.
-		if errors.Is(err, context.DeadlineExceeded) && !isSingleRow && ctx.Err() == nil {
-			if left, right, ok := c.SplitChunk(chunk, opts.MinChunkRows); ok {
-				l, err := c.readBounded(ctx, left, opts, queryFn, budget)
-				if err != nil {
-					return ChunkRead{}, err
-				}
-				if l.Truncated {
-					return l, nil
-				}
-				if l.Bytes >= budget {
-					return ChunkRead{Rows: l.Rows, Bytes: l.Bytes, Cut: left.Hi, CutPK: left.EndPK, Truncated: true}, nil
-				}
-				r, err := c.readBounded(ctx, right, opts, queryFn, budget-l.Bytes)
-				if err != nil {
-					return ChunkRead{}, err
-				}
-				return ChunkRead{Rows: append(l.Rows, r.Rows...), Bytes: l.Bytes + r.Bytes, Cut: r.Cut, CutPK: r.CutPK, Truncated: r.Truncated}, nil
-			}
+	defer func() { chunk.queryLimit = 0 }()
+	for {
+		rowsWanted := chunk.RowCount()
+		if limit > 0 && limit < rowsWanted {
+			rowsWanted = limit
+		} else {
+			limit = 0
 		}
-		return ChunkRead{}, fmt.Errorf("chunk read query failed (chunk [%d, %d]): %w", chunk.StartPK, chunk.EndPK, err)
-	}
-	out := ChunkRead{Rows: rows, Bytes: totalBytes, Cut: chunk.Hi, CutPK: chunk.EndPK}
-	if budget > 0 && totalBytes >= budget && len(rows) > 0 {
-		codec := codecOrInt(chunk.codec)
-		vals := rows[len(rows)-1].Key
-		k, err := codec.Encode(vals)
+		chunk.queryLimit = limit
+		// "Không áp khi chunk chỉ còn 1 row" -> Chạy trực tiếp với parent ctx (không áp opts.Timeout)
+		isSingleRow := rowsWanted <= opts.MinChunkRows
+
+		queryCtx, cancel := ctx, context.CancelFunc(func() {})
+		if !isSingleRow && opts.Timeout > 0 {
+			queryCtx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		}
+		start := time.Now()
+		rows, totalBytes, err := queryFn(queryCtx, chunk, budget)
+		elapsed := time.Since(start)
+		timedOut := err != nil && !isSingleRow && isQueryTimeout(ctx, queryCtx, err)
+		cancel()
 		if err != nil {
-			return ChunkRead{}, fmt.Errorf("chunk [%x, %x]: %w", chunk.Lo.K, chunk.Hi.K, err)
+			if timedOut && splittable {
+				// Timeout của câu SELECT chunk: chia đôi, đọc nửa trái rồi nửa phải với phần ngân sách còn lại.
+				if left, right, ok := c.SplitChunk(chunk, opts.MinChunkRows); ok {
+					l, err := c.readBounded(ctx, left, opts, queryFn, budget)
+					if err != nil {
+						return ChunkRead{}, err
+					}
+					if l.Truncated {
+						return l, nil
+					}
+					if l.Bytes >= budget {
+						return ChunkRead{Rows: l.Rows, Bytes: l.Bytes, Cut: left.Hi, CutPK: left.EndPK, Truncated: true}, nil
+					}
+					r, err := c.readBounded(ctx, right, opts, queryFn, budget-l.Bytes)
+					if err != nil {
+						return ChunkRead{}, err
+					}
+					return ChunkRead{Rows: append(l.Rows, r.Rows...), Bytes: l.Bytes + r.Bytes, Cut: r.Cut, CutPK: r.CutPK, Truncated: r.Truncated}, nil
+				}
+			}
+			if timedOut && !splittable {
+				// Khóa tổng quát: không chia đôi theo khóa được — đọc lại phần đầu của chunk với nửa số row.
+				next := rowsWanted / 2
+				if rowsWanted == math.MaxInt64 { // không có ước lượng: bắt đầu từ cỡ chunk mặc định
+					next = opts.DefaultChunkRows
+					if next <= 0 {
+						next = 5000
+					}
+				}
+				if next < opts.MinChunkRows {
+					next = opts.MinChunkRows
+				}
+				limit = next
+				c.splitCounter.Add(1)
+				continue
+			}
+			return ChunkRead{}, fmt.Errorf("chunk read query failed (chunk %s): %w", chunk.KeyRange(), err)
 		}
-		if k < chunk.Hi.K {
-			out.Cut, out.Truncated = Bound{K: k, V: append([]model.Value(nil), vals...)}, true
-			if codec.IsSingleInt() {
-				out.CutPK, _ = toInt64(vals[0])
-				out.Cut = IntBound(out.CutPK)
+		out := ChunkRead{Rows: rows, Bytes: totalBytes, Cut: chunk.Hi, CutPK: chunk.EndPK}
+		limited := limit > 0 && int64(len(rows)) >= limit
+		if len(rows) > 0 && (limited || (budget > 0 && totalBytes >= budget)) {
+			codec := codecOrInt(chunk.codec)
+			vals := rows[len(rows)-1].Key
+			k, err := codec.Encode(vals)
+			if err != nil {
+				return ChunkRead{}, fmt.Errorf("chunk %s: %w", chunk.KeyRange(), err)
+			}
+			if k < chunk.Hi.K {
+				out.Cut, out.Truncated = Bound{K: k, V: append([]model.Value(nil), vals...)}, true
+				if codec.IsSingleInt() {
+					out.CutPK, _ = toInt64(vals[0])
+					out.Cut = IntBound(out.CutPK)
+				}
 			}
 		}
+		if limit > 0 {
+			// Cỡ cho phần còn lại (SplitReading chép sang chunk tiếp): tăng gấp đôi khi lần đọc nhanh hẳn so với
+			// timeout, để snapshot quay lại cỡ chunk bình thường khi source hết chậm.
+			if opts.Timeout > 0 && elapsed < opts.Timeout/4 {
+				limit *= 2
+			}
+			chunk.readLimit = limit
+		}
+		return out, nil
 	}
-	return out, nil
 }
