@@ -234,7 +234,7 @@ func (w *PGWriter) ApplyBatch(ctx context.Context, batch []*model.Txn, delta Del
 			if err := orderer.WaitTurn(ctx, batch[0].Seq()); err != nil {
 				return err
 			}
-			d.turn = nil // đã có lượt
+			d.hasTurn = true // đã có lượt: không chờ nữa, nhưng vẫn ghi nhận lúc ghi dữ liệu
 		}
 	}
 	return w.applyBatchOnce(ctx, batch, delta, orderer, strict)
@@ -358,6 +358,8 @@ func (w *PGWriter) applyTx(ctx context.Context, tx pgx.Tx, batch []*model.Txn, d
 	if o := delta.turn; o != nil {
 		// Strict song song: dữ liệu đã ghi, giờ mới chờ lượt (row toàn cục và commit theo seq).
 		o.EndApply(batch[0].Seq())
+	}
+	if o := delta.turn; o != nil && !delta.hasTurn {
 		if delta.OnApplied != nil {
 			delta.OnApplied()
 		}

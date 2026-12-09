@@ -38,8 +38,11 @@ type DeltaRow struct {
 	// commit — từ đó batch không xin thêm lock nào, batch sau chạm cùng row chỉ phải chờ nó commit.
 	OnApplied func()
 
-	// turn (strict song song, đặt bởi writer PG): chờ lượt sau khi ghi dữ liệu, trước row toàn cục.
-	turn *CommitOrderer
+	// turn (strict song song, đặt bởi writer PG): ghi nhận lúc ghi dữ liệu (BeginApply/EndApply) và, trừ
+	// khi hasTurn, chờ lượt sau khi ghi dữ liệu, trước row toàn cục. hasTurn: lần ghi lại sau khi nhường,
+	// batch đã có lượt — vẫn ghi nhận lúc ghi để batch sau giữ lock nó cần biết mà nhường.
+	turn    *CommitOrderer
+	hasTurn bool
 }
 
 // errYieldTurn: batch nhường lượt (strict song song) — transaction đã rollback, ghi lại khi đến lượt.
@@ -371,7 +374,7 @@ func (w *MySQLWriter) ApplyBatch(ctx context.Context, batch []*model.Txn, delta 
 	// rồi ghi lại (lần sau đã có lượt nên không chờ nữa).
 	waitTurn := parallel
 	for {
-		yielded, err := w.applyBatchOnce(ctx, batch, delta, orderer, strict, waitTurn)
+		yielded, err := w.applyBatchOnce(ctx, batch, delta, orderer, strict, parallel, waitTurn)
 		if err != nil || !yielded {
 			return err
 		}
@@ -382,9 +385,12 @@ func (w *MySQLWriter) ApplyBatch(ctx context.Context, batch []*model.Txn, delta 
 	}
 }
 
-// applyBatchOnce: một lần ghi batch trong một transaction. waitTurn (strict song song): chờ lượt sau khi
-// ghi dữ liệu; yielded = true khi phải nhường (transaction đã rollback, không gì được commit).
-func (w *MySQLWriter) applyBatchOnce(ctx context.Context, batch []*model.Txn, delta DeltaRow, orderer *CommitOrderer, strict, waitTurn bool) (yielded bool, err error) {
+// applyBatchOnce: một lần ghi batch trong một transaction. parallel (strict song song): ghi nhận lúc ghi
+// dữ liệu (BeginApply/EndApply) — kể cả lần ghi lại sau khi nhường, khi batch đã có lượt: batch sau đang
+// giữ lock mà nó cần trong lúc chờ lượt chỉ nhường khi thấy batch đến lượt đang ghi (WaitTurnOrYield);
+// không ghi nhận thì hai bên chờ nhau tới innodb_lock_wait_timeout. waitTurn: chờ lượt sau khi ghi dữ
+// liệu; yielded = true khi phải nhường (transaction đã rollback, không gì được commit).
+func (w *MySQLWriter) applyBatchOnce(ctx context.Context, batch []*model.Txn, delta DeltaRow, orderer *CommitOrderer, strict, parallel, waitTurn bool) (yielded bool, err error) {
 	tx, err := w.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("failed to begin transaction: %w", err)
@@ -392,7 +398,7 @@ func (w *MySQLWriter) applyBatchOnce(ctx context.Context, batch []*model.Txn, de
 	defer tx.Rollback()
 	committing := false
 
-	if waitTurn {
+	if parallel {
 		orderer.BeginApply(batch[0].Seq())
 		defer orderer.EndApply(batch[0].Seq())
 	}
@@ -448,8 +454,10 @@ func (w *MySQLWriter) applyBatchOnce(ctx context.Context, batch []*model.Txn, de
 	}
 
 	// 3. Strict song song: dữ liệu đã ghi, giờ mới chờ lượt (row toàn cục và commit theo seq).
-	if waitTurn {
+	if parallel {
 		orderer.EndApply(batch[0].Seq())
+	}
+	if waitTurn {
 		if delta.OnApplied != nil {
 			delta.OnApplied()
 		}
