@@ -73,7 +73,14 @@ func TestMDB_E2E_ReplicaWithoutLogSlaveUpdatesRefused(t *testing.T) {
 	}
 	minimal := strandCfg{Name: "e2e-mdb-replica-updates-min", SourceDSN: fmt.Sprintf("strand:%s@tcp(%s)/", mdbPass, src.Addr),
 		TargetDSN: fmt.Sprintf("strand:%s@tcp(%s)/strand", mdbPass, dst.Addr), Include: []string{"app.*"}, Dir: testDir(t)}
-	out, code = runStrandCLI(t, time.Minute, "validate", "-c", minimal.write(t))
+	minimalPath := minimal.write(t)
+	// Running: Slaves_running still shows it, so it is refused even without SLAVE MONITOR.
+	if out, code = runStrandCLI(t, time.Minute, "validate", "-c", minimalPath); code != 3 || !strings.Contains(out, "log_slave_updates=OFF") {
+		t.Fatalf("validate without SLAVE MONITOR, replication running: exit %d, want 3\n%s", code, out)
+	}
+	// Stopped: not visible without SLAVE MONITOR, so validate passes with a warning saying so.
+	src.exec(t, "STOP SLAVE 'up'")
+	out, code = runStrandCLI(t, time.Minute, "validate", "-c", minimalPath)
 	if code != 0 || !strings.Contains(out, "SLAVE MONITOR") || !strings.Contains(out, "stopped replication connection") {
 		t.Fatalf("validate without SLAVE MONITOR: exit %d, want 0 with a warning\n%s", code, out)
 	}
