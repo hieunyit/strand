@@ -279,11 +279,11 @@
     <p class="card-desc">Every save keeps the replaced configuration on this host. Restoring one checks it with <code>strand validate</code> and keeps the current configuration as a new previous version. Pipeline credentials are not part of it and stay as they are.</p>
     {{if .ConfigVersions}}<div class="tablewrap"><table class="data-table"><caption class="sr-only">Previous versions of the configuration</caption>
       <thead><tr><th scope="col">Saved</th><th scope="col">Size</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>
-      {{range .ConfigVersions}}<tr><td>{{ts .Saved}}</td><td>{{bytes64 .Bytes}}</td>
+      {{range .ConfigVersions}}<tr><td>{{ts .Saved}}{{if .Seq}} <span class="muted small">(save {{.Seq}} in that second)</span>{{end}}</td><td>{{bytes64 .Bytes}}</td>
         <td><button class="btn small" type="button" data-version-check="{{.ID}}">Compare</button>
         <button class="btn small" type="button" data-version-restore="{{.ID}}">Restore</button></td></tr>{{end}}
       </tbody></table></div>
-    <label class="check"><input type="checkbox" id="version-restart"><span>Restart pipeline after restoring</span></label>
+    <div class="mt14"><label class="check"><input type="checkbox" id="version-restart"><span>Restart pipeline after restoring</span></label></div>
     <div id="version-result" class="mt14" hidden>
       <h3 id="version-result-title">Changes</h3>
       <table class="data-table"><caption class="sr-only">Settings the restore changes</caption><thead><tr><th scope="col">Setting</th><th scope="col">Now</th><th scope="col">In this version</th></tr></thead><tbody id="version-changes"></tbody></table>

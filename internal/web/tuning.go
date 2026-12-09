@@ -198,7 +198,7 @@ var tuningDefs = []tuningDef{
 	{Key: "source_databases", Path: []string{"source", "databases"}, Kind: kMongoDBs, Section: secSource, Mongo: true, Required: true,
 		Pattern: mongoDBRE, PatternHelp: "a MongoDB database name", Label: "Databases",
 		Help: "Source databases to copy, comma-separated. Include must select collections of each of them (for example app.*)."},
-	{Key: "target_database", Path: []string{"target", "database"}, Kind: kText, Section: secTarget, Mongo: true, Default: "same name as the source database",
+	{Key: "target_database", Path: []string{"target", "database"}, Kind: kText, Section: secTarget, Mongo: true, Default: "same as the source",
 		Pattern: mongoDBRE, PatternHelp: "a MongoDB database name", Label: "Target database",
 		Help: "With one source database: the database it is copied into. Leave empty with several source databases."},
 	{Key: "target_databases", Path: []string{"target", "databases"}, Kind: kMap, Section: secTarget, Mongo: true, Default: "each keeps its name",

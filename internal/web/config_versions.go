@@ -30,7 +30,8 @@ type ConfigVersion struct {
 	ID    string    `json:"id"`
 	Saved time.Time `json:"saved_at"`
 	Bytes int64     `json:"bytes"`
-	seq   int       // same-second saves: 0, 2, 3...
+	// Seq numbers the later saves within the same second (2, 3...); 0 for the first.
+	Seq int `json:"seq,omitempty"`
 }
 
 // configVersions lists the backups of p's config, newest first.
@@ -55,13 +56,13 @@ func configVersions(p *Pipeline) []ConfigVersion {
 			continue
 		}
 		seq, _ := strconv.Atoi(n)
-		out = append(out, ConfigVersion{ID: id, Saved: at, Bytes: fi.Size(), seq: seq})
+		out = append(out, ConfigVersion{ID: id, Saved: at, Bytes: fi.Size(), Seq: seq})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if !out[i].Saved.Equal(out[j].Saved) {
 			return out[i].Saved.After(out[j].Saved)
 		}
-		return out[i].seq > out[j].seq
+		return out[i].Seq > out[j].Seq
 	})
 	if len(out) > maxConfigVersions {
 		out = out[:maxConfigVersions]
