@@ -181,6 +181,17 @@ func (s *Server) dispatch(ctx context.Context, req Request) Response {
 	}
 
 	switch req.Command {
+	case CmdMetrics:
+		me, ok := s.handler.(MetricsExporter)
+		if !ok {
+			return Response{OK: false, Error: fmt.Sprintf("unknown command: %s", req.Command)}
+		}
+		text, err := me.Metrics(ctx)
+		if err != nil {
+			return Response{OK: false, Error: err.Error()}
+		}
+		return Response{OK: true, Metrics: text}
+
 	case CmdTop:
 		top, err := s.handler.Top(ctx)
 		if err != nil {

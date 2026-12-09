@@ -62,6 +62,15 @@ func (c *Client) Top(ctx context.Context) (*TopInfo, error) {
 	return resp.Top, nil
 }
 
+// Metrics returns the pipeline's Prometheus metrics in the text format.
+func (c *Client) Metrics(ctx context.Context) (string, error) {
+	resp, err := c.Call(ctx, Request{Command: CmdMetrics})
+	if err != nil {
+		return "", err
+	}
+	return resp.Metrics, nil
+}
+
 // Pause tạm dừng pipeline qua socket.
 func (c *Client) Pause(ctx context.Context) (*PauseResult, error) {
 	resp, err := c.Call(ctx, Request{Command: CmdPause})

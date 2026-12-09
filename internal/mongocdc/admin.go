@@ -30,6 +30,16 @@ type AdminHandler struct {
 	SourceDB   string
 	Workers    int
 	ListSource func(ctx context.Context) ([]string, error) // optional
+	// MetricsText: the Prometheus metrics for the admin metrics command (optional).
+	MetricsText func() (string, error)
+}
+
+// Metrics answers the admin metrics command (the Web console reads it instead of a /metrics port).
+func (h *AdminHandler) Metrics(context.Context) (string, error) {
+	if h.MetricsText == nil {
+		return "", fmt.Errorf("metrics are not available")
+	}
+	return h.MetricsText()
 }
 
 // AdminPart is the observer of one database of a pipeline.

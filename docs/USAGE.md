@@ -569,7 +569,7 @@ Mỗi phía chọn **một** trong các cách:
 | `tables.zero_date` | `reject` | MySQL → PG: zero date của MySQL thành `reject` (dừng, exit 3) \| `set_null` \| `epoch` (mục 3.2) |
 | `tables.zero_date_tables` | rỗng | Ghi đè `zero_date` theo bảng nguồn: `{"app.t": "epoch"}` |
 | `verify.post_seed_window` | `30m` | Cửa sổ verify sau seed / `--start-at`: sau khi đích bắt kịp, verify mẫu ~1% rồi verify mọi khóa CDC chạm trong cửa sổ này. Bắt kịp lâu hơn cửa sổ thì bằng chứng verify báo `incomplete` (đang chờ bắt kịp) nhưng vẫn chờ tiếp, và vẫn verify cả sau restart |
-| `observability.metrics` | tắt | Địa chỉ HTTP cho `/metrics` và `/healthz`, ví dụ `":9464"` |
+| `observability.metrics` | tắt | Địa chỉ HTTP cho `/metrics` và `/healthz`, ví dụ `":9464"`. Không cần khi dùng web console: web đọc metric qua admin socket |
 | `observability.admin_socket` | tắt | Unix socket cho `top`, `pause`, `resume`, `throttle`, `snapshot add`, `checkpoint`, `verify --mode delta`. Lệnh client tìm socket theo thứ tự ở đầu mục 7 |
 | `observability.log.level` / `format` | `info` / `json` | `debug` \| `info` \| `warn` \| `error`; `json` \| `text` |
 
@@ -1313,7 +1313,7 @@ DSN target (`--target`) và DSN source để fence (`--fence`, tùy chọn khi f
 - Database: ô `database` (một hoặc nhiều tên cách nhau dấu phẩy) hoặc `databases` chọn database dữ liệu, sinh `tables.include: ["<db>.*", ...]` (nguồn MySQL/MariaDB). Target MySQL: `target.database` là database chứa bảng `_strand_*` của Strand, mặc định `strand` (đổi bằng ô `target_database`), KHÔNG phải database dữ liệu. Database này phải tồn tại trước khi `sync`: `CREATE DATABASE strand;` (validate báo lỗi `Unknown database` kèm gợi ý nếu thiếu).
 - Nếu `strand validate` thoát khác 0, pipeline vẫn được tạo (file cấu hình và `.env` được giữ lại để sửa ở tab **Config**) nhưng kết quả là `ok: false`: console **ở lại trang tạo**, hiện rõ "Validation failed" cùng output validate/plan và nút **Fix in Config tab**; sửa cho đến khi validate qua rồi mới Start.
 - Admin socket mặc định là `<spool>/admin.sock`; giới hạn đường dẫn Unix socket là 107 byte (Linux). Nếu quá dài, web chọn `<state_dir>/sock/<tên>.sock`, rồi `/run/strand/<tên>.sock` (nếu ghi được), cuối cùng `<tmp>/strand-<tên>.sock`. `strand validate`/`sync` từ chối `observability.admin_socket` dài quá giới hạn với lỗi nêu khóa và độ dài.
-- Cổng `/metrics` mỗi pipeline một cổng riêng: mặc định chọn cổng trống đầu tiên từ `127.0.0.1:9464` trở lên (bỏ cổng đã dùng trong cấu hình pipeline khác và cổng đang bị chiếm); trường `metrics` được tôn trọng, trùng cổng pipeline khác bị từ chối (409).
+- Không ghi `observability.metrics`: web đọc metric của pipeline qua admin socket (lệnh `metrics`), nên không cần cổng riêng. Trường `metrics` (API) vẫn được ghi nếu đặt, trùng cổng pipeline khác bị từ chối (409).
 - Tab Config hiện đúng văn bản file (giữ chú thích, dòng trống, định dạng), chỉ che giá trị bí mật bằng `********`. Lưu lại văn bản đã che sẽ khôi phục bí mật gốc theo từng dòng và giữ nguyên định dạng; nếu một dòng `********` không khôi phục được thì lưu bị từ chối (400), không bao giờ ghi `********` làm mật khẩu.
 
 ### 7.16 Lệnh khác
@@ -1419,7 +1419,7 @@ Các trần trên tính theo kích thước dữ liệu; RSS thực tế khoản
 
 `GET /healthz` trả 200 khi vòng chính còn tiến (liveness).
 
-**Một endpoint cho tất cả:** khi dùng web console, cho Prometheus scrape **chỉ** `GET /metrics` của web (link "Prometheus metrics" ở thanh bên, nhóm System; cần đăng nhập hoặc API token: `authorization: { type: Bearer, credentials: <token> }`). Mỗi lần bị scrape, web đọc `/metrics` của mọi pipeline có `observability.metrics` (song song, tối đa 3 giây mỗi pipeline) và trả chung với metric backup:
+**Một endpoint cho tất cả:** khi dùng web console, cho Prometheus scrape **chỉ** `GET /metrics` của web (link "Prometheus metrics" ở thanh bên, nhóm System; cần đăng nhập hoặc API token: `authorization: { type: Bearer, credentials: <token> }`). Mỗi lần bị scrape, web đọc metric của mọi pipeline qua admin socket (lệnh `metrics`; binary cũ chưa có lệnh này thì đọc `/metrics` theo `observability.metrics`), song song, tối đa 3 giây mỗi pipeline, và trả chung với metric backup:
 - series nào chưa có nhãn `pipeline` (ví dụ `go_*`, `process_*`) được gắn `pipeline="<tên>"`;
 - `strand_web_pipeline_metrics_up{pipeline}` = 0 khi pipeline không trả lời (đã dừng, sai cổng), kèm `strand_web_pipeline_metrics_scrape_seconds{pipeline}`; `strand_web_backup_metrics_up` = 0 khi không đọc được catalog backup;
 - cổng `/metrics` của từng pipeline có thể giữ ở loopback. Đừng scrape đồng thời cả từng pipeline lẫn web, nếu không mỗi series sẽ có hai bản.

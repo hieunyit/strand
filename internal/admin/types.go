@@ -23,6 +23,9 @@ const (
 	CmdEvents = "events"
 	// Chỉ đọc: liệt kê bảng của source để chọn khi `snapshot add` (Web UI, M3).
 	CmdSourceTables = "source_tables"
+	// CmdMetrics: the pipeline's Prometheus metrics (text format), read by the Web console so a
+	// pipeline needs no /metrics port of its own.
+	CmdMetrics = "metrics"
 )
 
 // StatusProvider là interface tùy chọn cho lệnh `status`.
@@ -61,6 +64,11 @@ type SnapshotAdder interface {
 	SnapshotAdd(ctx context.Context, table string) error
 }
 
+// MetricsExporter is the optional handler of CmdMetrics: the Prometheus text exposition.
+type MetricsExporter interface {
+	Metrics(ctx context.Context) (string, error)
+}
+
 // SnapshotPauser là interface tùy chọn cho `strand pause --snapshot` (02 §10).
 type SnapshotPauser interface {
 	PauseSnapshot(ctx context.Context) (*PauseResult, error)
@@ -83,6 +91,7 @@ type Response struct {
 	Error            string            `json:"error,omitempty"`
 	Message          string            `json:"message,omitempty"`
 	Top              *TopInfo          `json:"top,omitempty"`
+	Metrics          string            `json:"metrics,omitempty"`
 	PauseResult      *PauseResult      `json:"pause_result,omitempty"`
 	ResumeResult     *ResumeResult     `json:"resume_result,omitempty"`
 	ThrottleResult   *ThrottleResult   `json:"throttle_result,omitempty"`

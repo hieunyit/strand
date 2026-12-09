@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/prometheus/common/expfmt"
+
+	"strand/internal/admin"
 )
 
 // The console's /metrics carried only the backup metrics; a pipeline's metrics were on its own port, usually
@@ -72,5 +75,51 @@ func TestConsoleMetricsAggregatesPipelines(t *testing.T) {
 	var p expfmt.TextParser
 	if _, err := p.TextToMetricFamilies(strings.NewReader(body)); err != nil {
 		t.Fatalf("/metrics is not valid Prometheus text: %v\n%s", err, body)
+	}
+}
+
+// metricsPipeline answers the admin metrics command like a pipeline of this version.
+type metricsPipeline struct {
+	*recPipeline
+	text string
+}
+
+func (m metricsPipeline) Metrics(context.Context) (string, error) { return m.text, nil }
+
+// A pipeline created by the wizard no longer has a /metrics port (observability.metrics): the console
+// reads its metrics over the admin socket, labels them with the pipeline and counts it as up.
+func TestConsoleMetricsOverAdminSocket(t *testing.T) {
+	e := newEnv(t, func(e *testEnv, c *Config) {
+		sock := filepath.Join(filepath.Dir(e.sock), "b.sock")
+		asrv := admin.NewServer(sock, metricsPipeline{recPipeline: &recPipeline{mockPipeline: &mockPipeline{}},
+			text: "# HELP strand_lag_seconds Replication lag.\n# TYPE strand_lag_seconds gauge\nstrand_lag_seconds{phase=\"synced\"} 7\n"}, nil)
+		if err := asrv.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = asrv.Close() })
+		billing := filepath.Join(e.dir, "billing.yaml")
+		yml := strings.Replace(fmt.Sprintf(pipelineYAML, filepath.Join(e.dir, "spool"), sock), "name: orders", "name: billing", 1)
+		if strings.Contains(yml, "metrics:") {
+			t.Fatal("test config has a metrics port")
+		}
+		if err := os.WriteFile(billing, []byte(yml), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		c.Pipelines = append(c.Pipelines, PipelineEntry{Name: "billing", Config: billing})
+	})
+	c, _ := e.loginOK()
+	resp, body := e.do(c, "GET", "/metrics", "", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("/metrics: %d\n%s", resp.StatusCode, body)
+	}
+	for _, want := range []string{`strand_lag_seconds{phase="synced",pipeline="billing"} 7`, `strand_web_pipeline_metrics_up{pipeline="billing"} 1`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/metrics lacks %q\n%s", want, body)
+		}
+	}
+	// The sampler reads them the same way (overview totals).
+	e.sampleNow()
+	if sn := e.srv.Sampler().Latest("billing"); sn == nil || len(sn.Metrics) == 0 {
+		t.Errorf("sampler did not read the metrics over the socket: %+v", sn)
 	}
 }

@@ -140,7 +140,7 @@ func runMongoSync(ctx context.Context, cfg *config.Config, logger *slog.Logger, 
 	}
 	if sock := cfg.Observability.AdminSocket; sock != "" {
 		h := &mongocdc.AdminHandler{Parts: parts, Pipeline: cfg.Name, EventRing: events, SourceKind: "mongodb", TargetKind: "mongodb",
-			Workers: max(1, cfg.Bootstrap.Logical.MaxParallel)}
+			Workers: max(1, cfg.Bootstrap.Logical.MaxParallel), MetricsText: m.Text}
 		as := admin.NewServer(sock, h, logger)
 		if err := as.Start(); err != nil {
 			return fmt.Errorf("start admin socket: %w", err)

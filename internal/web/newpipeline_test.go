@@ -575,7 +575,9 @@ func TestNewPipelineLongSpoolSocketFits(t *testing.T) {
 	_ = res
 }
 
-// Mỗi pipeline một cổng metrics riêng; cổng do người dùng đặt được tôn trọng và không được trùng.
+// The wizard used to give every pipeline a /metrics port of its own (observability.metrics). The console
+// now reads a pipeline's metrics over its admin socket, so a new pipeline gets no port and no metrics
+// line; one given explicitly (API) is still written and must not clash with another pipeline's.
 func TestNewPipelineMetricsUniquePort(t *testing.T) {
 	e, c, csrf := npEnv(t)
 	_, _, y1, _ := createNP(t, e, c, csrf, NewPipelineOpts{Name: "p1", From: "mysql", To: "mysql"})
@@ -588,8 +590,11 @@ func TestNewPipelineMetricsUniquePort(t *testing.T) {
 		}
 		return ""
 	}
-	if m(y1) == "" || m(y1) == m(y2) {
-		t.Errorf("cổng metrics trùng: %q vs %q", m(y1), m(y2))
+	if m(y1) != "" || m(y2) != "" {
+		t.Errorf("a new pipeline still gets a metrics port: %q, %q", m(y1), m(y2))
+	}
+	if !strings.Contains(y1, "admin_socket: ") {
+		t.Errorf("no admin socket:\n%s", y1)
 	}
 	// Trường metrics được tôn trọng.
 	_, _, y3, _ := createNP(t, e, c, csrf, NewPipelineOpts{Name: "p3", From: "mysql", To: "mysql", Metrics: "127.0.0.1:19999"})

@@ -286,7 +286,9 @@ governor:
 
 observability:
   admin_socket: {{.Socket}}
+{{- if .Metrics}}
   metrics: "{{.Metrics}}"
+{{- end}}
   log: { level: info, format: {{.LogFormat}} }
 `
 
@@ -510,9 +512,6 @@ func buildNewPipelineYAML(opts NewPipelineOpts, spoolDir, socketPath string) (st
 	if td.CommitOrder == "" {
 		td.CommitOrder = "relaxed"
 	}
-	if td.Metrics == "" {
-		td.Metrics = defaultMetricsAddr
-	}
 	if td.LogFormat == "" {
 		td.LogFormat = "json"
 	}
@@ -523,9 +522,6 @@ func buildNewPipelineYAML(opts NewPipelineOpts, spoolDir, socketPath string) (st
 	}
 	return buf.String(), nil
 }
-
-// defaultMetricsAddr chỉ là giá trị dự phòng của hàm sinh YAML; createPipeline luôn chọn cổng riêng cho từng pipeline.
-const defaultMetricsAddr = "127.0.0.1:9464"
 
 // dataDatabases gộp `databases` (danh sách) và `database` (một tên hoặc nhiều tên cách nhau dấu phẩy).
 func dataDatabases(opts NewPipelineOpts) []string {
@@ -729,29 +725,6 @@ func (s *Server) usedMetricsPorts() map[int]string {
 	return used
 }
 
-// pickMetricsAddr chọn cổng /metrics riêng: tìm từ 9464 trở lên, bỏ cổng đã dùng trong cấu hình của pipeline khác
-// và cổng đang có tiến trình lắng nghe.
-func (s *Server) pickMetricsAddr() (string, error) {
-	return s.pickMetricsAddrFor("")
-}
-
-func (s *Server) pickMetricsAddrFor(pipelineName string) (string, error) {
-	used := s.usedMetricsPorts()
-	for port := 9464; port < 9464+1000; port++ {
-		if other, taken := used[port]; taken && other != pipelineName {
-			continue
-		}
-		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			continue
-		}
-		_ = ln.Close()
-		return addr, nil
-	}
-	return "", errors.New("no free metrics port in 9464-10463")
-}
-
 // sqlTLSModes are the wizard's TLS choices for a MySQL, MariaDB or PostgreSQL endpoint (see
 // NewPipelineOpts.SourceSQLTLS) and the PostgreSQL sslmode each one becomes.
 var sqlTLSModes = map[string]string{"": "prefer", "require": "require", "verify-full": "verify-full"}
@@ -858,15 +831,10 @@ func (s *Server) createPipeline(ctx context.Context, opts NewPipelineOpts, ip st
 			}
 		}
 	}
-	// Mỗi pipeline một cổng /metrics riêng; cổng do người dùng đặt không được trùng pipeline khác.
+	// The console reads a pipeline's metrics over its admin socket, so no /metrics port is written by
+	// default. One given explicitly (API: metrics) must not clash with another pipeline's.
 	opts.Metrics = strings.TrimSpace(opts.Metrics)
-	if opts.Metrics == "" {
-		addr, err := s.pickMetricsAddrFor(opts.Name)
-		if err != nil {
-			return nil, err
-		}
-		opts.Metrics = addr
-	} else {
+	if opts.Metrics != "" {
 		port := metricsPort(opts.Metrics)
 		if port <= 0 || port > 65535 {
 			return nil, BadRequest("invalid metrics address %q (want host:port)", opts.Metrics)

@@ -38,11 +38,12 @@ type pipelineScrape struct {
 // scrapePipelineMetrics reads /metrics of every pipeline that has one, in parallel, sorted by name.
 func (s *Server) scrapePipelineMetrics(ctx context.Context) []pipelineScrape {
 	var out []pipelineScrape
-	var urls []string
+	var urls, socks []string
 	for _, p := range s.reg.List() {
-		if u := p.MetricsURL(); u != "" {
+		u, sock := p.MetricsURL(), p.AdminSocket()
+		if u != "" || sock != "" {
 			out = append(out, pipelineScrape{name: p.Name})
-			urls = append(urls, u)
+			urls, socks = append(urls, u), append(socks, sock)
 		}
 	}
 	sem := make(chan struct{}, pipelineMetricsParallel)
@@ -54,13 +55,36 @@ func (s *Server) scrapePipelineMetrics(ctx context.Context) []pipelineScrape {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			start := time.Now()
-			out[i].fams, out[i].err = fetchPromFamilies(ctx, urls[i])
+			out[i].fams, out[i].err = s.pipelineFamilies(ctx, socks[i], urls[i])
 			out[i].duration = time.Since(start)
 		}(i)
 	}
 	wg.Wait()
 	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
 	return out
+}
+
+// pipelineFamilies reads a pipeline's metrics over its admin socket (no port needed), or from its own
+// /metrics (observability.metrics) when the socket has no metrics command (an older binary).
+func (s *Server) pipelineFamilies(ctx context.Context, sock, url string) (map[string]*dto.MetricFamily, error) {
+	var sockErr error
+	if sock != "" {
+		cctx, cancel := context.WithTimeout(ctx, pipelineMetricsTimeout)
+		text, err := pipelineMetricsText(cctx, s.Sampler().Dial(sock))
+		cancel()
+		if err == nil {
+			if len(text) > pipelineMetricsMaxBytes {
+				return nil, fmt.Errorf("metrics larger than %d bytes", pipelineMetricsMaxBytes)
+			}
+			var p expfmt.TextParser
+			return p.TextToMetricFamilies(strings.NewReader(text))
+		}
+		sockErr = err
+	}
+	if url == "" {
+		return nil, sockErr
+	}
+	return fetchPromFamilies(ctx, url)
 }
 
 func fetchPromFamilies(ctx context.Context, url string) (map[string]*dto.MetricFamily, error) {

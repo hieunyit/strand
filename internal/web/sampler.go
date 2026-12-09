@@ -177,6 +177,21 @@ type AdminPoller interface {
 	Events(ctx context.Context) ([]admin.EventRecord, error)
 }
 
+// metricsPoller: an admin client that also returns the pipeline's Prometheus metrics (CmdMetrics).
+type metricsPoller interface {
+	Metrics(ctx context.Context) (string, error)
+}
+
+// pipelineMetricsText reads the pipeline's metrics over its admin socket; an error when the client or
+// the pipeline (an older binary, a MongoDB pipeline) has no metrics command.
+func pipelineMetricsText(ctx context.Context, c AdminPoller) (string, error) {
+	mp, ok := c.(metricsPoller)
+	if !ok {
+		return "", errors.New("metrics are not available over the admin socket")
+	}
+	return mp.Metrics(ctx)
+}
+
 // MaxConcurrentPolls giới hạn số pipeline được hỏi cùng lúc.
 const MaxConcurrentPolls = 8
 
@@ -430,7 +445,11 @@ func (s *Sampler) sampleOne(ctx context.Context, p *Pipeline, force bool) {
 		topErr = errNoSocket
 	}
 	if snap.Reachable {
-		if url := p.MetricsURL(); url != "" {
+		if text, err := pipelineMetricsText(actx, s.Dial(p.AdminSocket())); err == nil {
+			if m, err := ParseProm(strings.NewReader(text)); err == nil {
+				snap.Metrics = m
+			}
+		} else if url := p.MetricsURL(); url != "" {
 			if m, err := s.fetchMetrics(actx, url); err == nil {
 				snap.Metrics = m
 			}
