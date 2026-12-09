@@ -388,6 +388,12 @@ func (a *Assembler) Push(ev reader.Event) (*model.Txn, error) {
 			// Txn trong binlog. Row của bảng không giao dịch ĐÃ có hiệu lực ở source nên được apply như COMMIT
 			// (replica gốc cũng làm vậy). Không kết thúc ở đây thì Txn kế tiếp bị gộp vào.
 			return a.finishTxnAt(ev)
+		case a.sawBegin && ev.Pos.Engine == model.EngineMySQL && a.currentTxn.DDL == "" && a.currentTxn.TotalRows() == 0 && isAtomicCTAS(ev.Query):
+			// MySQL 8.0.21+ logs CREATE TABLE ... SELECT atomically: GTID; BEGIN; QUERY "CREATE TABLE ... START
+			// TRANSACTION"; the copied rows; XID. The statement is this transaction's DDL; its rows follow.
+			ddl, _ := atomicCTAS(ev.Query)
+			a.currentTxn.DDL = ddl
+			a.currentTxn.DDLSchema = ev.Schema
 		case a.sawBegin && ev.Pos.Engine != model.EnginePG && !isRowFormatTxnQuery(q):
 			// review R09: QUERY khác trong txn đã BEGIN = DML dạng statement (session đặt
 			// binlog_format=STATEMENT/MIXED). Bỏ qua sẽ để txn rỗng được checkpoint, mất dữ liệu: fail closed.
@@ -703,6 +709,8 @@ func allIn(xs, set []string) bool {
 
 var atomicCTASRE = regexp.MustCompile(`(?is)^\s*CREATE\b.*\bTABLE\b.*\s+START\s+TRANSACTION\s*;?\s*$`)
 var startTxnSuffixRE = regexp.MustCompile(`(?is)\s+START\s+TRANSACTION\s*;?\s*$`)
+
+func isAtomicCTAS(q string) bool { return atomicCTASRE.MatchString(q) }
 
 // atomicCTAS: q is the CREATE TABLE QUERY of an atomic CREATE TABLE ... SELECT (MySQL 8.0.21+), which ends
 // with START TRANSACTION; ddl is the statement without it.
