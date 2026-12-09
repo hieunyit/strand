@@ -1692,6 +1692,16 @@ func (p *Pipeline) markSeen(pos model.Pos) {
 	p.seenMu.Unlock()
 }
 
+// routedBefore: pos is a GTID already routed in this run (MySQL GTID mode keeps them in p.seen).
+func (p *Pipeline) routedBefore(pos model.Pos) bool {
+	if p.srcEngine != model.EngineMySQL || p.posMode || pos.GTID == "" || p.seen == nil {
+		return false
+	}
+	p.seenMu.Lock()
+	defer p.seenMu.Unlock()
+	return p.seen.Contains(pos)
+}
+
 func (p *Pipeline) table(id model.TableID) *tableMeta {
 	p.tablesMu.RLock()
 	defer p.tablesMu.RUnlock()
@@ -1729,6 +1739,14 @@ func (p *Pipeline) route(ctx context.Context, t *model.Txn) error {
 		txntrace.Put(txntrace.Skipped, pos.LSN, t.XID, 0, 2, 0)
 		p.markSeen(pos) // CP-2: đã apply trước đó
 		p.noteRouted(pos, 0)
+		return nil
+	}
+	// A GTID transaction already routed in this run: go-mysql's automatic reconnect resyncs from a set that
+	// lacks the last delivered transaction and the server sends it again. Applying the copy would insert a
+	// keyless row twice (or re-run a DDL).
+	if p.routedBefore(pos) {
+		txntrace.Put(txntrace.Skipped, pos.LSN, t.XID, 0, 2, 0)
+		p.log.Warn("skipping a transaction the source sent again after a reconnect", "gtid", pos.GTID)
 		return nil
 	}
 	archiveCheck, err := p.archiveIdentityChecker(t, false)
