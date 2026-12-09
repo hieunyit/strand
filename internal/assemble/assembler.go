@@ -453,6 +453,12 @@ func (a *Assembler) Push(ev reader.Event) (*model.Txn, error) {
 			if len(pk) == 0 && a.keyless != nil && a.keyless(model.TableID{Schema: ev.Schema, Table: ev.Table}) {
 				pk = ev.Columns
 			}
+			// No primary key in the event (a table keyed by a UNIQUE NOT NULL index, MySQL 5.7): keep the
+			// registered key while its columns still exist. Registering without a key would make column 0
+			// the key, and UPDATE/DELETE would match target rows by the wrong column.
+			if len(pk) == 0 && cur != nil && len(cur.PKColumns) > 0 && allIn(cur.PKColumns, ev.Columns) {
+				pk = cur.PKColumns
+			}
 			if len(pk) > 0 || cur == nil || !sameStrings(cur.Columns, ev.Columns) {
 				a.registry.RegisterTable(ev.Schema, ev.Table, pk, ev.Columns)
 			}
@@ -673,6 +679,15 @@ func sameColumnSet(a, b []string) bool {
 			return false
 		}
 		count[c]--
+	}
+	return true
+}
+
+func allIn(xs, set []string) bool {
+	for _, x := range xs {
+		if !slices.Contains(set, x) {
+			return false
+		}
 	}
 	return true
 }
