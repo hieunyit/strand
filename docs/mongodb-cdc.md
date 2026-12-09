@@ -28,7 +28,7 @@ by commas. The source databases have no default: type one or several separated b
 **List source databases** (it connects with the entered credentials and lists the user databases)
 and click the ones to copy. **Collections in parallel** (MongoDB tuning, prefilled with 4) is
 `bootstrap.logical.max_parallel`: how many collections the initial snapshot copies at the same
-time, like "Tables in parallel" of MySQL pipelines; it can be changed later on the Tuning card.
+time, like "Tables in parallel" of MySQL pipelines; it can be changed later in Settings (Config tab).
 
 **Large collections are split between workers.** A collection with at least twice
 `mongodb.split_min_docs` documents (default 100 000) is cut into up to 4 × `max_parallel`

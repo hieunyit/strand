@@ -57,7 +57,7 @@
     </dl>
   </section>{{end}}
   {{if and .CanOperate .Ctl.Reachable (not $mongo)}}<section class="card" id="throttle"><div class="cardhead"><h2>Throttle</h2></div>
-    <p class="card-desc hint">Changes the soft limit of the running process only (the hard limit changes with the config and a restart). The value is not saved to the config file; to make it permanent set the read limit in the <a href="/pipelines/{{.View.Name}}/config#tuning-card">Tuning card (Config tab)</a>.</p>
+    <p class="card-desc hint">Changes the soft limit of the running process only (the hard limit changes with the config and a restart). The value is not saved to the config file; to make it permanent set the read limit in the <a href="/pipelines/{{.View.Name}}/config#tuning-card">Settings (Config tab)</a>.</p>
     <form class="act" data-action="throttle" data-pipeline="{{.View.Name}}">
       <div class="field-grid cols-3">
         <div class="field">
@@ -213,34 +213,61 @@
       <button type="submit" class="btn">Save tags</button>
     </form>{{else}}<p>{{if .View.Tags}}{{join .View.Tags ", "}}{{else}}No tags{{end}}</p>{{end}}
   </section>
-  {{if .CanAdmin}}<section class="card" id="tuning-card"><div class="cardhead"><h2>Tuning: snapshot speed &amp; safety</h2></div>
-    {{if .Tuning.Error}}{{template "error-state" (errState "Tuning values are not available" .Tuning.Error)}}{{else}}
-    <p class="card-desc">Current values from the config file. Leave a field empty to remove the key (Strand then uses the default shown). Saving validates the config, shows a diff, keeps a backup and keeps your comments and other keys. Changes apply after a restart. For an <b>immediate</b> change of the read rate use <a href="/pipelines/{{.View.Name}}#throttle">Throttle (Overview)</a>; it is not saved to the file.</p>
-    <form id="tuning-form" class="tuning" data-pipeline="{{.View.Name}}">
-      <div class="field-grid cols-3">
-        {{range .Tuning.Fields}}
-        <label class="field">
-          <span class="field-label">{{.Label}} <span class="muted small mono">({{.YAMLKey}})</span></span>
-          {{if .Options}}<select name="{{.Key}}" data-tuning="{{.Key}}">
-            <option value=""{{if not .Set}} selected{{end}}>default: {{.Default}}</option>
-            {{$cur := .Value}}{{range .Options}}<option value="{{.}}"{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}
-          </select>
-          {{else}}<input type="text" name="{{.Key}}" data-tuning="{{.Key}}" value="{{.Value}}" placeholder="default: {{.Default}}" class="mono">{{end}}
-          <small class="field-hint">{{if .Set}}Current: <b>{{.Value}}</b>{{else}}Current: default ({{.Default}}){{end}}. {{.Help}}</small>
-        </label>
-        {{end}}
-      </div>
-      <div class="form-actions">
+  <section class="card" id="tuning-card"><div class="cardhead"><h2>Settings</h2></div>
+    {{if .Config.Error}}{{template "error-state" (errState "Configuration could not be read" .Config.Error)}}{{end}}
+    {{if .Config.Unimplemented}}<div class="warnbox"><b>Settings accepted but without effect in this version:</b><ul>{{range .Config.Unimplemented}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
+    {{if .Tuning.Error}}{{template "error-state" (errState "Settings are not available" .Tuning.Error)}}{{else}}
+    <p class="card-desc">Leave a field empty to use Strand's default (shown in grey). Saving checks the values and runs <code>strand validate</code>; nothing is written when it fails (unless you choose Save anyway). Comments and other settings of the pipeline are kept. Changes apply after a restart. For an <b>immediate</b> change of the read rate use <a href="/pipelines/{{.View.Name}}#throttle">Throttle (Overview)</a>.</p>
+    <form {{if .CanAdmin}}id="tuning-form" data-guard{{else}}id="settings-view" inert{{end}} class="tuning" data-pipeline="{{.View.Name}}">
+      {{range .Tuning.Sections}}
+      <fieldset class="settings-section">
+        <legend>{{.Name}}</legend>
+        {{if .Note}}<p class="muted small">{{.Note}}</p>{{end}}
+        {{if .Fields}}<div class="field-grid cols-3">
+          {{range .Fields}}
+          <label class="field" data-field="{{.Key}}">
+            <span class="field-label">{{.Label}}{{if .Required}} <span class="req" aria-hidden="true">*</span>{{end}}</span>
+            {{if eq .Kind "bool"}}<select name="{{.Key}}" data-tuning="{{.Key}}">
+              <option value=""{{if not .Set}} selected{{end}}>default: {{.Default}}</option>
+              <option value="true"{{if and .Set (eq .Value "true")}} selected{{end}}>yes</option>
+              <option value="false"{{if and .Set (eq .Value "false")}} selected{{end}}>no</option>
+            </select>
+            {{else if .Options}}<select name="{{.Key}}" data-tuning="{{.Key}}">
+              <option value=""{{if not .Set}} selected{{end}}>default: {{.Default}}</option>
+              {{$cur := .Value}}{{range .Options}}<option value="{{.}}"{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}
+            </select>
+            {{else if eq .Kind "list"}}<textarea name="{{.Key}}" data-tuning="{{.Key}}" rows="2" class="mono" placeholder="{{if .Default}}default: {{.Default}}{{end}}"{{if .Required}} required{{end}}>{{.Value}}</textarea>
+            {{else}}<input type="text" name="{{.Key}}" data-tuning="{{.Key}}" value="{{.Value}}" placeholder="{{if .Default}}default: {{.Default}}{{end}}" class="mono"{{if .Required}} required{{end}}>{{end}}
+            <small class="field-hint">{{.Help}}</small>
+            <small class="field-error" data-error-for="{{.Key}}" hidden></small>
+          </label>
+          {{end}}
+        </div>{{end}}
+      </fieldset>
+      {{end}}
+      {{if .AddedTablesError}}<p class="muted small">The tables added during sync could not be read from local pipeline state.</p>
+      {{else if .AddedTables}}<div class="settings-section"><h3>Tables added during sync</h3>
+        <p class="muted small">Added with Add tables (snapshot add). Strand keeps them in the pipeline state and on the target, in addition to Include. To remove one, add it to Exclude.</p>
+        <ul class="mono">{{range .AddedTables}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
+      {{if .Tuning.OtherKeys}}<details class="settings-section"><summary>Other settings in this pipeline ({{len .Tuning.OtherKeys}})</summary>
+        <p class="muted small">Advanced settings this form does not edit. They are kept as they are; change them with the CLI or the API.</p>
+        <ul class="mono small">{{range .Tuning.OtherKeys}}<li>{{.}}</li>{{end}}</ul></details>{{end}}
+      {{if .CanAdmin}}<div class="form-actions">
         <label class="check push-left"><input type="checkbox" id="tuning-restart"><span>Restart pipeline after saving</span></label>
-        <label class="check"><input type="checkbox" id="tuning-force" value="true"><span>Save anyway (force save if validation has warnings)</span></label>
-        <button class="btn" type="button" id="tuning-btn-diff">Validate &amp; Preview Diff</button>
-        <button class="btn primary" type="button" id="tuning-btn-save">Save tuning</button>
-      </div>
+        <label class="check"><input type="checkbox" id="tuning-force" value="true"><span>Save anyway (even if validation fails)</span></label>
+        <button class="btn" type="button" id="tuning-btn-diff">Check changes</button>
+        <button class="btn primary" type="button" id="tuning-btn-save">Save settings</button>
+      </div>{{end}}
     </form>
-    <pre class="code" id="tuning-diff-output" hidden></pre>
+    <div id="tuning-result" class="mt14" hidden>
+      <h3 id="tuning-result-title">Changes</h3>
+      <table class="data-table"><caption class="sr-only">Changed settings</caption><thead><tr><th scope="col">Setting</th><th scope="col">Before</th><th scope="col">After</th></tr></thead><tbody id="tuning-changes"></tbody></table>
+      <pre class="code wrapcode" id="tuning-validate-output" hidden></pre>
+    </div>
     {{end}}
   </section>
 
+  {{if .CanAdmin}}
   <section class="card"><div class="cardhead"><h2>{{if .Env.Database}}Pipeline credentials{{else}}Credentials &amp; Environment (.env){{end}}</h2></div>
     <p class="muted small mono wrap">{{.Env.Path}}</p>
     {{if .Env.Error}}{{template "error-state" (errState "Pipeline credentials could not be read" .Env.Error)}}{{end}}
@@ -269,57 +296,6 @@
   </section>
 
   {{end}}
-  <details class="card pipeline-yaml" id="pipeline-yaml"{{if .Config.Error}} open{{end}}>
-    <summary>YAML configuration</summary>
-    <div class="cardhead"><h2>Configuration file</h2>
-    <div class="btngroup">
-      <a class="btn ghost" href="/pipelines/{{.View.Name}}/config.yaml" download="{{.View.Name}}.yaml">Download YAML</a>
-      {{if .CanAdmin}}<button class="btn" id="cfg-btn-toggle" type="button">Edit configuration</button>{{end}}
-    </div></div>
-    <p class="muted small mono">{{.Config.Path}}</p>
-    {{if .Config.Error}}{{template "error-state" (errState "Configuration could not be read" .Config.Error)}}{{end}}
-    {{if .Config.Unimplemented}}<div class="warnbox"><b>Keys accepted but without effect in this version:</b><ul>{{range .Config.Unimplemented}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
-
-    {{if .AddedTablesError}}
-    <p class="muted small">The tables added during sync could not be read from local pipeline state.</p>
-    {{else if .AddedTables}}
-    <h3>Tables added during sync</h3>
-    <p class="muted small">Added with Add tables (snapshot add), not in the YAML. Strand keeps them in the pipeline state and in its metadata on the target, so they stay in the pipeline across restarts and when the pipeline moves to another host with its YAML only. They supplement the YAML table list; to remove one, add it to tables.exclude. The Tables tab marks them "Added at runtime".</p>
-    <ul class="mono">{{range .AddedTables}}<li>{{.}}</li>{{end}}</ul>
-    {{end}}
-
-    <div id="cfg-view-mode">
-      {{if .Config.YAML}}<p class="muted small">Secrets are masked. Values that come from environment variables (${VAR}) are shown as written, not expanded.</p><pre class="code wrapcode">{{.Config.YAML}}</pre>{{end}}
-    </div>
-
-    {{if .CanAdmin}}<div id="cfg-edit-mode" hidden>
-      <form id="cfg-edit-form" data-pipeline="{{.View.Name}}">
-        <p class="muted small">Edit YAML configuration below. Saving validates syntax via <code>strand validate</code>, shows diff, keeps a timestamped backup, and writes atomically.</p>
-        <textarea name="yaml" id="cfg-yaml-textarea" class="code cfg-textarea" rows="22" aria-label="Pipeline configuration YAML" spellcheck="false">{{.Config.YAML}}</textarea>
-        <div class="field-grid mt14">
-          <div class="field">
-            <label class="field-label" for="cfg-upload">Upload YAML <span class="opt">optional</span></label>
-            <input type="file" id="cfg-upload" accept=".yaml,.yml,text/yaml,text/plain">
-            <small class="field-hint">Upload replaces the text above (nothing is saved until you press Save). A file downloaded here keeps secrets as <code>********</code>; they are restored from the stored copy on save.</small>
-          </div>
-          <div class="check-list">
-            <label class="check"><input type="checkbox" name="restart" id="cfg-restart-check" value="true"><span>Restart pipeline after saving</span></label>
-            <label class="check"><input type="checkbox" name="force" id="cfg-force-check" value="true"><span>Save anyway<small class="field-hint">Force save if validation has warnings.</small></span></label>
-          </div>
-        </div>
-        <div class="form-actions">
-          <button class="btn" type="button" id="cfg-btn-cancel">Cancel edit</button>
-          <button class="btn" type="button" id="cfg-btn-diff">Validate &amp; Preview Diff</button>
-          <button class="btn primary" type="button" id="cfg-btn-save">Save changes</button>
-        </div>
-      </form>
-      <div id="cfg-diff-box" class="mt14" hidden>
-        <h3>Validation &amp; Diff</h3>
-        <div id="cfg-val-status" class="mb8"></div>
-        <pre class="code wrapcode" id="cfg-diff-output" aria-label="Diff"></pre>
-      </div>
-    </div>{{end}}
-  </details>
 
   {{if .CanAdmin}}
   <section class="card danger-card"><div class="cardhead"><h2>Danger zone</h2></div>

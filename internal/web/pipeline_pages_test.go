@@ -146,7 +146,7 @@ func TestPipelinePagesRoleMatrix(t *testing.T) {
 
 	// Markers of controls, by the minimum role that may use them.
 	operatorOnly := []string{`data-action="start"`, `data-action="stop"`, `data-action="job-cancel"`, `data-bulk="start"`, `class="rowcheck"`, `data-action="verify"`, `data-action="pause"`, `data-action="throttle"`}
-	adminOnly := []string{`data-action="delete"`, `href="/pipelines/new"`, `id="cfg-btn-toggle"`, `data-action="schema-diff"`, `data-action="objects-list"`, `data-action="rewind"`, `data-action="checkpoint-rewind"`, `id="env-edit-form"`, `id="tuning-form"`}
+	adminOnly := []string{`data-action="delete"`, `href="/pipelines/new"`, `data-action="schema-diff"`, `data-action="objects-list"`, `data-action="rewind"`, `data-action="checkpoint-rewind"`, `id="env-edit-form"`, `id="tuning-form"`}
 	pages := []string{
 		"/", "/pipelines", "/jobs", "/pipelines/orders", "/pipelines/orders/tables", "/pipelines/orders/checkpoint", "/pipelines/orders/errors",
 		"/pipelines/orders/config", "/pipelines/orders/logs", "/pipelines/orders/jobs", "/pipelines/orders/schema", "/pipelines/orders/objects",
@@ -206,7 +206,7 @@ func TestPipelinePagesRoleMatrix(t *testing.T) {
 			t.Errorf("no page showed %s to admin/operator", m)
 		}
 	}
-	for _, m := range []string{`data-action="delete"`, `href="/pipelines/new"`, `id="cfg-btn-toggle"`, `data-action="schema-diff"`, `data-action="objects-list"`, `id="env-edit-form"`, `id="tuning-form"`} {
+	for _, m := range []string{`data-action="delete"`, `href="/pipelines/new"`, `data-action="schema-diff"`, `data-action="objects-list"`, `id="env-edit-form"`, `id="tuning-form"`} {
 		if !seenAdmin[m] {
 			t.Errorf("no page showed %s to admin", m)
 		}

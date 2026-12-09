@@ -107,8 +107,6 @@
     var a = document.activeElement;
     if (a && content.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) { return true; }
     if (document.querySelector('dialog[open]')) { return true; }
-    var cfgEdit = document.getElementById('cfg-edit-mode');
-    if (cfgEdit && !cfgEdit.hidden) { return true; }
     var envEdit = document.getElementById('env-edit-mode');
     if (envEdit && !envEdit.hidden) { return true; }
     return !!content.querySelector('form[data-dirty]');
@@ -861,83 +859,7 @@
   document.addEventListener('click', function (ev) {
     var t = ev.target;
     if (!t) return;
-    if (t.id === 'cfg-btn-toggle') {
-      var vm = document.getElementById('cfg-view-mode');
-      var em = document.getElementById('cfg-edit-mode');
-      var tb = document.getElementById('cfg-btn-toggle');
-      if (vm && em) {
-        vm.hidden = true;
-        em.hidden = false;
-        if (tb) tb.hidden = true;
-        var form = document.getElementById('cfg-edit-form');
-        if (form) form.setAttribute('data-dirty', '1');
-      }
-    } else if (t.id === 'cfg-btn-cancel') {
-      var vm = document.getElementById('cfg-view-mode');
-      var em = document.getElementById('cfg-edit-mode');
-      var tb = document.getElementById('cfg-btn-toggle');
-      if (vm && em) {
-        vm.hidden = false;
-        em.hidden = true;
-        if (tb) tb.hidden = false;
-        var form = document.getElementById('cfg-edit-form');
-        if (form) form.removeAttribute('data-dirty');
-      }
-    } else if (t.id === 'cfg-btn-diff') {
-      var form = document.getElementById('cfg-edit-form');
-      var ta = document.getElementById('cfg-yaml-textarea');
-      var p = form ? form.getAttribute('data-pipeline') : '';
-      if (!p || !ta) return;
-      toast('Validating configuration...', true);
-      api('POST', '/api/v1/pipelines/' + encodeURIComponent(p) + '/config/validate', { yaml: ta.value })
-        .then(function (r) { return r.json(); })
-        .then(function (res) {
-          var box = document.getElementById('cfg-diff-box');
-          var st = document.getElementById('cfg-val-status');
-          var out = document.getElementById('cfg-diff-output');
-          if (box && st && out) {
-            box.hidden = false;
-            st.innerHTML = res.valid
-              ? '<span class="badge st-synced">Validation PASS</span>'
-              : '<span class="badge st-failed">Validation FAIL (exit ' + res.exit_code + ')</span> ' + (res.output || '');
-            out.textContent = res.diff || '(no changes detected)';
-          }
-          toast(res.valid ? 'Validation passed' : 'Validation failed', res.valid);
-        })
-        .catch(function (err) { toast('Validate error: ' + err, false); });
-    } else if (t.id === 'cfg-btn-save') {
-      var form = document.getElementById('cfg-edit-form');
-      var ta = document.getElementById('cfg-yaml-textarea');
-      var restart = document.getElementById('cfg-restart-check');
-      var force = document.getElementById('cfg-force-check');
-      var p = form ? form.getAttribute('data-pipeline') : '';
-      if (!p || !ta) return;
-      var rst = restart && restart.checked;
-      var frc = force && force.checked;
-      toast('Saving configuration...', true);
-      api('POST', '/api/v1/pipelines/' + encodeURIComponent(p) + '/config', { yaml: ta.value, restart: rst, force: frc })
-        .then(function (r) {
-          return r.json().then(function (j) { return { ok: r.ok, j: j }; });
-        })
-        .then(function (res) {
-          if (res.ok) {
-            toast(res.j.message || ('Configuration saved!' + (res.j.restarted ? ' Pipeline restarted.' : '')), true);
-            setTimeout(function () { location.reload(); }, 1200);
-          } else {
-            var box = document.getElementById('cfg-diff-box');
-            var st = document.getElementById('cfg-val-status');
-            var out = document.getElementById('cfg-diff-output');
-            if (box && st && out) {
-              box.hidden = false;
-              st.innerHTML = '<span class="badge st-failed">Save rejected: validation failed</span>';
-              out.textContent = res.j.error || 'Validation failed. Check "Save anyway" to bypass and save.';
-              if (force) { force.focus(); }
-            }
-            toast('Save failed: ' + (res.j.error || 'error'), false);
-          }
-        })
-        .catch(function (err) { toast('Save error: ' + err, false); });
-    } else if (t.id === 'tuning-btn-diff' || t.id === 'tuning-btn-save') {
+    if (t.id === 'tuning-btn-diff' || t.id === 'tuning-btn-save') {
       var tform = document.getElementById('tuning-form');
       var tp = tform ? tform.getAttribute('data-pipeline') : '';
       if (!tp) return;
@@ -950,22 +872,51 @@
       Array.prototype.forEach.call(tform.querySelectorAll('[data-tuning]'), function (el) {
         body[el.getAttribute('data-tuning')] = el.value.trim(); // rỗng = bỏ khóa (về mặc định)
       });
-      var dbox = document.getElementById('tuning-diff-output');
-      toast(dry ? 'Validating...' : 'Saving tuning...', true);
+      Array.prototype.forEach.call(tform.querySelectorAll('[data-error-for]'), function (el) { el.hidden = true; el.textContent = ''; });
+      Array.prototype.forEach.call(tform.querySelectorAll('[aria-invalid]'), function (el) { el.removeAttribute('aria-invalid'); });
+      var rbox = document.getElementById('tuning-result');
+      var rtitle = document.getElementById('tuning-result-title');
+      var rbody = document.getElementById('tuning-changes');
+      var rout = document.getElementById('tuning-validate-output');
+      function shown(v) { return v === '' || v == null ? '(default)' : v; }
+      toast(dry ? 'Checking...' : 'Saving settings...', true);
       api('POST', '/api/v1/pipelines/' + encodeURIComponent(tp) + '/tuning', body)
         .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
         .then(function (res) {
           if (!res.ok) {
-            toast((res.j.error || 'error'), false);
-            if (dbox) { dbox.hidden = true; }
+            var fields = res.j.fields || {};
+            var first = null;
+            Object.keys(fields).forEach(function (k) {
+              var er = tform.querySelector('[data-error-for="' + k + '"]');
+              var inp = tform.querySelector('[data-tuning="' + k + '"]');
+              if (er) { er.textContent = fields[k]; er.hidden = false; }
+              if (inp) { inp.setAttribute('aria-invalid', 'true'); first = first || inp; }
+            });
+            if (first) { first.focus(); }
+            if (rbox && rout && !Object.keys(fields).length) {
+              rbox.hidden = false; rtitle.textContent = 'Not saved'; rbody.innerHTML = '';
+              rout.hidden = false; rout.textContent = res.j.error || 'error';
+            }
+            toast(Object.keys(fields).length ? 'Some values are not valid' : (res.j.error || 'error'), false);
             return;
           }
-          if (dbox) { dbox.hidden = false; dbox.textContent = res.j.diff || '(no changes)'; }
+          var ch = res.j.changes || [];
+          if (rbox) {
+            rbox.hidden = false;
+            rtitle.textContent = ch.length ? (dry ? 'Changes to save' : 'Saved changes') : 'No changes';
+            rbody.innerHTML = ch.map(function (c) {
+              return '<tr><td>' + escHtml(c.section + ': ' + c.label) + '</td><td class="mono">' + escHtml(shown(c.before)) + '</td><td class="mono">' + escHtml(shown(c.after)) + '</td></tr>';
+            }).join('');
+            var failed = res.j.valid === false || (!dry && res.j.output && res.j.ok === false);
+            rout.hidden = !res.j.output;
+            rout.textContent = res.j.output ? ((failed ? 'Validation failed:\n' : 'Validation:\n') + res.j.output) : '';
+          }
           if (dry) {
-            toast(res.j.valid === false ? 'Validation failed: ' + (res.j.output || '') : 'Validation passed', res.j.valid !== false);
+            toast(res.j.valid === false ? 'Validation failed: see the details below the form' : (ch.length ? 'Validation passed' : 'No changes'), res.j.valid !== false);
           } else {
             toast(res.j.message || 'Saved', true);
-            if (res.j.changed && res.j.changed.length) setTimeout(function () { location.reload(); }, 1500);
+            tform.removeAttribute('data-dirty');
+            if (res.j.changed && res.j.changed.length) setTimeout(function () { location.reload(); }, 2000);
           }
         })
         .catch(function (err) { toast('Tuning error: ' + err, false); });
@@ -998,25 +949,6 @@
         })
         .catch(function (err) { toast('Could not save credentials: ' + err, false); });
     }
-  });
-
-  // Config editor: "Upload YAML" replaces the editor text (nothing is saved until Save), then previews the diff.
-  document.addEventListener('change', function (ev) {
-    var inp = ev.target;
-    if (!inp || inp.id !== 'cfg-upload' || !inp.files || !inp.files[0]) { return; }
-    var f = inp.files[0];
-    if (f.size > 1048576) { toast('Upload failed: the file is larger than 1 MiB', false); inp.value = ''; return; }
-    f.text().then(function (txt) {
-      var ta = document.getElementById('cfg-yaml-textarea');
-      if (!ta) { return; }
-      ta.value = txt;
-      var form = document.getElementById('cfg-edit-form');
-      if (form) { form.setAttribute('data-dirty', '1'); }
-      toast('Loaded ' + f.name + ': review the diff, then Save', true);
-      var b = document.getElementById('cfg-btn-diff');
-      if (b) { b.click(); }
-    }, function (e) { toast('Upload failed: ' + e, false); });
-    inp.value = '';
   });
 
   // ---- New pipeline form handler (M5) ----

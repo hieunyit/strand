@@ -1294,3 +1294,9 @@ dialog.qsearch::backdrop { background: rgba(11, 18, 32, .45); }
 .status-k { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
 a.badge { text-decoration: none; }
 .verify-gaps summary { cursor: pointer; }
+
+/* Settings form of the Config tab: one fieldset per section. */
+.settings-section { border: 0; border-top: 1px solid var(--line); margin: 14px 0 0; padding: 12px 0 0; min-width: 0; }
+.settings-section > legend, .settings-section > summary { font-weight: 600; padding: 0 6px 0 0; }
+.settings-section textarea { width: 100%; resize: vertical; }
+.tuning [aria-invalid="true"] { border-color: var(--bad); }

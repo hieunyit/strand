@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,7 +32,22 @@ const (
 	kEnum
 	kDuration
 	kRatio
+	kText // one-line string, checked against Pattern
+	kList // list of strings (YAML sequence), each checked against Pattern
+	kBool
 )
+
+// Sections of the Settings form (Config tab), in display order.
+const (
+	secSource  = "Source"
+	secTarget  = "Target"
+	secTables  = "Tables"
+	secInitial = "Initial copy"
+	secSpeed   = "Speed & safety"
+	secLogging = "Logging"
+)
+
+var settingSections = []string{secSource, secTarget, secTables, secInitial, secSpeed, secLogging}
 
 type tuningDef struct {
 	Key     string
@@ -47,25 +63,143 @@ type tuningDef struct {
 	Mongo bool
 	// Both: khóa dùng cho cả pipeline SQL và MongoDB (bỏ qua Mongo).
 	Both bool
+	// Section of the Settings form (default: Speed & safety).
+	Section string
+	// When: the key applies to this config only (e.g. MySQL source with host fields); nil = always.
+	When func(root *yaml.Node) bool
+	// Pattern (kText, kList items) and what it means, for the error message.
+	Pattern     *regexp.Regexp
+	PatternHelp string
+	// Required: an empty value is refused instead of removing the key.
+	Required bool
+	// MinDur/MaxDur bound a kDuration (default 1ms..24h).
+	MinDur, MaxDur time.Duration
 }
 
 // forKind: khóa có trên Tuning card của loại pipeline này.
 func (d tuningDef) forKind(mongo bool) bool { return d.Both || d.Mongo == mongo }
 
+// appliesTo: the key is shown and accepted for this config.
+func (d tuningDef) appliesTo(root *yaml.Node) bool {
+	if !d.forKind(mongoConfig(root)) {
+		return false
+	}
+	return d.When == nil || root == nil || d.When(root)
+}
+
+func (d tuningDef) section() string {
+	if d.Section == "" {
+		return secSpeed
+	}
+	return d.Section
+}
+
+func kindOf(root *yaml.Node, side string) string {
+	if n := lookupPath(root, []string{side, "kind"}); n != nil {
+		return strings.ToLower(nodeText(n))
+	}
+	return ""
+}
+
+// fieldConn: the side is MySQL with host/port fields (the wizard's form), not a connection string.
+func fieldConn(side string) func(*yaml.Node) bool {
+	return func(root *yaml.Node) bool {
+		if kindOf(root, side) != "mysql" {
+			return false
+		}
+		for _, k := range []string{"dsn", "dsn_env"} {
+			if n := lookupPath(root, []string{side, k}); n != nil && nodeText(n) != "" {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+func sqlTarget(root *yaml.Node) bool {
+	k := kindOf(root, "target")
+	return k == "mysql" || k == "postgres"
+}
+
+func mysqlToMySQL(root *yaml.Node) bool {
+	return kindOf(root, "source") == "mysql" && kindOf(root, "target") == "mysql"
+}
+
+func mysqlToPG(root *yaml.Node) bool {
+	return kindOf(root, "source") == "mysql" && kindOf(root, "target") == "postgres"
+}
+
+var (
+	hostRE     = regexp.MustCompile(`^[A-Za-z0-9._:\[\]-]{1,255}$`)
+	userRE     = regexp.MustCompile(`^[^\s"'\\]{1,128}$`)
+	dbNameRE   = regexp.MustCompile(`^[A-Za-z0-9_$-]{1,64}$`)
+	tablePatRE = regexp.MustCompile(`^[^\s,"'\\]{1,256}$`)
+	oneLineRE  = regexp.MustCompile(`^[^\r\n"\\]{1,1000}$`)
+)
+
 var tuningDefs = []tuningDef{
+	// --- Source / Target (MySQL with host fields; a connection string lives in the credentials) ---
+	{Key: "source_host", Path: []string{"source", "host"}, Kind: kText, Section: secSource, When: fieldConn("source"), Required: true,
+		Pattern: hostRE, PatternHelp: "a host name or IP address", Label: "Host", Help: "Source server address."},
+	{Key: "source_port", Path: []string{"source", "port"}, Kind: kInt, Min: 1, Max: 65535, Default: "3306", Section: secSource, When: fieldConn("source"),
+		Label: "Port", Help: "Source server port."},
+	{Key: "source_user", Path: []string{"source", "user"}, Kind: kText, Section: secSource, When: fieldConn("source"), Required: true,
+		Pattern: userRE, PatternHelp: "a user name without spaces or quotes", Label: "User", Help: "Replication user. Its password is in Pipeline credentials below."},
+	{Key: "source_tls", Path: []string{"source", "tls"}, Kind: kEnum, Options: []string{"skip-verify", "true"}, Default: "no TLS", Section: secSource, When: fieldConn("source"),
+		Label: "TLS", Help: "skip-verify = encrypt without checking the certificate; true = encrypt and verify the certificate and host name."},
+	{Key: "server_id", Path: []string{"source", "server_id"}, Kind: kInt, Min: 1, Max: 4294967295, Default: "automatic", Section: secSource, When: func(r *yaml.Node) bool { return kindOf(r, "source") == "mysql" },
+		Label: "Replica server ID", Help: "Server ID Strand uses to read the binlog; unique among the source's replicas."},
+	{Key: "target_host", Path: []string{"target", "host"}, Kind: kText, Section: secTarget, When: fieldConn("target"), Required: true,
+		Pattern: hostRE, PatternHelp: "a host name or IP address", Label: "Host", Help: "Target server address."},
+	{Key: "target_port", Path: []string{"target", "port"}, Kind: kInt, Min: 1, Max: 65535, Default: "3306", Section: secTarget, When: fieldConn("target"),
+		Label: "Port", Help: "Target server port."},
+	{Key: "target_user", Path: []string{"target", "user"}, Kind: kText, Section: secTarget, When: fieldConn("target"), Required: true,
+		Pattern: userRE, PatternHelp: "a user name without spaces or quotes", Label: "User", Help: "Target user. Its password is in Pipeline credentials below."},
+	{Key: "target_tls", Path: []string{"target", "tls"}, Kind: kEnum, Options: []string{"skip-verify", "true"}, Default: "no TLS", Section: secTarget, When: fieldConn("target"),
+		Label: "TLS", Help: "skip-verify = encrypt without checking the certificate; true = encrypt and verify the certificate and host name."},
+	{Key: "target_database", Path: []string{"target", "database"}, Kind: kText, Section: secTarget, When: fieldConn("target"), Default: "strand",
+		Pattern: dbNameRE, PatternHelp: "a database name (letters, digits, _ $ -)", Label: "Metadata database", Help: "Database on the target that holds Strand's checkpoint tables (_strand_*). It must exist."},
+	{Key: "commit_order", Path: []string{"target", "commit_order"}, Kind: kEnum, Options: []string{"relaxed", "strict"}, Default: "relaxed", Section: secTarget, When: sqlTarget,
+		Label: "Commit order", Help: "relaxed = parallel apply, order kept per row; strict = the source's commit order."},
+	// --- Tables ---
+	{Key: "include", Path: []string{"tables", "include"}, Kind: kList, Section: secTables, Required: true, When: sqlTarget,
+		Pattern: tablePatRE, PatternHelp: "patterns like db.table, db.* or db.log_*", Label: "Include", Help: "Tables to replicate, comma-separated: db.table, db.* or db.prefix_*."},
+	{Key: "exclude", Path: []string{"tables", "exclude"}, Kind: kList, Section: secTables, When: sqlTarget, Default: "none",
+		Pattern: tablePatRE, PatternHelp: "patterns like db.table, db.* or db.log_*", Label: "Exclude", Help: "Tables to leave out, same patterns."},
+	{Key: "keyless", Path: []string{"tables", "keyless"}, Kind: kEnum, Options: []string{"full_row"}, Default: "refuse tables without a key", Section: secTables, When: sqlTarget,
+		Label: "Tables without a usable key", Help: "full_row = replicate them by matching every column (their first copy must come from auto-seed or a seed)."},
+	{Key: "keyless_allow_float", Path: []string{"tables", "keyless_allow_float"}, Kind: kBool, Default: "false", Section: secTables, When: sqlTarget,
+		Label: "Allow FLOAT/DOUBLE in keyless tables", Help: "Floating-point columns may not compare equal; refused unless enabled."},
+	{Key: "zero_date", Path: []string{"tables", "zero_date"}, Kind: kEnum, Options: []string{"reject", "set_null", "epoch"}, Default: "reject", Section: secTables, When: mysqlToPG,
+		Label: "MySQL zero dates", Help: "reject = stop; set_null = write NULL (nullable columns); epoch = write 1970-01-01."},
+	// --- Initial copy ---
+	{Key: "bootstrap_default", Path: []string{"bootstrap", "default"}, Kind: kEnum, Options: []string{"logical", "start_at", "seed"}, Default: "logical", Section: secInitial, When: sqlTarget,
+		Label: "Initial copy", Help: "logical = Strand copies the tables; start_at = the target already holds a copy taken at Start position; seed = from a seed manifest."},
+	{Key: "start_at", Path: []string{"bootstrap", "start_at"}, Kind: kText, Section: secInitial, When: sqlTarget, Default: "none",
+		Pattern: oneLineRE, PatternHelp: "a binlog position (file:position), a GTID set or a PostgreSQL LSN", Label: "Start position", Help: "With Initial copy = start_at: where the restored copy was taken (file:position, GTID set or LSN)."},
+	{Key: "auto_seed", Path: []string{"bootstrap", "auto_seed"}, Kind: kBool, Default: "false", Section: secInitial, When: mysqlToMySQL,
+		Label: "Automatically copy tables without a key", Help: "Copies tables without a usable key and their foreign-key groups in one consistent snapshot (needs Tables without a usable key = full_row, empty target tables, RELOAD on a MySQL source)."},
+	{Key: "create_schema", Path: []string{"bootstrap", "create_schema"}, Kind: kEnum, Options: []string{"auto", "off"}, Default: "auto", Section: secInitial, When: sqlTarget,
+		Label: "Create missing target tables", Help: "auto = create databases and tables missing on the target; off = they must exist."},
+	{Key: "chunk_timeout", Path: []string{"bootstrap", "logical", "chunk_timeout"}, Kind: kDuration, Default: "5s", Section: secInitial, When: sqlTarget,
+		MinDur: 100 * time.Millisecond, MaxDur: time.Hour,
+		Label: "Chunk read timeout", Help: "Longest a single snapshot read may take before Strand reads a smaller part, for example 30s for a slow source."},
+	// --- Logging ---
+	{Key: "log_level", Path: []string{"observability", "log", "level"}, Kind: kEnum, Options: []string{"debug", "info", "warn", "error"}, Default: "info", Section: secLogging, Both: true,
+		Label: "Log level", Help: "Takes effect after a restart."},
 	{Key: "iops_soft", Path: []string{"resources", "source", "iops", "soft"}, Kind: kInt, Min: 1, Max: 10000000, Default: "600",
 		Label: "Source read limit, soft (tokens/s)",
 		Help:  "Snapshot read rate on the source. Lower it to be gentler on the source. Takes effect after a restart; for an immediate change use Throttle (Graph tab)."},
 	{Key: "iops_hard", Path: []string{"resources", "source", "iops", "hard"}, Kind: kInt, Min: 1, Max: 10000000, Default: "none",
 		Label: "Source read limit, hard (tokens/s)",
 		Help:  "Ceiling the GRACE governor never exceeds. Must be at least the soft limit. Takes effect after a restart."},
-	{Key: "chunk_rows", Path: []string{"bootstrap", "logical", "chunk_rows"}, Kind: kChunk, Min: 1, Max: 10000000, Default: "auto (5000)",
+	{Key: "chunk_rows", Path: []string{"bootstrap", "logical", "chunk_rows"}, Section: secInitial, Kind: kChunk, Min: 1, Max: 10000000, Default: "auto (5000)",
 		Label: "Chunk rows",
 		Help:  "Rows per snapshot chunk: a number, or auto. Smaller chunks mean shorter locks and less load per read."},
-	{Key: "max_parallel", Path: []string{"bootstrap", "logical", "max_parallel"}, Kind: kInt, Min: 1, Max: 32, Default: "1", Both: true,
+	{Key: "max_parallel", Path: []string{"bootstrap", "logical", "max_parallel"}, Section: secInitial, Kind: kInt, Min: 1, Max: 32, Default: "1", Both: true,
 		Label: "Tables in parallel",
 		Help:  "How many tables (MongoDB: collections or _id ranges of a large collection, shared by all databases of the pipeline) the snapshot copies at the same time (1-32). The source read limit is shared by all of them; memory and target connections grow with this number. Ignored for PostgreSQL sources. Takes effect after a restart."},
-	{Key: "windows", Path: []string{"bootstrap", "logical", "windows"}, Kind: kWindows, Default: "any time",
+	{Key: "windows", Path: []string{"bootstrap", "logical", "windows"}, Section: secInitial, Kind: kWindows, Default: "any time",
 		Label: "Snapshot windows",
 		Help:  "Hours when the snapshot may run, local time of the process, comma-separated, for example 22:00-06:00 (may cross midnight). Empty = any time."},
 	{Key: "algorithm", Path: []string{"governor", "algorithm"}, Kind: kEnum, Options: []string{"static", "onoff", "grace-v2"}, Default: "onoff",
@@ -173,7 +307,10 @@ func parseTuningValue(d *tuningDef, raw any) (string, error) {
 	case float64:
 		s = strconv.FormatFloat(v, 'f', -1, 64)
 	case bool:
-		return "", errors.New("want a value, not true/false")
+		if d.Kind != kBool {
+			return "", errors.New("want a value, not true/false")
+		}
+		s = strconv.FormatBool(v)
 	case []any:
 		parts := make([]string, 0, len(v))
 		for _, e := range v {
@@ -190,9 +327,38 @@ func parseTuningValue(d *tuningDef, raw any) (string, error) {
 		return "", errors.New("unsupported value type")
 	}
 	if s == "" {
+		if d.Required {
+			return "", errors.New("required")
+		}
 		return "", nil
 	}
 	switch d.Kind {
+	case kText:
+		if d.Pattern != nil && !d.Pattern.MatchString(s) {
+			return "", fmt.Errorf("%q is not %s", s, d.PatternHelp)
+		}
+		return s, nil
+	case kList:
+		var items []string
+		for _, it := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == '\n' || r == ';' }) {
+			if it = strings.TrimSpace(it); it == "" {
+				continue
+			}
+			if d.Pattern != nil && !d.Pattern.MatchString(it) {
+				return "", fmt.Errorf("%q is not %s", it, d.PatternHelp)
+			}
+			items = append(items, it)
+		}
+		if len(items) == 0 && d.Required {
+			return "", errors.New("required")
+		}
+		return strings.Join(items, ","), nil
+	case kBool:
+		b, err := strconv.ParseBool(s)
+		if err != nil {
+			return "", fmt.Errorf("%q: want true or false", s)
+		}
+		return strconv.FormatBool(b), nil
 	case kInt:
 		n, err := strconv.Atoi(s)
 		if err != nil || n < d.Min || n > d.Max {
@@ -220,11 +386,18 @@ func parseTuningValue(d *tuningDef, raw any) (string, error) {
 		}
 		return strings.Join(ws, ","), nil
 	case kEnum:
-		if err := validateAlgorithm(s); err != nil {
-			return "", err
+		if !slices.Contains(d.Options, s) {
+			return "", fmt.Errorf("%q: want %s", s, strings.Join(d.Options, ", "))
 		}
 		return s, nil
 	case kDuration:
+		if d.MaxDur > 0 {
+			v, err := time.ParseDuration(s)
+			if err != nil || v < d.MinDur || v > d.MaxDur {
+				return "", fmt.Errorf("%q is not a duration between %s and %s", s, d.MinDur, d.MaxDur)
+			}
+			return s, nil
+		}
 		if err := validateDuration(s); err != nil {
 			return "", err
 		}
@@ -293,7 +466,7 @@ func nodeText(n *yaml.Node) string {
 
 func fillValueNode(n *yaml.Node, d *tuningDef, val string) {
 	switch d.Kind {
-	case kWindows:
+	case kWindows, kList:
 		n.Kind, n.Tag, n.Value, n.Style = yaml.SequenceNode, "!!seq", "", yaml.FlowStyle
 		n.Content = nil
 		for _, w := range strings.Split(val, ",") {
@@ -309,6 +482,8 @@ func fillValueNode(n *yaml.Node, d *tuningDef, val string) {
 		n.Kind, n.Tag, n.Value, n.Style, n.Content = yaml.ScalarNode, tag, val, 0, nil
 	case kRatio:
 		n.Kind, n.Tag, n.Value, n.Style, n.Content = yaml.ScalarNode, "!!float", val, 0, nil
+	case kBool:
+		n.Kind, n.Tag, n.Value, n.Style, n.Content = yaml.ScalarNode, "!!bool", val, 0, nil
 	default:
 		n.Kind, n.Tag, n.Value, n.Style, n.Content = yaml.ScalarNode, "!!str", val, 0, nil
 	}
@@ -369,12 +544,81 @@ type TuningField struct {
 	Default string   `json:"default"` // mặc định của Strand (hiển thị)
 	YAMLKey string   `json:"yaml_key"`
 	Options []string `json:"options,omitempty"`
+	// Kind: text, list, enum or bool (how the form shows it); Required: cannot be left empty.
+	Kind     string `json:"kind"`
+	Required bool   `json:"required,omitempty"`
 }
 
 type TuningView struct {
 	Path   string        `json:"path"`
 	Fields []TuningField `json:"fields"`
 	Error  string        `json:"error,omitempty"`
+	// Sections: the fields grouped for the Settings form, with a note per section.
+	Sections []TuningSection `json:"sections,omitempty"`
+	// OtherKeys: keys of the config file the form does not cover (kept as they are when saving).
+	OtherKeys []string `json:"other_keys,omitempty"`
+}
+
+type TuningSection struct {
+	Name   string        `json:"name"`
+	Note   string        `json:"note,omitempty"`
+	Fields []TuningField `json:"fields"`
+}
+
+// managedKeys: keys Strand writes and manages itself, not shown as "other settings".
+var managedKeys = map[string]bool{
+	"version": true, "name": true, "source.kind": true, "target.kind": true,
+	"source.password_env": true, "target.password_env": true, "source.password": true, "target.password": true,
+	"source.dsn": true, "target.dsn": true, "source.dsn_env": true, "target.dsn_env": true,
+	"source.uri": true, "target.uri": true, "source.uri_env": true, "target.uri_env": true,
+	"source.create_slot": true, "source.publication": true,
+	"observability.admin_socket": true, "observability.metrics": true, "observability.log.format": true,
+	"resources.spool.path": true,
+}
+
+// leafKeys lists the dotted paths of the scalar and list values under n.
+func leafKeys(n *yaml.Node, prefix string, out *[]string) {
+	if n.Kind != yaml.MappingNode {
+		*out = append(*out, prefix)
+		return
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k := n.Content[i].Value
+		if prefix != "" {
+			k = prefix + "." + k
+		}
+		if strings.HasSuffix(k, "ssh_tunnel") {
+			continue // shown in the section note
+		}
+		leafKeys(n.Content[i+1], k, out)
+	}
+}
+
+func sectionNote(root *yaml.Node, section string) string {
+	side := map[string]string{secSource: "source", secTarget: "target"}[section]
+	if side == "" || root == nil {
+		return ""
+	}
+	var parts []string
+	kind := kindOf(root, side)
+	if kind != "" && !fieldConn(side)(root) {
+		parts = append(parts, kind+": the connection string is kept encrypted in Pipeline credentials below.")
+	}
+	if t := lookupPath(root, []string{side, "ssh_tunnel"}); t != nil {
+		via := nodeText(lookupPathOr(t, "profile"))
+		if via == "" {
+			via = nodeText(lookupPathOr(t, "host"))
+		}
+		parts = append(parts, "Connects through the SSH tunnel "+via+" (Tunnels page).")
+	}
+	return strings.Join(parts, " ")
+}
+
+func lookupPathOr(n *yaml.Node, key string) *yaml.Node {
+	if c := lookupPath(n, []string{key}); c != nil {
+		return c
+	}
+	return &yaml.Node{Kind: yaml.ScalarNode}
 }
 
 func (s *Server) tuningView(p *Pipeline) TuningView {
@@ -397,13 +641,15 @@ func (s *Server) tuningView(p *Pipeline) TuningView {
 		v.Error = err.Error()
 		root = nil
 	}
-	mongo := mongoConfig(root)
+	bySection := map[string][]TuningField{}
+	covered := map[string]bool{}
 	for _, d := range tuningDefs {
-		if !d.forKind(mongo) {
+		covered[strings.Join(d.Path, ".")] = true
+		if !d.appliesTo(root) {
 			continue // khóa của loại pipeline khác
 		}
 		f := TuningField{Key: d.Key, Label: d.Label, Help: d.Help, Default: d.Default,
-			YAMLKey: strings.Join(d.Path, "."), Options: d.Options}
+			YAMLKey: strings.Join(d.Path, "."), Options: d.Options, Kind: kindName(d.Kind), Required: d.Required}
 		if root != nil {
 			if n := lookupPath(root, d.Path); n != nil {
 				if t := nodeText(n); t != "" {
@@ -412,8 +658,35 @@ func (s *Server) tuningView(p *Pipeline) TuningView {
 			}
 		}
 		v.Fields = append(v.Fields, f)
+		bySection[d.section()] = append(bySection[d.section()], f)
+	}
+	for _, name := range settingSections {
+		if fs := bySection[name]; len(fs) > 0 || sectionNote(root, name) != "" {
+			v.Sections = append(v.Sections, TuningSection{Name: name, Note: sectionNote(root, name), Fields: fs})
+		}
+	}
+	if root != nil {
+		var leaves []string
+		leafKeys(root, "", &leaves)
+		for _, k := range leaves {
+			if !covered[k] && !managedKeys[k] {
+				v.OtherKeys = append(v.OtherKeys, k)
+			}
+		}
 	}
 	return v
+}
+
+func kindName(k tuningKind) string {
+	switch k {
+	case kList, kWindows:
+		return "list"
+	case kBool:
+		return "bool"
+	case kEnum:
+		return "enum"
+	}
+	return "text"
 }
 
 // tuningFieldErrors: lỗi theo từng trường, trả 400.
@@ -479,10 +752,9 @@ func applyTuning(orig []byte, req map[string]any) ([]byte, []string, error) {
 			errs["iops_hard"] = err.Error()
 		}
 	}
-	mongo := mongoConfig(root)
 	for k := range vals {
-		if d := tuningDefByKey(k); d != nil && !d.forKind(mongo) {
-			errs[k] = "not a setting of this pipeline kind"
+		if d := tuningDefByKey(k); d != nil && !d.appliesTo(root) {
+			errs[k] = "not a setting of this pipeline kind or connection"
 		}
 	}
 	if len(errs) > 0 {
@@ -499,7 +771,7 @@ func applyTuning(orig []byte, req map[string]any) ([]byte, []string, error) {
 		if n := lookupPath(root, d.Path); n != nil {
 			before = nodeText(n)
 		}
-		if d.Kind == kWindows {
+		if d.Kind == kWindows || d.Kind == kList {
 			before = strings.ReplaceAll(before, ", ", ",")
 		}
 		if v == "" {
@@ -540,6 +812,42 @@ type tuningResult struct {
 	Backup    string   `json:"backup,omitempty"`
 	Restarted bool     `json:"restarted"`
 	Message   string   `json:"message"`
+	// Changes: what the form changed, as the operator sees it (the Web shows this, not the YAML diff).
+	Changes []settingChange `json:"changes"`
+}
+
+type settingChange struct {
+	Key     string `json:"key"`
+	Section string `json:"section"`
+	Label   string `json:"label"`
+	Before  string `json:"before"` // "" = default
+	After   string `json:"after"`  // "" = default
+}
+
+func settingChanges(orig, out []byte, keys []string) []settingChange {
+	var a, b yaml.Node
+	_ = yaml.Unmarshal(orig, &a)
+	_ = yaml.Unmarshal(out, &b)
+	ra, _ := docMapping(&a)
+	rb, _ := docMapping(&b)
+	get := func(root *yaml.Node, d *tuningDef) string {
+		if root == nil {
+			return ""
+		}
+		if n := lookupPath(root, d.Path); n != nil {
+			return nodeText(n)
+		}
+		return ""
+	}
+	res := []settingChange{}
+	for _, k := range keys {
+		d := tuningDefByKey(k)
+		if d == nil {
+			continue
+		}
+		res = append(res, settingChange{Key: k, Section: d.section(), Label: d.Label, Before: get(ra, d), After: get(rb, d)})
+	}
+	return res
 }
 
 func (s *Server) apiTuningGet(w http.ResponseWriter, r *http.Request, sess *Session) {
@@ -608,7 +916,7 @@ func (s *Server) saveTuning(ctx context.Context, p *Pipeline, req map[string]any
 	if err != nil {
 		return nil, err
 	}
-	res := &tuningResult{OK: true, DryRun: dry, Changed: changed}
+	res := &tuningResult{OK: true, DryRun: dry, Changed: changed, Changes: settingChanges(orig, out, changed)}
 	if res.Changed == nil {
 		res.Changed = []string{}
 	}

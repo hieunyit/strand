@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestConcurrentTuningPreservesIndependentUpdates(t *testing.T) {
@@ -113,14 +115,25 @@ func TestTuningGetCurrentAndDefaults(t *testing.T) {
 			t.Errorf("%s: got %+v, want unset with default %q", key, got[key], def)
 		}
 	}
+	// The fields of this pipeline: SQL keys, minus those for other source/target kinds or for host-field
+	// connections (this source uses a dsn).
+	raw, err := os.ReadFile(e.srv.reg.Get("orders").ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	root, _ := docMapping(&doc)
 	sql := 0
 	for _, d := range tuningDefs {
-		if !d.Mongo {
+		if d.appliesTo(root) {
 			sql++
 		}
 	}
-	if len(v.Fields) != sql {
-		t.Errorf("fields = %d, want the %d SQL-pipeline fields", len(v.Fields), sql)
+	if len(v.Fields) != sql || got["source_host"].Key != "" || got["include"].Key == "" || got["zero_date"].Key == "" {
+		t.Errorf("fields = %d (want %d): %v", len(v.Fields), sql, got)
 	}
 }
 
