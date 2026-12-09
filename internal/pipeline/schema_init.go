@@ -160,6 +160,9 @@ func (p *Pipeline) checkCreateSchemaAtPosition(ctx context.Context, t *model.Txn
 						continue
 					}
 					if own && strings.EqualFold(e.kind, "Query") {
+						if strings.EqualFold(strings.TrimSpace(e.info), "BEGIN") {
+							continue // CREATE TABLE ... SELECT (8.0.21+): BEGIN, then the CREATE
+						}
 						own = false
 						afterCreate = true
 						continue
