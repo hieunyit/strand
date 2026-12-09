@@ -325,9 +325,8 @@ func CheckRowKeys(ctx context.Context, src *sql.DB, srcKind string, dst *sql.DB,
 
 // KeylessOpts: cấu hình chế độ keyless (tables.keyless=full_row) cho validate.
 type KeylessOpts struct {
-	On                    bool
-	AllowFloat            bool
-	RequireBinlogPosition bool
+	On         bool
+	AllowFloat bool
 	// FoundKeyless is called for tables whose source has no usable key when
 	// keyless mode is enabled. Callers can reuse the result for seed preflight.
 	FoundKeyless func(model.TableID)
@@ -446,9 +445,8 @@ func incompatibleTargetIndex(src, dst model.TableID, name string) error {
 // hoặc (không có cấu hình riêng) bootstrap.default là seed/start_at, hoặc bootstrap.auto_seed bật.
 func KeylessOptsFromConfig(cfg *config.Config) KeylessOpts {
 	return KeylessOpts{
-		On:                    cfg.Tables.KeylessOn(),
-		AllowFloat:            cfg.Tables.KeylessAllowFloat,
-		RequireBinlogPosition: cfg.Bootstrap.AutoSeed,
+		On:         cfg.Tables.KeylessOn(),
+		AllowFloat: cfg.Tables.KeylessAllowFloat,
 		Seeded: func(table string) bool {
 			if cfg.Bootstrap.AutoSeed {
 				return true

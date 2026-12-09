@@ -671,9 +671,9 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 		return autoSeedRejected(fmt.Sprintf("an interrupted auto-seed left partial rows in target tables %s; enable bootstrap.auto_seed again so it empties and copies them", strings.Join(partial, ", ")))
 	}
 	if p.cfg.Bootstrap.AutoSeed {
-		if !p.posMode || p.opts.StartAt != "" {
+		if p.opts.StartAt != "" {
 			return exitcode.New(exitcode.ErrBinlogConfigInvalid, exitcode.Rejected,
-				"bootstrap.auto_seed requires binlog position mode and cannot be combined with --start-at", nil)
+				"bootstrap.auto_seed cannot be combined with --start-at", nil)
 		}
 		var rowImage string
 		if err := p.src.QueryRowContext(ctx, "SELECT @@GLOBAL.binlog_row_image").Scan(&rowImage); err != nil {

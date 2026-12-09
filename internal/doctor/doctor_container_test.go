@@ -115,7 +115,7 @@ func TestDoctor_Container_MariaDBToMySQL(t *testing.T) {
 
 		// A/B: the fail-fast path used by validate and sync stops at the first problem, so it can name
 		// only one of the problems doctor lists together.
-		_, err := validate.CheckMySQLSourceOpts(ctx, openAs(t, srcAddr, "strand_bad", "bad"), []string{"bad.a", "bad.b", "bad.c", "bad.nokey", "bad.parent"}, validate.KeylessOpts{RequireBinlogPosition: true})
+		_, err := validate.CheckMySQLSourceOpts(ctx, openAs(t, srcAddr, "strand_bad", "bad"), []string{"bad.a", "bad.b", "bad.c", "bad.nokey", "bad.parent"}, validate.KeylessOpts{})
 		if err == nil || !strings.Contains(err.Error(), "no usable row key") {
 			t.Fatalf("validate source check: %v", err)
 		}

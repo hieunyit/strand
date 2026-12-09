@@ -363,17 +363,54 @@ func (p *Pipeline) autoSeed(ctx context.Context, empty checkpoint.AppliedSet) (c
 	if err := p.loadTargetGenerated(ctx, p.tables); err != nil {
 		return nil, err
 	}
-	base, key, err := checkpoint.ParseBinlogStartAt(fmt.Sprintf("%s:%d", pos.File, pos.Position))
+	anchor, err := p.autoSeedAnchor(pos)
 	if err != nil {
 		return nil, err
 	}
-	set := checkpoint.NewMySQLPosAppliedSet(base, key)
-	set.SetSource(p.srcIdent)
-	p.log.Info("auto-seed initial copy started", "tables", len(group), "file", pos.File, "position", pos.Position)
-	if err := p.copyAutoSeed(ctx, source, group, pos, set); err != nil {
+	p.log.Info("auto-seed initial copy started", append([]any{"tables", len(group)}, anchor.attrs...)...)
+	if err := p.copyAutoSeed(ctx, source, group, anchor); err != nil {
 		return nil, err
 	}
-	return set, p.state.resolveAutoSeed(true)
+	return anchor.set, p.state.resolveAutoSeed(true)
+}
+
+// autoSeedPoint is where CDC resumes after the initial copy: the checkpoint
+// committed with the rows, and a check that the source still keeps the log
+// after it (ErrLogGap otherwise).
+type autoSeedPoint struct {
+	set interface {
+		checkpoint.AppliedSet
+		String() string
+	}
+	check func(context.Context) error
+	attrs []any
+}
+
+// autoSeedAnchor turns the snapshot's binlog status into the checkpoint: the
+// file:position in binlog position mode, or the Executed_Gtid_Set read under
+// the same global read lock in GTID mode (every transaction in it is in the
+// snapshot, none after it is).
+func (p *Pipeline) autoSeedAnchor(pos mysqlreader.BinlogStatus) (autoSeedPoint, error) {
+	if p.posMode {
+		base, key, err := checkpoint.ParseBinlogStartAt(fmt.Sprintf("%s:%d", pos.File, pos.Position))
+		if err != nil {
+			return autoSeedPoint{}, err
+		}
+		set := checkpoint.NewMySQLPosAppliedSet(base, key)
+		set.SetSource(p.srcIdent)
+		return autoSeedPoint{set: set, attrs: []any{"file", pos.File, "position", pos.Position},
+			check: func(ctx context.Context) error { return p.checkBinlogPosition(ctx, pos.File, pos.Position) }}, nil
+	}
+	set, err := checkpoint.ParseMySQLGTIDSet(pos.ExecutedSet)
+	if err != nil {
+		return autoSeedPoint{}, fmt.Errorf("auto-seed: parse source Executed_Gtid_Set %q: %w", pos.ExecutedSet, err)
+	}
+	if set.String() == "" {
+		// An empty set cannot be stored as a checkpoint: the next start would take it for a new pipeline.
+		return autoSeedPoint{}, autoSeedRejected("the source reported an empty Executed_Gtid_Set at the snapshot (no GTID transaction yet): commit one transaction on the source, then start again")
+	}
+	return autoSeedPoint{set: set, attrs: []any{"gtid_set", set.String(), "file", pos.File, "position", pos.Position},
+		check: func(ctx context.Context) error { return p.checkLogAvailable(ctx, set) }}, nil
 }
 
 // checkSeededTargetTables runs when the pipeline already has a checkpoint, so
@@ -752,7 +789,7 @@ func (p *Pipeline) checkAutoSeedTable(ctx context.Context, id model.TableID) err
 	return nil
 }
 
-func (p *Pipeline) copyAutoSeed(ctx context.Context, source *sql.Conn, group []model.TableID, pos mysqlreader.BinlogStatus, set *checkpoint.MySQLPosAppliedSet) error {
+func (p *Pipeline) copyAutoSeed(ctx context.Context, source *sql.Conn, group []model.TableID, anchor autoSeedPoint) error {
 	budget, err := p.autoSeedCommitBudget(ctx)
 	if err != nil {
 		return err
@@ -788,9 +825,7 @@ func (p *Pipeline) copyAutoSeed(ctx context.Context, source *sql.Conn, group []m
 	if iops <= 0 {
 		iops = 600
 	}
-	binlogGuard := &autoSeedBinlogGuard{check: func(ctx context.Context) error {
-		return p.checkBinlogPosition(ctx, pos.File, pos.Position)
-	}}
+	binlogGuard := &autoSeedBinlogGuard{check: anchor.check}
 	if err := binlogGuard.checkIfDue(ctx); err != nil {
 		return err
 	}
@@ -833,11 +868,11 @@ func (p *Pipeline) copyAutoSeed(ctx context.Context, source *sql.Conn, group []m
 		p.log.Info("auto-seed table copied (awaiting checkpoint commit)", "table", name, "rows", rows)
 	}
 	p.autoSeedTable.Store(nil)
-	if err := p.checkBinlogPosition(ctx, pos.File, pos.Position); err != nil {
+	if err := anchor.check(ctx); err != nil {
 		return err
 	}
 	store := p.store.(*checkpoint.MySQLStore)
-	if err := store.WriteGlobalTx(ctx, target.tx, checkpoint.Global{PipelineID: p.id, Epoch: p.epoch, Applied: set.String()}); err != nil {
+	if err := store.WriteGlobalTx(ctx, target.tx, checkpoint.Global{PipelineID: p.id, Epoch: p.epoch, Applied: anchor.set.String()}); err != nil {
 		return err
 	}
 	if err := p.state.prepareAutoSeed(group); err != nil {
@@ -850,7 +885,7 @@ func (p *Pipeline) copyAutoSeed(ctx context.Context, source *sql.Conn, group []m
 	if err := p.state.clearAutoSeedPartial(); err != nil {
 		return err
 	}
-	p.log.Info("auto-seed committed", "tables", len(group), "parts", target.parts+1, "file", pos.File, "position", pos.Position)
+	p.log.Info("auto-seed committed", append([]any{"tables", len(group), "parts", target.parts + 1}, anchor.attrs...)...)
 	return nil
 }
 

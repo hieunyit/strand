@@ -262,7 +262,7 @@ Những gì chạy được ở chế độ vị trí binlog:
 | Seed từ `mysqldump` | Có | `--single-transaction --master-data=2` |
 | Seed từ `mydumper` | Có | Lấy file/pos trong `metadata` |
 | Seed từ XtraBackup, CLONE | **Không** | XtraBackup cần GTID; CLONE cần nguồn 8.0.17+ |
-| `bootstrap.auto_seed` (tự nạp bảng không khóa và nhóm FK) | Có, **chỉ** ở chế độ này và đích MySQL | Cần `tables.keyless: full_row` và quyền `RELOAD` (mục 3.3). Nguồn `gtid_mode=ON` bị từ chối. e2e của auto-seed hiện chỉ chạy với nguồn MariaDB |
+| `bootstrap.auto_seed` (tự nạp bảng không khóa và nhóm FK) | Có, đích MySQL | Cần `tables.keyless: full_row` và quyền `RELOAD` (mục 3.3). Cũng chạy với nguồn `gtid_mode=ON`: checkpoint là `Executed_Gtid_Set` đọc trong lúc giữ khóa (e2e nguồn MySQL 8.4 GTID) |
 | `snapshot add` | Có | |
 | ALTER / DROP COLUMN trên nguồn khi đang chạy | Có | Thay đổi cộng thêm tự áp lên đích; thay đổi phá hủy dừng (exit 10) chờ `strand schema approve` hoặc áp tay (mục A, bước 9). Strand lưu lịch sử schema nên row cũ trước DDL vẫn giải mã đúng |
 | `CREATE TABLE` mới trên nguồn khi đang chạy | **Không tự động** | Phải tạo bảng ở đích bằng tay (mục 10). Nguồn có GTID (và `create_schema: auto`) thì Strand tự tạo |
@@ -344,7 +344,7 @@ GRANT LOCK TABLES ON app.* TO 'strand'@'%';
 
 Promote cần user có `SUPER` trên nguồn, vì phải đặt `read_only` và chạy `FLUSH TABLES WITH READ LOCK`.
 
-Bật `bootstrap.auto_seed` (tự nạp bảng không khóa và nhóm FK cascade) thì cấp thêm `GRANT RELOAD ON *.* TO 'strand'@'%';` để Strand giữ `FLUSH TABLES WITH READ LOCK` trong thời gian ngắn lúc mở ảnh nhất quán. Auto-seed chỉ chạy khi: nguồn không GTID (chế độ vị trí binlog), đích MySQL, `tables.keyless: full_row`, `bootstrap.default: logical`, không `--start-at`, `binlog_row_image=FULL`, và các bảng đích của nhóm tự nạp là InnoDB, trống, không trigger. Chi tiết hành vi (nhóm FK, Group Replication, nạp lại khi bị ngắt): [MARIADB-MIGRATION.md](MARIADB-MIGRATION.md), mục "Tự nạp bảng thiếu khóa và nhóm khóa ngoại". Quyền cho `strand objects` (view, trigger, routine, event, user) ở cả hai phía: [USAGE.md](USAGE.md) mục 4.3.
+Bật `bootstrap.auto_seed` (tự nạp bảng không khóa và nhóm FK cascade) thì cấp thêm `GRANT RELOAD ON *.* TO 'strand'@'%';` để Strand giữ `FLUSH TABLES WITH READ LOCK` trong thời gian ngắn lúc mở ảnh nhất quán. Auto-seed chạy khi: nguồn GTID hoặc không GTID (chế độ vị trí binlog), đích MySQL, `tables.keyless: full_row`, `bootstrap.default: logical`, không `--start-at`, `binlog_row_image=FULL`, và các bảng đích của nhóm tự nạp là InnoDB, trống, không trigger. Chi tiết hành vi (nhóm FK, Group Replication, nạp lại khi bị ngắt): [MARIADB-MIGRATION.md](MARIADB-MIGRATION.md), mục "Tự nạp bảng thiếu khóa và nhóm khóa ngoại". Quyền cho `strand objects` (view, trigger, routine, event, user) ở cả hai phía: [USAGE.md](USAGE.md) mục 4.3.
 
 ---
 
@@ -460,7 +460,7 @@ Lỗi thường gặp:
 | `gtid_mode must be ON (GTID mode) or OFF (binlog position mode)` | Đưa `gtid_mode` về `ON` hoặc `OFF` |
 | `binlog_format must be ROW` | `SET GLOBAL binlog_format=ROW`, ghi vào `my.cnf`, cho ứng dụng kết nối lại |
 | `missing_pk` | Thêm PRIMARY KEY cho bảng, hoặc `exclude` bảng đó, hoặc `tables.keyless: full_row` kèm cách B/C hay `bootstrap.auto_seed` (mục 2) |
-| `bootstrap.auto_seed currently requires binlog file position mode` | Nguồn đang `gtid_mode=ON`: tắt `auto_seed` hoặc chạy nguồn với `gtid_mode=OFF` |
+| `bootstrap.auto_seed currently requires binlog file position mode` | Bản cũ chưa hỗ trợ auto-seed với nguồn `gtid_mode=ON`: nâng cấp Strand |
 
 ---
 

@@ -219,7 +219,7 @@ TLS: thêm `tls: true` (mã hóa và kiểm chứng chỉ theo CA hệ thống v
 
 #### Tự nạp bảng thiếu khóa và nhóm khóa ngoại
 
-Với một pipeline mới dùng binlog dạng `file:position`, bật **Allow full-row matching** và **Automatically copy tables without a usable key and their foreign-key groups** trong Web. Để trống **Start position**. Cấu hình YAML tương ứng:
+Với một pipeline mới (nguồn GTID hoặc binlog dạng `file:position`), bật **Allow full-row matching** và **Automatically copy tables without a usable key and their foreign-key groups** trong Web. Để trống **Start position**. Cấu hình YAML tương ứng:
 
 ```yaml
 tables:

@@ -171,12 +171,6 @@ func CheckMySQLSourceReport(ctx context.Context, db *sql.DB, tables []string, ko
 	}
 	// gtid_mode ON: chế độ GTID. OFF hoặc không có biến (5.5): chế độ vị trí binlog (file:pos, bắt đầu bằng
 	// --start-at <file>:<pos>). *_PERMISSIVE trộn Txn có/không GTID trong cùng binlog: không chế độ nào đúng.
-	if ko.RequireBinlogPosition && strings.EqualFold(gtidMode, "ON") {
-		if fail("source_gtid_auto_seed", "source", "set bootstrap.auto_seed: false (use bootstrap.default: logical or a seed), or run the source with gtid_mode=OFF",
-			reject("bootstrap.auto_seed currently requires binlog file position mode")) {
-			return warnings, stop
-		}
-	}
 	switch strings.ToUpper(gtidMode) {
 	case "ON", "OFF", "":
 	default:
