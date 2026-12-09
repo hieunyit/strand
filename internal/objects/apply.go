@@ -7,6 +7,7 @@ import (
 	"database/sql/driver"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"strand/internal/exitcode"
@@ -348,7 +349,10 @@ func applyUser(ctx context.Context, db *sql.DB, it UserItem, dry bool) Result {
 			}
 		}
 		if _, err := db.ExecContext(ctx, st); err != nil {
-			r.Action, r.Err = ActFailed, fmt.Errorf("%s: %w", firstN(st, 120), err)
+			// The statement holds the account's password hash (IDENTIFIED ... AS '<hash>'), and job logs are
+			// readable by viewers: name the account and the statement's verb only, and redact the server's
+			// message (a syntax error quotes the statement).
+			r.Action, r.Err = ActFailed, fmt.Errorf("%s for %s (statement %d): %s", stmtVerb(st), it.Account, i+1, redactAuth(err.Error()))
 			return r
 		}
 	}
@@ -393,4 +397,20 @@ func FailureError(rs []Result) error {
 	}
 	return exitcode.New("objects_apply_failed", exitcode.Unclassified,
 		fmt.Sprintf("%d object(s) failed: %s", len(bad), strings.Join(bad, ", ")), nil)
+}
+
+var authClauseRE = regexp.MustCompile(`(?is)\b(AS|BY|PASSWORD)\s*(\(\s*)?'(?:[^'\\]|\\.|'')*'?`)
+
+// redactAuth hides quoted authentication strings (IDENTIFIED ... AS '<hash>', BY '<password>') in text.
+func redactAuth(s string) string {
+	return authClauseRE.ReplaceAllString(s, "$1 '********'")
+}
+
+// stmtVerb: the first words of a statement (CREATE USER, GRANT, ALTER USER...), without its arguments.
+func stmtVerb(st string) string {
+	f := strings.Fields(st)
+	if len(f) > 2 {
+		f = f[:2]
+	}
+	return strings.ToUpper(strings.Join(f, " "))
 }
