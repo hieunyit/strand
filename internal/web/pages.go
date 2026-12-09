@@ -444,6 +444,10 @@ func stateReason(v PipelineView) string {
 		return "the pipeline reported a failure"
 	case StateUnreachable:
 		return "process is running but the admin socket does not answer"
+	case StateStarting:
+		if v.Top != nil && v.Top.StartupStep != "" {
+			return fmt.Sprintf("starting: %s (%s)", v.Top.StartupStep, (time.Duration(v.Top.StartupSeconds) * time.Second).String())
+		}
 	case StatePaused:
 		if v.Top != nil && v.Top.BreakerOpen && v.Top.BreakerReason != "" {
 			return "breaker open: " + v.Top.BreakerReason

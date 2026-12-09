@@ -46,6 +46,9 @@ func NewServer(socketPath string, handler PipelineAdminHandler, logger *slog.Log
 }
 
 // Start bắt đầu lắng nghe trên UNIX socket.
+// ErrSocketInUse: another live process answers on the socket path.
+var ErrSocketInUse = errors.New("already in use by a live server")
+
 func (s *Server) Start() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -74,7 +77,7 @@ func (s *Server) Start() error {
 		conn, dialErr := net.DialTimeout("unix", s.socketPath, 500*time.Millisecond)
 		if dialErr == nil {
 			_ = conn.Close()
-			return fmt.Errorf("admin socket %s already in use by a live server", s.socketPath)
+			return fmt.Errorf("admin socket %s: %w", s.socketPath, ErrSocketInUse)
 		}
 		if err := os.Remove(s.socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove stale socket %s: %w", s.socketPath, err)

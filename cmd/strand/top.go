@@ -59,6 +59,9 @@ func resolveAdminSocket() (string, error) {
 func printTop(top *admin.TopInfo) {
 	fmt.Printf("Pipeline:   %s\n", top.PipelineID)
 	fmt.Printf("Trạng thái: %s\n", top.State)
+	if top.StartupStep != "" {
+		fmt.Printf("Đang khởi động: %s (%.0fs)\n", top.StartupStep, top.StartupSeconds)
+	}
 	fmt.Printf("Lag:        %.3f s\n", top.LagSeconds)
 	if top.CDCState != "" {
 		fmt.Printf("CDC: %s\n", top.CDCState)

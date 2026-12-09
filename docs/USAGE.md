@@ -61,7 +61,7 @@ Phiên bản có test tự động: MySQL 8.4, PostgreSQL 16, 17 và 18. Source 
 - **`commit_order`:**
   - `strict` (mặc định): commit đúng thứ tự commit của source. Target luôn là một tiền tố của source. Source MySQL: các batch không chung khóa được ghi song song trên nhiều writer (`resources.workers.max`) rồi commit theo thứ tự (`target.strict_parallel`, mục 8.1). Source PostgreSQL: một luồng ghi.
   - `relaxed`: các Txn không đụng nhau chạy song song. Nhanh hơn, nhưng target có thể tạm thời có "lỗ".
-- **Trạng thái pipeline** (`strand top`): `starting` → `bootstrapping` → `synced`. Ngoài ra còn `paused` và `failed`.
+- **Trạng thái pipeline** (`strand top`): `starting` → `bootstrapping` → `synced`. Ngoài ra còn `paused` và `failed`. Admin socket mở ngay khi process khởi động: lúc `starting`, `top` in thêm bước đang làm và thời gian đã chạy (ví dụ `Đang khởi động: loading the source table metadata (95s)`), Web hiện `starting: <bước> (<thời gian>)`. `unreachable` chỉ còn nghĩa là process sống mà socket không trả lời (treo, hoặc sai quyền socket).
   - `bootstrapping`: đang snapshot hoặc đang verify sau seed.
   - `synced`: mọi bảng đã xong.
 

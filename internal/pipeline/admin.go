@@ -66,6 +66,9 @@ func (h *adminHandler) Top(ctx context.Context) (*admin.TopInfo, error) {
 		Throughput: p.throughput.rate(), // row/giây trong cửa sổ gần nhất (review R18)
 		Zone:       zone,
 	}
+	if info.State == "starting" {
+		info.StartupStep, info.StartupSeconds = p.startupStep()
+	}
 	if h.ready() == nil && p.state != nil && p.cfg != nil {
 		info.CDCState = "unknown"
 		sourceHead := p.sourceHead.Load()
@@ -181,6 +184,10 @@ func (h *adminHandler) ThrottleSet(ctx context.Context, req admin.Request) (*adm
 
 func (h *adminHandler) CheckpointShow(ctx context.Context) (*admin.CheckpointResult, error) {
 	p := h.p
+	// The socket opens before the target connection and the checkpoint store exist.
+	if !p.owned.Load() {
+		return nil, errNotReady
+	}
 	var applied string
 	var updated time.Time
 	// updated_at đọc dưới dạng epoch micro giây: DSN MySQL của target có thể thiếu parseTime=true, khi đó

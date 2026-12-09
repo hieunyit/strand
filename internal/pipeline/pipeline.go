@@ -175,7 +175,11 @@ type Pipeline struct {
 	bootstrap   atomic.Bool
 	// running: khởi động xong (đã quyết định snapshot/verify sau seed). Trước đó admin báo "starting",
 	// không bao giờ "synced" — admin socket mở sớm hơn lúc biết có bootstrap hay không.
-	running       atomic.Bool
+	running atomic.Bool
+	// owned: this instance holds the pipeline lock and its epoch (set once, before the fields the
+	// admin socket reads after it); step: what startup is doing (admin `top`, see startup.go).
+	owned         atomic.Bool
+	step          atomic.Pointer[startupStep]
 	retentionRisk atomic.Bool
 	// strand top khi bootstrap: số bảng, ước lượng row; breaker để log/hiện lý do. Bảng đang snapshot (có thể
 	// nhiều, max_parallel): snapRuns.
@@ -417,7 +421,14 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 	p.cancel = cancel
 	p.runCtx = ctx
 
-	var err error
+	p.setStep("connecting to the source")
+	adminSrv, err := p.startAdminSocket(true)
+	if err != nil {
+		return err
+	}
+	if adminSrv != nil {
+		defer adminSrv.Close()
+	}
 	// review G3: target MySQL so tên bảng đích không phân biệt hoa thường (lower_case_table_names).
 	if p.filter, err = newTargetTableFilter(p.cfg.Tables.Include, p.cfg.Tables.Exclude, p.cfg.Tables.Rename, p.dstEngine != model.EnginePG); err != nil {
 		return exitcode.New(exitcode.ErrBinlogConfigInvalid, exitcode.InvalidSyntax, err.Error(), err)
@@ -490,10 +501,12 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 	} else {
 		p.store = checkpoint.NewMySQLStore(p.dst, p.id, model.EngineMySQL)
 	}
+	p.setStep("taking the pipeline lock on the target")
 	if p.release, err = p.store.Lock(ctx, p.id); err != nil {
 		return err
 	}
 	defer func() { _ = p.release() }()
+	p.setStep("reading the pipeline state")
 	// --- Metadata source ---
 	// State cục bộ mở trước khi đọc metadata: các bảng thêm qua `snapshot add` phải vào bộ lọc trước loadTables.
 	if p.state, err = openLocalState(p.cfg.Resources.Spool.Path, p.id); err != nil {
@@ -520,9 +533,11 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 	}
 	addedTables := p.state.AddedTables()
 	excludedAddedTables := mergeAddedTables(p.filter, addedTables)
+	p.setStep("loading the source table metadata")
 	if p.tables, err = p.loadTables(ctx, p.filter); err != nil {
 		return fmt.Errorf("load source schema: %w", err)
 	}
+	p.setStep("checking the source and target tables")
 	if !p.cfg.Bootstrap.AutoSeed {
 		if err := p.initMySQLCascade(ctx); err != nil {
 			return err
@@ -546,6 +561,7 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 			return err
 		}
 	}
+	p.setStep("preparing the metadata tables on the target")
 	if err := p.store.EnsureTables(ctx); err != nil {
 		return fmt.Errorf("ensure metadata tables: %w", err)
 	}
@@ -563,6 +579,7 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 	// Đã giữ khóa pipeline: mọi instance khác cùng pipeline_id là instance cũ. Ngắt kết nối
 	// target của chúng TRƯỚC khi tăng epoch, vì transaction dở của chúng giữ row lock trên
 	// chính row delta mà bước tăng epoch phải cập nhật.
+	p.setStep("fencing older instances and advancing the epoch")
 	p.killStaleInstances(ctx)
 	if p.epoch, err = p.store.AdvanceEpoch(ctx, p.id, fmt.Sprintf("%s/%d", host, os.Getpid()), configHash(p.opts.Config)); err != nil {
 		return fmt.Errorf("advance epoch: %w", err)
@@ -578,13 +595,16 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 	// auto-seed can copy for hours before the rest is built, and a missing
 	// socket makes the process look hung ("unreachable"). Commands that need
 	// the scheduler or writers wait for ready().
-	if sock := p.cfg.Observability.AdminSocket; sock != "" {
-		as := admin.NewServer(sock, &adminHandler{p: p}, p.log)
-		if err := as.Start(); err != nil {
-			return fmt.Errorf("start admin socket: %w", err)
+	if adminSrv == nil {
+		if adminSrv, err = p.startAdminSocket(false); err != nil {
+			return err
 		}
-		defer as.Close()
+		if adminSrv != nil {
+			defer adminSrv.Close()
+		}
 	}
+	p.owned.Store(true)
+	p.setStep("preparing replication")
 	// Mọi ghi snapshot dùng ctx này kiểm epoch trong transaction của chính nó (SG-1, review R07).
 	ctx = checkpoint.WithFence(ctx, checkpoint.Fence{PipelineID: p.id, Epoch: p.epoch})
 	p.runCtx = ctx

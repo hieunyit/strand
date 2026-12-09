@@ -212,6 +212,10 @@ type TopInfo struct {
 	BreakerReason     string   `json:"breaker_reason,omitempty"`
 	// SlotWAL: WAL mà replication slot của pipeline (source PG) đang giữ, từ mẫu governor gần nhất.
 	SlotWAL *SlotWAL `json:"slot_wal,omitempty"`
+	// StartupStep: while State is "starting", what the process is doing (connecting, loading table
+	// metadata...) and for how long, so a slow start is not mistaken for a hung process.
+	StartupStep    string  `json:"startup_step,omitempty"`
+	StartupSeconds float64 `json:"startup_seconds,omitempty"`
 }
 
 // SlotWAL là WAL mà replication slot của source PostgreSQL đang giữ.

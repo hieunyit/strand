@@ -26,6 +26,7 @@ func TestCheckpointShowWithoutParseTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := &Pipeline{id: "cps", dst: db, dstEngine: model.EngineMySQL, srcEngine: model.EngineMySQL, store: st, epoch: 1}
+	p.owned.Store(true)
 	res, err := (&adminHandler{p: p}).CheckpointShow(ctx)
 	if err != nil {
 		t.Fatalf("checkpoint show: %v", err)

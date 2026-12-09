@@ -44,6 +44,7 @@ func observeTestPipeline(t *testing.T) *Pipeline {
 	p.startSnapRun(b, 0)
 	p.tableRowsEst.Store(b, int64(1000))
 	p.tableRowsEst.Store(c, int64(50))
+	p.owned.Store(true)
 	p.running.Store(true)
 	return p
 }

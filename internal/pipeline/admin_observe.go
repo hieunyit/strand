@@ -22,7 +22,6 @@ func (h *adminHandler) Status(ctx context.Context) (*admin.StatusInfo, error) {
 	info := &admin.StatusInfo{
 		PipelineID:     p.id,
 		State:          h.state(),
-		Epoch:          p.epoch,
 		StartedAt:      p.startedAt,
 		UptimeSeconds:  time.Since(p.startedAt).Seconds(),
 		StartAt:        p.opts.StartAt,
@@ -36,6 +35,9 @@ func (h *adminHandler) Status(ctx context.Context) (*admin.StatusInfo, error) {
 	// The admin socket opens before startup sets these (an auto-seed can run
 	// for hours in between); ready() orders the reads after their writes.
 	gi := admin.GovernorInfo{}
+	if p.owned.Load() { // the epoch is set before owned
+		info.Epoch = p.epoch
+	}
 	if h.ready() == nil {
 		info.Workers, info.CommitOrder = len(p.writers), "relaxed"
 		if p.strict {
