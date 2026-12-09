@@ -279,3 +279,65 @@ func TestDiffWriteCounters(t *testing.T) {
 		t.Fatal("a counter going down must be unprovable (statistics reset)")
 	}
 }
+
+// A promote that stopped inside step 5 after OpenWrites ran (crash, or a failed progress save) has the
+// target open but open_writes not recorded. Rollback used to skip the write check, unfence the source and
+// drop the baseline, so target writes were lost without exit 10.
+func TestRollbackChecksWritesWhenPromoteStoppedInsideOpenWrites(t *testing.T) {
+	ctx := context.Background()
+	tgt, src, store := newRBTarget(), &rbSource{mockSourceDriver: newMockSourceDriver(true)}, promote.NewMemoryStateStore()
+	promoteForRollback(t, "rb-step5", tgt, src, store, nil)
+	prog, _ := store.LoadProgress(ctx, "rb-step5")
+	var steps []promote.PromoteStep
+	for _, s := range prog.CompletedSteps {
+		if s != promote.StepOpenWrites && s != promote.StepSwitchDNS {
+			steps = append(steps, s)
+		}
+	}
+	prog.CompletedSteps, prog.CurrentStep, prog.State = steps, promote.StepOpenWrites, promote.StateValidating
+	if err := store.SaveProgress(ctx, prog); err != nil {
+		t.Fatal(err)
+	}
+	tgt.write("app.orders", 5)
+	opens := tgt.openCalls
+
+	res, err := promote.Rollback(ctx, promote.RollbackConfig{PipelineID: "rb-step5"}, store, src, tgt, nil)
+	if exitcode.GetExitCode(err) != exitcode.NeedsDecision || !strings.Contains(err.Error(), "app.orders") {
+		t.Fatalf("rollback with target writes after a promote stopped in step 5: %+v, err %v", res, err)
+	}
+	if !src.fenced || src.unfences != 0 {
+		t.Fatal("source unfenced although the target took writes")
+	}
+	if !tgt.readOnly || tgt.openCalls != opens {
+		t.Fatalf("refused rollback reopened the target (read-only=%v)", tgt.readOnly)
+	}
+	if b, _ := store.LoadWriteBaseline(ctx, "rb-step5"); b == nil {
+		t.Fatal("baseline dropped by a refused rollback")
+	}
+	res, err = promote.Rollback(ctx, promote.RollbackConfig{PipelineID: "rb-step5", Force: true}, store, src, tgt, nil)
+	if err != nil || !res.Forced || !res.TargetWasOpen || src.fenced {
+		t.Fatalf("forced rollback: %+v, err %v", res, err)
+	}
+}
+
+// A promote that stopped in step 5 before recording the baseline (fence check or pre-open hook failed)
+// never opened the target: rollback only lifts the fence.
+func TestRollbackStoppedBeforeOpenWritesNeedsNoForce(t *testing.T) {
+	ctx := context.Background()
+	tgt, src, store := newRBTarget(), &rbSource{mockSourceDriver: newMockSourceDriver(true)}, promote.NewMemoryStateStore()
+	promoteForRollback(t, "rb-pre5", tgt, src, store, nil)
+	prog, _ := store.LoadProgress(ctx, "rb-pre5")
+	var steps []promote.PromoteStep
+	for _, s := range prog.CompletedSteps {
+		if s != promote.StepOpenWrites && s != promote.StepSwitchDNS {
+			steps = append(steps, s)
+		}
+	}
+	prog.CompletedSteps, prog.CurrentStep, prog.State = steps, promote.StepOpenWrites, promote.StateValidating
+	_ = store.SaveProgress(ctx, prog)
+	_ = store.DeleteWriteBaseline(ctx, "rb-pre5")
+	res, err := promote.Rollback(ctx, promote.RollbackConfig{PipelineID: "rb-pre5"}, store, src, tgt, nil)
+	if err != nil || res.TargetWasOpen || src.fenced {
+		t.Fatalf("rollback: %+v, err %v", res, err)
+	}
+}

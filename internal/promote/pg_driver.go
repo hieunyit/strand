@@ -479,6 +479,9 @@ func (d *PGTargetDriver) ApplyRemaining(ctx context.Context) error {
 		if err := d.source.QueryRowContext(ctx, "SELECT @@GLOBAL.gtid_executed").Scan(&executed); err != nil {
 			return fmt.Errorf("apply remaining: read source gtid_executed: %w", err)
 		}
+		if err := requireSourceGTIDs(ctx, d.source, executed); err != nil {
+			return err
+		}
 		caughtUp = func(applied checkpoint.AppliedSet) (string, error) {
 			return MissingFromApplied(executed, applied)
 		}
@@ -907,7 +910,9 @@ func SyncIndependentSequences(
 	if err != nil {
 		return nil, fmt.Errorf("load progress for sequence sync: %w", err)
 	}
-	if progress != nil && progress.State != "" && progress.State != StateValidating {
+	// A rolled-back promote is idle again: the pipeline replicates and a later promote or failover reads
+	// these values, so keep them current.
+	if progress != nil && progress.State != "" && progress.State != StateValidating && progress.State != StateRolledBack {
 		return progress.Sequences, nil
 	}
 	if progress == nil {

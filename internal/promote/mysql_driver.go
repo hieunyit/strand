@@ -182,6 +182,9 @@ func (d *MySQLTargetDriver) ApplyRemaining(ctx context.Context) error {
 	if err := d.source.QueryRowContext(ctx, "SELECT @@GLOBAL.gtid_executed").Scan(&executed); err != nil {
 		return fmt.Errorf("apply remaining: read source gtid_executed: %w", err)
 	}
+	if err := requireSourceGTIDs(ctx, d.source, executed); err != nil {
+		return err
+	}
 	deadline := time.Now().Add(d.catchUpTimeout)
 	for {
 		applied, err := checkpoint.LoadAppliedSnapshotMySQL(ctx, d.db, d.pipelineID, model.EngineMySQL)
@@ -314,4 +317,21 @@ func appliedString(a checkpoint.AppliedSet) string {
 		return s.String()
 	}
 	return fmt.Sprintf("%v", a)
+}
+
+// requireSourceGTIDs: the GTID comparison of step 3 proves nothing on a source that does not assign GTIDs
+// (gtid_mode OFF or a permissive mode): its gtid_executed is empty or misses the anonymous transactions,
+// so "nothing missing" would pass with data still unapplied. A binlog-position pipeline is compared by
+// position instead, but only once it has written a checkpoint; before that it lands here.
+func requireSourceGTIDs(ctx context.Context, src *sql.DB, executed string) error {
+	var mode string
+	err := src.QueryRowContext(ctx, "SELECT @@GLOBAL.gtid_mode").Scan(&mode)
+	switch {
+	case err == nil && !strings.EqualFold(mode, "ON"):
+		return fmt.Errorf("apply remaining: the source has gtid_mode=%s and the pipeline has no binlog position checkpoint yet: "+
+			"cannot prove the target caught up. Wait until the pipeline has copied its tables and applied a change, then re-run promote", mode)
+	case err != nil && strings.TrimSpace(executed) == "":
+		return fmt.Errorf("apply remaining: the source reports no executed GTIDs and gtid_mode cannot be read (%v): cannot prove the target caught up", err)
+	}
+	return nil
 }

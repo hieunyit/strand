@@ -135,8 +135,8 @@ type RollbackConfig struct {
 type RollbackResult struct {
 	// AlreadyRolledBack: the promote had already been rolled back; the fence was lifted again (idempotent).
 	AlreadyRolledBack bool `json:"already_rolled_back"`
-	// TargetWasOpen: the promote had opened target writes (otherwise it stopped earlier and the rollback
-	// only lifted the fence).
+	// TargetWasOpen: the promote had opened target writes, or may have (it stopped inside step 5);
+	// otherwise it stopped earlier and the rollback only lifted the fence.
 	TargetWasOpen bool        `json:"target_was_open"`
 	Writes        WriteReport `json:"writes"`
 	Forced        bool        `json:"forced"`
@@ -189,8 +189,17 @@ func Rollback(ctx context.Context, cfg RollbackConfig, store StateStore, src Sou
 		}
 	}
 
+	// A promote that stopped inside step 5 (crash or failed save after OpenWrites, or an OpenWrites that
+	// failed part-way) may have opened the target without recording the step: the baseline is saved just
+	// before OpenWrites, so its presence means the target may have taken writes. Check them as for an open
+	// target, but never reopen it on a refusal (it may never have been opened).
+	maybeOpen := !res.AlreadyRolledBack && !res.TargetWasOpen && progress.CurrentStep == StepOpenWrites && base != nil
+	if maybeOpen {
+		logger.Warn("promote stopped while opening target writes: checking the target for writes as if it had been opened", "pipeline", cfg.PipelineID)
+	}
+
 	// 2. Did the target take writes since they were opened?
-	if res.TargetWasOpen {
+	if res.TargetWasOpen || maybeOpen {
 		res.Writes = writesSince(ctx, tgt, base)
 		if !res.Writes.Clean() {
 			if !cfg.Force {
@@ -200,12 +209,19 @@ func Rollback(ctx context.Context, cfg RollbackConfig, store StateStore, src Sou
 					msg = "cannot prove that the target took no writes since promote opened it (" + res.Writes.Unprovable +
 						"). Check the target, then re-run with --force to roll back anyway"
 				}
-				return res, restoreTarget(ctx, tgt, true, exitcode.New(exitcode.ErrPromoteRollbackTargetWritten, exitcode.NeedsDecision, msg, nil))
+				if maybeOpen {
+					msg += " (promote stopped while opening the target; it stays read-only)"
+				}
+				return res, restoreTarget(ctx, tgt, res.TargetWasOpen, exitcode.New(exitcode.ErrPromoteRollbackTargetWritten, exitcode.NeedsDecision, msg, nil))
 			}
 			res.Forced = true
 			logger.Warn("rolling back although the target took writes (--force): they stay on the target only",
 				"pipeline", cfg.PipelineID, "writes", res.Writes.Summary())
 		}
+	}
+
+	if maybeOpen {
+		res.TargetWasOpen = true
 	}
 
 	// 3. Cutover objects on the target would fire again on replicated rows.

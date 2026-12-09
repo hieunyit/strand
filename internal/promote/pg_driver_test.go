@@ -1036,3 +1036,28 @@ func TestPGDriver_HoldReadOnlyDetectsPublicGrant(t *testing.T) {
 		t.Fatalf("HoldReadOnly without an app role must fail")
 	}
 }
+
+// After promote rollback the pipeline replicates again, but the periodic sync skipped every state other
+// than validating, so LastSyncedValue froze and a later failover with the source down suggested a value
+// far behind the source.
+func TestSyncIndependentSequencesResumesAfterRollback(t *testing.T) {
+	ctx := context.Background()
+	store := promote.NewMemoryStateStore()
+	src := newMockSourceDriver(true)
+	src.lastValues["s"] = 100
+	seqs := []promote.SequenceInfo{{Name: "s", Type: promote.SequenceTypeIndependent, CacheSize: 1, IncrementBy: 1}}
+	if _, err := promote.SyncIndependentSequences(ctx, src, store, "p", seqs); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := store.LoadProgress(ctx, "p")
+	p.State = promote.StateRolledBack
+	_ = store.SaveProgress(ctx, p)
+	src.lastValues["s"] = 900000
+	if _, err := promote.SyncIndependentSequences(ctx, src, store, "p", seqs); err != nil {
+		t.Fatal(err)
+	}
+	p2, _ := store.LoadProgress(ctx, "p")
+	if p2.Sequences[0].LastSyncedValue != 900000 || p2.State != promote.StateRolledBack {
+		t.Fatalf("after rollback: LastSyncedValue=%d state=%s, want 900000 rolled_back", p2.Sequences[0].LastSyncedValue, p2.State)
+	}
+}
