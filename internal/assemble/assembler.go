@@ -383,7 +383,7 @@ func (a *Assembler) Push(ev reader.Event) (*model.Txn, error) {
 			if a.inTxn {
 				return a.finishTxnAt(ev)
 			}
-		case q == "ROLLBACK" && a.sawBegin && ev.Pos.IsBinlogPos():
+		case q == "ROLLBACK" && a.sawBegin && ev.Pos.Engine == model.EngineMySQL:
 			// Chế độ vị trí binlog: ROLLBACK toàn Txn (có bảng không giao dịch đã ghi row vào binlog) kết thúc
 			// Txn trong binlog. Row của bảng không giao dịch ĐÃ có hiệu lực ở source nên được apply như COMMIT
 			// (replica gốc cũng làm vậy). Không kết thúc ở đây thì Txn kế tiếp bị gộp vào.

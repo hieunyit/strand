@@ -535,6 +535,15 @@ func (r *MySQLReader) handleEventDepth(st *streamState, ev *replication.BinlogEv
 	}
 
 	switch ev.Header.EventType {
+	case replication.ANONYMOUS_GTID_EVENT:
+		if !st.posMode {
+			// gtid_mode was lowered from ON while the pipeline runs: this transaction has no GTID. Read on, it
+			// would carry the previous transaction's GTID (skipped as applied, or recorded under the wrong
+			// identity). Position mode reads these normally.
+			return fail(exitcode.New(exitcode.ErrBinlogConfigInvalid, exitcode.Rejected, fmt.Sprintf(
+				"transaction without a GTID at %s:%d: the source's gtid_mode is no longer ON; set gtid_mode back to ON (or finish the change to OFF and re-seed the pipeline)",
+				st.curFile, evEnd), nil))
+		}
 	case replication.GTID_EVENT:
 		if st.posMode {
 			// ANONYMOUS_GTID_EVENT là type khác (bị bỏ qua); GTID_EVENT thật nghĩa là source đã bật GTID
