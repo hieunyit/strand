@@ -689,7 +689,21 @@ exist, the directory must be empty — and the source is never written:
   - is `CREATE`/`ALTER`/`DROP DATABASE` on the source database;
   - changes the source database while the session's default database was another
     one (`--database` would skip it and the restore would silently diverge);
-  - was seen by the scan but not replayed.
+  - was seen by the scan but not replayed;
+  - changes the server rather than tables of the database and was run with the
+    source as default database (`--database` filters by default database only,
+    so it would reach the target server): `CREATE`/`ALTER`/`DROP`/`RENAME USER`,
+    `GRANT`, `REVOKE`, roles, `SET PASSWORD`, `SET DEFAULT ROLE`, tablespaces,
+    logfile groups, `CREATE SERVER`, resource groups, `INSTALL`/`UNINSTALL
+    PLUGIN`/`COMPONENT`, `CREATE FUNCTION ... SONAME`, `CHANGE MASTER`/
+    `CHANGE REPLICATION SOURCE`, `RESET MASTER`, `PURGE BINARY LOGS`, replica
+    start/stop, `ALTER INSTANCE`, and `SET GLOBAL`/`SET PERSIST`. `GRANT ... ON
+    <db>.*` for the restored database itself is refused too: accounts and grants
+    belong to the target server, not to the restored copy, and the source's
+    grants would name the source's users. The check runs in the scan, so nothing
+    is created; restoring to a target time before that statement (shown in the
+    error) works, and grants the restored database needs are given by hand
+    afterwards.
 
   Pick a target before that statement, restore without a target time, or replay
   the binlogs by hand. The check can refuse more than needed, for example when a
@@ -702,7 +716,13 @@ exist, the directory must be empty — and the source is never written:
   without one and write `recovery.conf` by hand). PostgreSQL 12 ends recovery and
   promotes without an error when WAL runs out before the target, so Strand reads
   the staged WAL and refuses a target it does not reach; recovering to the newest
-  point on 12 needs a later transaction already archived.
+  point on 12 needs a later transaction already archived. A missing target
+  directory is staged next to it and renamed into place; an existing empty one
+  (for example a dedicated mount point) is staged inside it
+  (`.strand-restore-*`), and the extracted entries are moved up at the end
+  (`PG_VERSION` last) and the directory set to mode 0700, so nothing is written
+  to the parent file system. A failed restore leaves the existing directory
+  empty.
 - MongoDB: restore into a new deployment with one `mongorestore --oplogReplay`.
   Strand appends verified archive entries strictly after the embedded base
   timestamp and before the chosen UTC second. Single-database dumps restore under a

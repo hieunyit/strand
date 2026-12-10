@@ -777,31 +777,81 @@ func dataDirMajor(dir string) (int, error) {
 	return major, nil
 }
 
+// stagePGDataDir creates the directory a PostgreSQL base backup is extracted into and returns publish,
+// which turns it into target. A missing target is staged next to it (in its parent) and published with
+// one rename. An existing empty target is often a mount point of its own: a stage in the parent would fill
+// the parent file system, and renaming it onto the target fails only after the whole extract (os.Rename
+// refuses an existing directory; across file systems it is EXDEV, on a mount point EBUSY).
+// It is staged inside the target instead and its entries are moved up, PG_VERSION last (PostgreSQL does
+// not start on a directory without it); a failed publish removes what it moved, so the target is left
+// empty, and the stage is removed by the caller.
+func stagePGDataDir(target string) (stage string, publish func() error, err error) {
+	st, err := os.Lstat(target)
+	switch {
+	case err == nil && !st.IsDir():
+		return "", nil, fmt.Errorf("target path %s is not a directory", target)
+	case err == nil:
+		entries, err := os.ReadDir(target)
+		if err != nil {
+			return "", nil, err
+		}
+		if len(entries) > 0 {
+			return "", nil, fmt.Errorf("target directory %s is not empty; restores never overwrite", target)
+		}
+		stage, err := os.MkdirTemp(target, ".strand-restore-*")
+		if err != nil {
+			return "", nil, err
+		}
+		return stage, func() error { return publishInto(stage, target) }, nil
+	case !errors.Is(err, os.ErrNotExist):
+		return "", nil, err
+	}
+	parent := filepath.Dir(target)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return "", nil, err
+	}
+	stage, err = os.MkdirTemp(parent, ".strand-restore-*")
+	if err != nil {
+		return "", nil, err
+	}
+	return stage, func() error { return os.Rename(stage, target) }, nil
+}
+
+// publishInto moves the entries of stage (a directory inside target) into target, gives target the
+// permissions PostgreSQL requires of a data directory (0700) and removes stage.
+func publishInto(stage, target string) (err error) {
+	entries, err := os.ReadDir(stage)
+	if err != nil {
+		return err
+	}
+	sort.SliceStable(entries, func(i, j int) bool { return entries[j].Name() == "PG_VERSION" && entries[i].Name() != "PG_VERSION" })
+	var moved []string
+	defer func() {
+		if err != nil {
+			for _, name := range moved {
+				_ = os.RemoveAll(filepath.Join(target, name))
+			}
+		}
+	}()
+	for _, entry := range entries {
+		if err := os.Rename(filepath.Join(stage, entry.Name()), filepath.Join(target, entry.Name())); err != nil {
+			return err
+		}
+		moved = append(moved, entry.Name())
+	}
+	if err := os.Remove(stage); err != nil {
+		return err
+	}
+	return os.Chmod(target, 0o700)
+}
+
 func (e *Env) restorePGBase(ctx context.Context, plan RestorePlan, t RestoreTarget) error {
 	base := plan.Base()
 	if t.Dir == "" || !filepath.IsAbs(t.Dir) {
 		return errors.New("--target-dir must be an absolute path")
 	}
 	target := filepath.Clean(t.Dir)
-	switch st, err := os.Lstat(target); {
-	case err == nil && !st.IsDir():
-		return fmt.Errorf("target path %s is not a directory", target)
-	case err == nil:
-		entries, err := os.ReadDir(target)
-		if err != nil {
-			return err
-		}
-		if len(entries) > 0 {
-			return fmt.Errorf("target directory %s is not empty; restores never overwrite", target)
-		}
-	case !errors.Is(err, os.ErrNotExist):
-		return err
-	}
-	parent := filepath.Dir(target)
-	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return err
-	}
-	stage, err := os.MkdirTemp(parent, ".strand-restore-*")
+	stage, publish, err := stagePGDataDir(target)
 	if err != nil {
 		return err
 	}
@@ -822,7 +872,7 @@ func (e *Env) restorePGBase(ctx context.Context, plan RestorePlan, t RestoreTarg
 		return fmt.Errorf("extract base backup: %w", err)
 	}
 	if len(plan.Logs) == 0 {
-		if err := os.Rename(stage, target); err != nil {
+		if err := publish(); err != nil {
 			return fmt.Errorf("publish restored data directory: %w", err)
 		}
 		e.logf("restore: base backup extracted to %s (consistent at its end LSN %s); start PostgreSQL on it", t.Dir, base.EndPosition.LSN)
@@ -884,7 +934,7 @@ func (e *Env) restorePGBase(ctx context.Context, plan RestorePlan, t RestoreTarg
 	if err := os.WriteFile(filepath.Join(stage, "recovery.signal"), nil, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(stage, target); err != nil {
+	if err := publish(); err != nil {
 		return fmt.Errorf("publish restored data directory: %w", err)
 	}
 	e.logf("restore: data directory %s prepared with %d WAL segment(s); start PostgreSQL to attempt recovery to %v and verify it reaches the requested target", t.Dir, len(plan.Logs), plan.Target)
