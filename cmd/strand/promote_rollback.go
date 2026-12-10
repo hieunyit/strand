@@ -172,13 +172,25 @@ Stop the application's writes to the target (and point it back to the source) be
 				fmt.Println(report.Line())
 				return err
 			}
+			loginsUnknown := res.SourceLogins != nil && res.SourceLogins.Unknown
 			switch {
+			case loginsUnknown:
+				fmt.Printf("Promote of %s rolled back: the source is read-write again and the target is read-only, but application roles the fence set NOLOGIN may still be unable to log in "+
+					"(no record of them: promote by an older Strand). Re-run with --source-app-roles <roles> to give them LOGIN again.\n", rollbackPipelineID)
 			case res.AlreadyRolledBack:
 				fmt.Printf("Promote of %s was already rolled back; the source fence was lifted again.\n", rollbackPipelineID)
 			case !res.TargetWasOpen:
 				fmt.Printf("Promote of %s had not opened the target: the source fence is lifted, the target stays read-only.\n", rollbackPipelineID)
 			default:
 				fmt.Printf("Promote of %s rolled back: the source accepts writes again, the target is read-only.\n", rollbackPipelineID)
+			}
+			if l := res.SourceLogins; l != nil {
+				if len(l.Restored) > 0 {
+					fmt.Printf("  source roles given LOGIN again: %s\n", strings.Join(l.Restored, ", "))
+				}
+				if len(l.KeptNoLogin) > 0 {
+					fmt.Printf("  source roles left NOLOGIN (they were NOLOGIN before promote): %s\n", strings.Join(l.KeptNoLogin, ", "))
+				}
 			}
 			if res.Forced {
 				fmt.Printf("Forced: these target writes stay on the target only: %s\n", res.Writes.Summary())
@@ -203,7 +215,7 @@ Stop the application's writes to the target (and point it back to the source) be
 	cmd.Flags().StringVar(&rollbackEngine, "engine", "auto", "target engine: mysql | pg | auto (from the DSN)")
 	cmd.Flags().StringVar(&rollbackAppRole, "app-role", "app_rw", "PostgreSQL target: application role held read-only again")
 	cmd.Flags().StringSliceVar(&rollbackSchemas, "schemas", []string{"public"}, "PostgreSQL target: schemas of the application tables (default with -c: the pipeline's target schemas from tables.include/rename; without -c: public)")
-	cmd.Flags().StringSliceVar(&rollbackSourceAppRoles, "source-app-roles", nil, "PostgreSQL source: roles the fence set NOLOGIN (LOGIN again)")
+	cmd.Flags().StringSliceVar(&rollbackSourceAppRoles, "source-app-roles", nil, "PostgreSQL source: roles to give LOGIN again besides those recorded by promote's fence (roles NOLOGIN before promote stay NOLOGIN)")
 	cmd.Flags().BoolVar(&rollbackForce, "force", false, "roll back even when the target took writes since promote (they stay on the target only)")
 	return cmd
 }

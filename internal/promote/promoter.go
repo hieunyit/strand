@@ -329,6 +329,8 @@ func (p *Promoter) Run(ctx context.Context) (*Progress, error) {
 		return progress, nil
 	}
 
+	wireFenceRecord(p.sourceDriver, p.stateStore, p.cfg.PipelineID)
+
 	// Fence cần giữ khóa (MySQL FTWRL): bước fence đã đánh dấu xong ở lần chạy trước nhưng khóa đã nhả khi
 	// tiến trình đó thoát → fence lại trước khi đi tiếp (Fence idempotent).
 	if holder, ok := p.sourceDriver.(FenceHolder); ok && progress.IsStepCompleted(StepFenceSource) && !p.cfg.SourceFencedExternally {

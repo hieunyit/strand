@@ -143,6 +143,8 @@ type RollbackResult struct {
 	// UndoneTriggers / DisabledEvents: cutover objects removed from the target.
 	UndoneTriggers []string `json:"undone_triggers,omitempty"`
 	DisabledEvents []string `json:"disabled_events,omitempty"`
+	// SourceLogins: what the unfence did with the source application roles (PostgreSQL source).
+	SourceLogins *SourceLogins `json:"source_logins,omitempty"`
 }
 
 // Rollback undoes a promote: target read-only, write check, cutover objects undone, source unfenced,
@@ -236,9 +238,17 @@ func Rollback(ctx context.Context, cfg RollbackConfig, store StateStore, src Sou
 		res.UndoneTriggers, res.DisabledEvents = base.Triggers, base.Events
 	}
 
-	// 4. Source writable again.
+	// 4. Source writable again: the roles the fence set NOLOGIN, from the record kept on the target.
+	wireFenceRecord(src, store, cfg.PipelineID)
 	if err := unfencer.Unfence(ctx); err != nil {
 		return res, fmt.Errorf("lift the source fence (target stays read-only; re-run rollback): %w", err)
+	}
+	if r, ok := src.(SourceLoginReporter); ok {
+		l := r.LastSourceLogins()
+		res.SourceLogins = &l
+		if l.Unknown {
+			logger.Warn("no record of the roles the source fence set NOLOGIN (promote by an older Strand): pass them in --source-app-roles to log them in again")
+		}
 	}
 	if base != nil && base.SourceEventSchedulerOn {
 		if r, ok := src.(EventSchedulerRestorer); ok {
