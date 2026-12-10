@@ -429,18 +429,30 @@ func (d *MySQLTargetDriver) applyRemainingPos(ctx context.Context, first *checkp
 	}
 }
 
-// FenceHeld: nhánh super_read_only luôn nil (cờ toàn cục, không phụ thuộc kết nối). Nhánh FTWRL: kết nối
-// giữ khóa phải đang sống trong tiến trình này.
+// FenceHeld reports whether the source is still fenced; any doubt is an error (fail closed). FTWRL branch:
+// the connection holding the lock must be alive in this process. super_read_only branch: the global flag
+// is a server setting, not tied to this process, but anyone with SUPER/SYSTEM_VARIABLES_ADMIN can turn
+// it off between two promote runs, so it is read again.
 func (d *MySQLSourceDriver) FenceHeld(ctx context.Context) error {
-	if d.db == nil {
-		return nil
+	if !d.reachable || d.db == nil {
+		return fmt.Errorf("source unreachable: %w", ErrFenceUnconfirmed)
 	}
 	ver, err := mysqlver.Cached(ctx, d.db)
-	if err != nil || ChooseFenceMode(ver) != FenceFTWRL {
-		return nil
+	if err != nil {
+		return fmt.Errorf("%w: read the server version: %w", ErrFenceUnconfirmed, err)
 	}
-	if d.hold == nil {
-		return fmt.Errorf("FLUSH TABLES WITH READ LOCK is not held by this process")
+	if ChooseFenceMode(ver) == FenceFTWRL {
+		if d.hold == nil {
+			return fmt.Errorf("FLUSH TABLES WITH READ LOCK is not held by this process")
+		}
+		return d.FenceHealthy(ctx)
 	}
-	return d.FenceHealthy(ctx)
+	var sro, ro int
+	if err := d.db.QueryRowContext(ctx, "SELECT @@GLOBAL.super_read_only, @@GLOBAL.read_only").Scan(&sro, &ro); err != nil {
+		return fmt.Errorf("%w: read super_read_only: %w", ErrFenceUnconfirmed, err)
+	}
+	if sro != 1 || ro != 1 {
+		return fmt.Errorf("source fence lost: super_read_only=%d read_only=%d on the source (turned off since the fence); writes to the source may have resumed", sro, ro)
+	}
+	return nil
 }

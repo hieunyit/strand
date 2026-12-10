@@ -168,6 +168,33 @@ func (d *PGSourceDriver) Fence(ctx context.Context) error {
 	return d.waitExited(ctx, conn, killed)
 }
 
+// FenceHeld reports whether the source is still fenced (promote resume, and before setval and opening
+// target writes); any doubt is an error (fail closed). The fence is server state, not tied to this
+// process, but a superuser can lift it between two promote runs: default_transaction_read_only must still
+// be on as the server default, and every declared application role must still be NOLOGIN.
+func (d *PGSourceDriver) FenceHeld(ctx context.Context) error {
+	if !d.reachable || d.db == nil {
+		return fmt.Errorf("source unreachable: %w", ErrFenceUnconfirmed)
+	}
+	var v string
+	if err := d.db.QueryRowContext(ctx, "SELECT reset_val FROM pg_settings WHERE name = 'default_transaction_read_only'").Scan(&v); err != nil {
+		return fmt.Errorf("%w: read default_transaction_read_only: %w", ErrFenceUnconfirmed, err)
+	}
+	if v != "on" {
+		return fmt.Errorf("source fence lost: default_transaction_read_only is %s on the source (reset since the fence); writes to the source may have resumed", v)
+	}
+	for _, role := range d.appRoles {
+		var canLogin bool
+		if err := d.db.QueryRowContext(ctx, "SELECT rolcanlogin FROM pg_roles WHERE rolname = $1", role).Scan(&canLogin); err != nil {
+			return fmt.Errorf("%w: read role %s: %w", ErrFenceUnconfirmed, role, err)
+		}
+		if canLogin {
+			return fmt.Errorf("source fence lost: role %s can log in again on the source; writes to the source may have resumed", role)
+		}
+	}
+	return nil
+}
+
 // waitExited chờ đến khi mọi backend trong pids đã thoát (không còn trong pg_stat_activity).
 func (d *PGSourceDriver) waitExited(ctx context.Context, conn *sql.Conn, pids []int64) error {
 	if len(pids) == 0 {
