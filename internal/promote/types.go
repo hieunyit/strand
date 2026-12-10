@@ -2,6 +2,7 @@ package promote
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -120,6 +121,11 @@ type SourceDriver interface {
 // 5.5/5.6/5.7<5.7.8: FLUSH TABLES WITH READ LOCK trên một kết nối riêng). FenceHeld trả lỗi nếu fence
 // đang không được giữ bởi tiến trình này (khóa mất, hoặc promote chạy lại sau khi tiến trình cũ chết:
 // khóa đã nhả dù bước fence đã đánh dấu xong). Promoter fence lại khi resume và kiểm trước khi mở ghi.
+// ErrFenceUnconfirmed: FenceHeld could not read the fence state (source unreachable, lookup failed), as
+// opposed to finding the fence lifted. Both are errors (fail closed); the promoter only lets an
+// unconfirmed fence pass when the source is unreachable after the catch-up was proven (spec 02 §8, AC4).
+var ErrFenceUnconfirmed = errors.New("cannot confirm the source fence")
+
 type FenceHolder interface {
 	FenceHeld(ctx context.Context) error
 }

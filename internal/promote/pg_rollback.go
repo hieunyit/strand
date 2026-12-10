@@ -160,11 +160,36 @@ func (d *PGTargetDriver) QuiesceWrites(ctx context.Context) error {
 }
 
 // Unfence lifts the promote fence: ALTER SYSTEM RESET default_transaction_read_only (reloaded), and LOGIN
-// back for the application roles the fence set NOLOGIN.
+// back for the application roles the fence set NOLOGIN. With the fence record (UseFenceRecord), exactly the
+// recorded roles that could log in before promote get LOGIN; roles that were NOLOGIN before stay so, even
+// when given in --source-app-roles. Declared roles absent from the record (promote by an older Strand) get
+// LOGIN as before.
 func (d *PGSourceDriver) Unfence(ctx context.Context) error {
+	d.lastLogins = SourceLogins{}
 	if !d.reachable || d.db == nil {
 		return fmt.Errorf("source db unreachable")
 	}
+	rec, err := d.loadRecord(ctx)
+	if err != nil {
+		return fmt.Errorf("unfence source: %w", err)
+	}
+	var logins SourceLogins
+	var restore []string
+	if rec != nil {
+		for _, r := range rec.Roles {
+			if r.CanLogin {
+				restore = append(restore, r.Name)
+			} else {
+				logins.KeptNoLogin = append(logins.KeptNoLogin, r.Name)
+			}
+		}
+	}
+	for _, role := range d.appRoles {
+		if _, ok := rec.role(role); !ok {
+			restore = append(restore, role)
+		}
+	}
+	logins.Unknown = rec == nil && len(d.appRoles) == 0
 	// The server default is read-only: a session of its own that writes, dropped from the pool afterwards.
 	conn, err := d.db.Conn(ctx)
 	if err != nil {
@@ -174,10 +199,11 @@ func (d *PGSourceDriver) Unfence(ctx context.Context) error {
 	if _, err := conn.ExecContext(ctx, "SET default_transaction_read_only = off"); err != nil {
 		return err
 	}
-	for _, role := range d.appRoles {
+	for _, role := range restore {
 		if _, err := conn.ExecContext(ctx, "ALTER ROLE "+quoteIdent(role)+" LOGIN"); err != nil {
 			return fmt.Errorf("unfence source: ALTER ROLE %s LOGIN: %w", role, err)
 		}
+		logins.Restored = append(logins.Restored, role)
 	}
 	var before string
 	if err := conn.QueryRowContext(ctx, "SELECT pg_conf_load_time()::text").Scan(&before); err != nil {
@@ -197,7 +223,7 @@ func (d *PGSourceDriver) Unfence(ctx context.Context) error {
 			return fmt.Errorf("unfence source: confirm configuration reload: %w", err)
 		}
 		if reloaded {
-			return nil
+			break
 		}
 		select {
 		case <-waitCtx.Done():
@@ -205,4 +231,12 @@ func (d *PGSourceDriver) Unfence(ctx context.Context) error {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+	if rec != nil && d.record != nil {
+		rec.Lifted = true
+		if err := d.record.SaveFenceRecord(ctx, d.recordID, *rec); err != nil {
+			return fmt.Errorf("unfence source: the fence is lifted but recording it failed: %w", err)
+		}
+	}
+	d.lastLogins = logins
+	return nil
 }

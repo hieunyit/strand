@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,6 +59,43 @@ type PGSourceDriver struct {
 	reachable bool
 	// exitWait: thời gian tối đa Fence chờ các session vừa bị ngắt thoát hẳn (mặc định 30s).
 	exitWait time.Duration
+	// record keeps which roles the fence set NOLOGIN and whether they could log in before (rollback).
+	record     FenceRecordStore
+	recordID   string
+	lastLogins SourceLogins
+}
+
+// UseFenceRecord makes Fence record the roles it sets NOLOGIN, and Unfence restore exactly those.
+func (d *PGSourceDriver) UseFenceRecord(store FenceRecordStore, pipelineID string) {
+	d.record, d.recordID = store, pipelineID
+}
+
+// LastSourceLogins: what the last Unfence did with the application roles.
+func (d *PGSourceDriver) LastSourceLogins() SourceLogins { return d.lastLogins }
+
+func (d *PGSourceDriver) loadRecord(ctx context.Context) (*FenceRecord, error) {
+	if d.record == nil {
+		return nil, nil
+	}
+	r, err := d.record.LoadFenceRecord(ctx, d.recordID)
+	if err != nil {
+		return nil, fmt.Errorf("load the source fence record: %w", err)
+	}
+	return r, nil
+}
+
+// fenceRoles: the declared application roles plus the roles a fence of this promote (not yet lifted)
+// already set NOLOGIN, so a resumed promote keeps them fenced even without --source-app-roles.
+func (d *PGSourceDriver) fenceRoles(rec *FenceRecord) []string {
+	roles := slices.Clone(d.appRoles)
+	if rec != nil && !rec.Lifted {
+		for _, r := range rec.Roles {
+			if !slices.Contains(roles, r.Name) {
+				roles = append(roles, r.Name)
+			}
+		}
+	}
+	return roles
 }
 
 // NewPGSourceDriver khởi tạo PGSourceDriver với DB kết nối và danh sách role ứng dụng cần fence.
@@ -143,12 +181,37 @@ func (d *PGSourceDriver) Fence(ctx context.Context) error {
 		}
 		return rows.Err()
 	}
-	if len(d.appRoles) > 0 {
+	rec, err := d.loadRecord(ctx)
+	if err != nil {
+		return fmt.Errorf("fence source: %w", err)
+	}
+	roles := d.fenceRoles(rec)
+	if d.record != nil {
+		// Record each role's login state BEFORE the first NOLOGIN (a resumed fence keeps the first reading),
+		// and save it before changing anything: rollback restores exactly this.
+		if rec == nil || rec.Lifted {
+			rec = &FenceRecord{Roles: []FencedRole{}}
+		}
+		for _, role := range roles {
+			if _, ok := rec.role(role); ok {
+				continue
+			}
+			var canLogin bool
+			if err := conn.QueryRowContext(ctx, "SELECT rolcanlogin FROM pg_roles WHERE rolname = $1", role).Scan(&canLogin); err != nil {
+				return fmt.Errorf("fence source: read role %s: %w", role, err)
+			}
+			rec.Roles = append(rec.Roles, FencedRole{Name: role, CanLogin: canLogin})
+		}
+		if err := d.record.SaveFenceRecord(ctx, d.recordID, *rec); err != nil {
+			return fmt.Errorf("fence source: record the application roles: %w", err)
+		}
+	}
+	if len(roles) > 0 {
 		// Hàng rào cứng cho role ứng dụng đã khai báo (review R06): default_transaction_read_only chỉ là
 		// mặc định — role thường tự đặt lại được (SET default_transaction_read_only = off). NOLOGIN trước
 		// khi ngắt session: role không kết nối lại được, nên không còn session nào để ghi. Gỡ fence là
 		// việc của người vận hành (ALTER ROLE … LOGIN), như với super_read_only của MySQL.
-		for _, role := range d.appRoles {
+		for _, role := range roles {
 			if _, err := conn.ExecContext(ctx, "ALTER ROLE "+quoteIdent(role)+" NOLOGIN"); err != nil {
 				return fmt.Errorf("fence source: ALTER ROLE %s NOLOGIN: %w", role, err)
 			}
@@ -166,6 +229,37 @@ func (d *PGSourceDriver) Fence(ctx context.Context) error {
 		}
 	}
 	return d.waitExited(ctx, conn, killed)
+}
+
+// FenceHeld reports whether the source is still fenced (promote resume, and before setval and opening
+// target writes); any doubt is an error (fail closed). The fence is server state, not tied to this
+// process, but a superuser can lift it between two promote runs: default_transaction_read_only must still
+// be on as the server default, and every declared application role must still be NOLOGIN.
+func (d *PGSourceDriver) FenceHeld(ctx context.Context) error {
+	if !d.reachable || d.db == nil {
+		return fmt.Errorf("source unreachable: %w", ErrFenceUnconfirmed)
+	}
+	var v string
+	if err := d.db.QueryRowContext(ctx, "SELECT reset_val FROM pg_settings WHERE name = 'default_transaction_read_only'").Scan(&v); err != nil {
+		return fmt.Errorf("%w: read default_transaction_read_only: %w", ErrFenceUnconfirmed, err)
+	}
+	if v != "on" {
+		return fmt.Errorf("source fence lost: default_transaction_read_only is %s on the source (reset since the fence); writes to the source may have resumed", v)
+	}
+	rec, err := d.loadRecord(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrFenceUnconfirmed, err)
+	}
+	for _, role := range d.fenceRoles(rec) {
+		var canLogin bool
+		if err := d.db.QueryRowContext(ctx, "SELECT rolcanlogin FROM pg_roles WHERE rolname = $1", role).Scan(&canLogin); err != nil {
+			return fmt.Errorf("%w: read role %s: %w", ErrFenceUnconfirmed, role, err)
+		}
+		if canLogin {
+			return fmt.Errorf("source fence lost: role %s can log in again on the source; writes to the source may have resumed", role)
+		}
+	}
+	return nil
 }
 
 // waitExited chờ đến khi mọi backend trong pids đã thoát (không còn trong pg_stat_activity).

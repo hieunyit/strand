@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -328,13 +329,28 @@ func (p *Promoter) Run(ctx context.Context) (*Progress, error) {
 		return progress, nil
 	}
 
+	wireFenceRecord(p.sourceDriver, p.stateStore, p.cfg.PipelineID)
+
 	// Fence cần giữ khóa (MySQL FTWRL): bước fence đã đánh dấu xong ở lần chạy trước nhưng khóa đã nhả khi
 	// tiến trình đó thoát → fence lại trước khi đi tiếp (Fence idempotent).
 	if holder, ok := p.sourceDriver.(FenceHolder); ok && progress.IsStepCompleted(StepFenceSource) && !p.cfg.SourceFencedExternally {
 		if herr := holder.FenceHeld(ctx); herr != nil {
-			p.logger.Warn("source fence is not held by this process; fencing again", "reason", herr)
-			if err := p.sourceDriver.Fence(ctx); err != nil {
-				return progress, fmt.Errorf("re-fence source on resume failed: %w", err)
+			if !p.sourceDriver.IsReachable(ctx) {
+				// Source gone: nothing to fence. Step 3 stops for the operator, and steps 4 and 5 refuse to open
+				// the target while the fence cannot be confirmed (fail closed).
+				p.logger.Warn("source unreachable on resume: cannot confirm or restore its fence", "reason", herr)
+			} else {
+				p.logger.Warn("source fence is not held (released or turned off since the last run); fencing again", "reason", herr)
+				if err := p.sourceDriver.Fence(ctx); err != nil {
+					return progress, fmt.Errorf("re-fence source on resume failed: %w", err)
+				}
+				// The source may have taken writes while unfenced: check the catch-up and the sequences again
+				// (setval never lowers a sequence).
+				if !progress.IsStepCompleted(StepOpenWrites) {
+					progress.CompletedSteps = slices.DeleteFunc(progress.CompletedSteps, func(s PromoteStep) bool {
+						return s == StepApplyRemaining || s == StepSetval
+					})
+				}
 			}
 		}
 	}
@@ -458,10 +474,8 @@ func (p *Promoter) Run(ctx context.Context) (*Progress, error) {
 	if !progress.IsStepCompleted(StepSetval) {
 		progress.CurrentStep = StepSetval
 		_ = p.stateStore.SaveProgress(ctx, progress)
-		if holder, ok := p.sourceDriver.(FenceHolder); ok && !p.cfg.SourceFencedExternally {
-			if err := holder.FenceHeld(ctx); err != nil {
-				return progress, err
-			}
+		if err := p.checkFenceHeld(ctx); err != nil {
+			return progress, err
 		}
 
 		// Counter AUTO_INCREMENT của source (sau fence): target không được cấp lại id source đã giao
@@ -607,10 +621,8 @@ func (p *Promoter) Run(ctx context.Context) (*Progress, error) {
 	if !progress.IsStepCompleted(StepOpenWrites) {
 		progress.CurrentStep = StepOpenWrites
 		_ = p.stateStore.SaveProgress(ctx, progress)
-		if holder, ok := p.sourceDriver.(FenceHolder); ok && !p.cfg.SourceFencedExternally {
-			if err := holder.FenceHeld(ctx); err != nil {
-				return progress, err
-			}
+		if err := p.checkFenceHeld(ctx); err != nil {
+			return progress, err
 		}
 
 		if p.beforeOpen != nil {
@@ -654,4 +666,25 @@ func formatSuggestions(m map[string]int64) string {
 		parts = append(parts, fmt.Sprintf("%q:%d", n, m[n]))
 	}
 	return "{" + strings.Join(parts, ",") + "}"
+}
+
+// checkFenceHeld (steps 4 and 5): the source must still be fenced before setval and before opening the
+// target. A lifted fence, or one that cannot be read on a reachable source, stops promote (fail closed). A
+// source that became unreachable after the catch-up was proven passes with a warning (spec 02 §8: resume
+// without the source; the fence was confirmed when it was set).
+func (p *Promoter) checkFenceHeld(ctx context.Context) error {
+	holder, ok := p.sourceDriver.(FenceHolder)
+	if !ok || p.cfg.SourceFencedExternally {
+		return nil
+	}
+	err := holder.FenceHeld(ctx)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrFenceUnconfirmed) && !p.sourceDriver.IsReachable(ctx) {
+		p.logger.Warn("source unreachable: its fence cannot be checked again; continuing with the fence confirmed earlier", "reason", err)
+		return nil
+	}
+	return fmt.Errorf("source fence not confirmed, target writes NOT opened (re-run promote to fence again; "+
+		"if the source is down, isolate it and re-run with --source-fenced-externally): %w", err)
 }

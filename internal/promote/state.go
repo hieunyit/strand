@@ -18,6 +18,7 @@ type MemoryStateStore struct {
 	mu        sync.RWMutex
 	store     map[string]*Progress
 	baselines map[string]WriteBaseline
+	fences    map[string]FenceRecord
 	saveHooks []func(p *Progress)
 }
 
