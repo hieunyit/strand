@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -787,26 +788,23 @@ func (s *Server) apiBackupRunCancel(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusConflict, "backup run process identity could not be verified")
 		return
 	}
-	// Cancelling kills the job's scheduler process, which the reconciler restarts while the job is
-	// enabled. Move the due time to the next slot first, or the restarted scheduler would see the run
-	// still due and start the same backup again at once.
-	if job, ok, err := s.db.st.GetBackupJob(r.Context(), run.JobID); err == nil && ok && job.Enabled {
-		now := s.now().UTC()
-		next := now.Add(time.Duration(job.EverySeconds) * time.Second)
-		if job.Schedule != nil && job.Schedule.Kind != backup.ScheduleInterval {
-			if n, err := job.Schedule.Next(now, now); err == nil {
-				next = n
-			}
-		}
-		if moved, err := s.db.st.SetBackupJobNextRun(r.Context(), job.ID, job.UpdatedAt, next); err != nil || !moved {
-			writeErr(w, http.StatusConflict, "backup job changed concurrently; retry the cancel")
-			return
-		}
+	// Audited before the process is killed, fail closed like every other mutating backup route: no
+	// cancel happens without a record of who asked for it.
+	if err := s.audit.Log(AuditEntry{IP: s.clientIP(r), User: sess.Username, Action: "backup_run.cancel", Pipeline: run.JobID,
+		Result: "started", Detail: map[string]any{"run_id": run.ID}}); err != nil {
+		s.log.Error("audit backup run cancel", "run", run.ID, "error", err)
+		writeErr(w, http.StatusInternalServerError, "audit log unavailable; refusing to cancel the backup run")
+		return
 	}
 	if err := s.jobRunner().Cancel(run.ProcessID); err != nil {
 		writeErr(w, http.StatusConflict, "backup run could not be cancelled: "+err.Error())
 		return
 	}
+	// Cancelling kills the job's scheduler process, which the reconciler restarts while the job is
+	// enabled. Move the due time to the next slot (only once the cancel succeeded: a failed cancel must not
+	// skip a scheduled run), or the restarted scheduler would see the run still due and start the same
+	// backup again at once.
+	s.skipBackupJobSlot(r.Context(), run.JobID)
 	now := time.Now().UTC()
 	dur := now.Sub(run.StartedAt)
 	// Only a run that is still running becomes cancelled: one that finished while the cancel was on its way
@@ -820,15 +818,39 @@ func (s *Server) apiBackupRunCancel(w http.ResponseWriter, r *http.Request, sess
 	if status == string(backup.RunStatusCancelled) {
 		_, _ = s.db.st.FinishBackupJobRun(r.Context(), run.JobID, run.StartedAt, backup.RunStatusCancelled)
 	}
-	if s.audit != nil {
-		_ = s.audit.Log(AuditEntry{
-			IP:       s.clientIP(r),
-			User:     sess.Username,
-			Action:   "backup_run.cancel",
-			Pipeline: run.JobID,
-			Result:   "ok",
-			Detail:   map[string]any{"run_id": run.ID},
-		})
+	if err := s.audit.Log(AuditEntry{IP: s.clientIP(r), User: sess.Username, Action: "backup_run.cancel", Pipeline: run.JobID,
+		Result: "ok", Detail: map[string]any{"run_id": run.ID, "status": status}}); err != nil {
+		s.log.Error("audit backup run cancel result", "run", run.ID, "error", err)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "run_id": run.ID, "status": status})
+}
+
+// skipBackupJobSlot moves an enabled job's next run to the slot after now (retrying when the job row
+// changes concurrently). Failures are logged: the run is already cancelled.
+func (s *Server) skipBackupJobSlot(ctx context.Context, jobID string) {
+	for attempt := 0; attempt < 3; attempt++ {
+		job, ok, err := s.db.st.GetBackupJob(ctx, jobID)
+		if err != nil || !ok || !job.Enabled {
+			if err != nil {
+				s.log.Error("move backup job next run after cancel", "job", jobID, "error", err)
+			}
+			return
+		}
+		now := s.now().UTC()
+		next := now.Add(time.Duration(job.EverySeconds) * time.Second)
+		if job.Schedule != nil && job.Schedule.Kind != backup.ScheduleInterval {
+			if n, err := job.Schedule.Next(now, now); err == nil {
+				next = n
+			}
+		}
+		moved, err := s.db.st.SetBackupJobNextRun(ctx, job.ID, job.UpdatedAt, next)
+		if err == nil && moved {
+			return
+		}
+		if err != nil {
+			s.log.Error("move backup job next run after cancel", "job", jobID, "error", err)
+			return
+		}
+	}
+	s.log.Error("move backup job next run after cancel", "job", jobID, "error", "backup job changed concurrently")
 }

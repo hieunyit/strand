@@ -78,6 +78,12 @@ func (s *Server) apiPipelineConnTest(w http.ResponseWriter, r *http.Request, ses
 			return
 		}
 	case backup.ConnMongoDB:
+		if strings.TrimSpace(req.URI) != "" {
+			if err := conncheck.ValidateMongoURI(req.URI); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
 		if strings.TrimSpace(req.URI) == "" {
 			uri, err := buildMongoURI(req.Role, mongoEndpoint{Hosts: req.Host, Port: req.Port, User: req.User, Password: req.Password,
 				AuthDB: req.AuthDB, ReplicaSet: req.ReplicaSet, TLS: req.TLS})

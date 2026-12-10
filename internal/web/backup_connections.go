@@ -123,6 +123,13 @@ func (s *Server) connFromRequest(req connRequest, cur *backup.Connection) (backu
 		if err := seal(req.Password, &c.PasswordSealed); err != nil {
 			return c, err
 		}
+		// A URI typed in the console or sent to the API may not make the server use its own cloud
+		// identity, files or proxies (conncheck.ValidateMongoURI); refused before it is sealed or tested.
+		if req.URI != nil && strings.TrimSpace(*req.URI) != "" {
+			if err := conncheck.ValidateMongoURI(*req.URI); err != nil {
+				return c, err
+			}
+		}
 		if err := seal(req.URI, &c.URISealed); err != nil {
 			return c, err
 		}

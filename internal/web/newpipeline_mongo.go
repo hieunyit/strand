@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"strand/internal/backup/conncheck"
 	"strand/internal/config"
 )
 
@@ -45,6 +46,9 @@ func mongoURIOf(opts NewPipelineOpts, side string) (string, error) {
 	if uri = strings.TrimSpace(uri); uri != "" {
 		if !strings.HasPrefix(uri, "mongodb://") && !strings.HasPrefix(uri, "mongodb+srv://") {
 			return "", fmt.Errorf("%s_uri: must start with mongodb:// or mongodb+srv://", side)
+		}
+		if err := conncheck.ValidateMongoURI(uri); err != nil {
+			return "", fmt.Errorf("%s_%w", side, err)
 		}
 		return uri, nil
 	}
