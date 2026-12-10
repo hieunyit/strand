@@ -9,6 +9,7 @@ import (
 
 	"strand/internal/exitcode"
 	"strand/internal/model"
+	"strand/internal/mysqlver"
 )
 
 // ConstraintCheckOptions specifies table and column rename rules for constraint compatibility checking.
@@ -292,7 +293,7 @@ func constraintImplies(srcTC *TableConstraints, srcC UniqueConstraint, dstTC *Ta
 		dstDesc := dstTC.Columns[mappedCol]
 
 		if srcDesc.Collation != "" && dstDesc.Collation != "" {
-			if !strings.EqualFold(srcDesc.Collation, dstDesc.Collation) {
+			if !sameCollation(srcTC.Engine, dstTC.Engine, srcDesc.Collation, dstDesc.Collation) {
 				if dstTC.Engine == model.EngineMySQL && mysqlCollationKeepsDistinct(srcTC.Engine, srcDesc.Collation, dstDesc.Collation) {
 					continue
 				}
@@ -349,6 +350,19 @@ func formatConstraintIncompatibilityError(srcTC, dstTC *TableConstraints, dstC U
 		dstTC.Table, dstC.Name, strings.Join(dstC.Columns, ", "), srcTC.Table, detail, effectMsg, remediationMsg)
 
 	return exitcode.New(code, exitcode.Rejected, msg, nil)
+}
+
+// sameCollation: the same collation under two names. MySQL 5.7 and 8.0 before 8.0.30 (and MariaDB before
+// 10.6) call utf8mb3 "utf8", so a 5.7 source column in utf8_general_ci and an 8.x target column in
+// utf8mb3_general_ci compare alike.
+func sameCollation(srcEngine, dstEngine model.Engine, a, b string) bool {
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	if srcEngine != model.EngineMySQL || dstEngine != model.EngineMySQL {
+		return false
+	}
+	return strings.EqualFold(mysqlver.NormalizeCollation(strings.TrimSpace(a)), mysqlver.NormalizeCollation(strings.TrimSpace(b)))
 }
 
 // mysqlCollationKeepsDistinct: a MySQL target column collation that never treats two values as equal when

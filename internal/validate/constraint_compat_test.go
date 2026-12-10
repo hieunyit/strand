@@ -1013,3 +1013,27 @@ func TestRegressionPGColumnCatalogFailureIsNotIgnored(t *testing.T) {
 		t.Fatalf("column catalog error was ignored: %v", err)
 	}
 }
+
+// A MySQL 5.7 source reports utf8mb3 columns as utf8_general_ci, an 8.x target as utf8mb3_general_ci: the
+// same collation. The constraint check compared the names as strings and refused the primary key with
+// exit 3 ("collation differs ... equivalence not provable").
+func TestRegression_Utf8AliasCollationAccepted(t *testing.T) {
+	ctx := context.Background()
+	table := model.TableID{Schema: "fptai_v3", Table: "notify_template"}
+	idx := []UniqueConstraint{{Name: "PRIMARY", IsPrimary: true, Columns: []string{"code"}}}
+	srcDB := buildMockMySQLDB(true, []ColumnDescriptor{{Name: "code", Nullable: false, Collation: "utf8_general_ci"}}, idx)
+	defer srcDB.Close()
+	dstDB := buildMockMySQLDB(true, []ColumnDescriptor{{Name: "code", Nullable: false, Collation: "utf8mb3_general_ci"}}, idx)
+	defer dstDB.Close()
+	if err := CheckTableConstraintCompatibility(ctx, srcDB, model.EngineMySQL, dstDB, model.EngineMySQL, table, table, ConstraintCheckOptions{}); err != nil {
+		t.Fatalf("utf8_general_ci vs utf8mb3_general_ci rejected: %v", err)
+	}
+	// A real difference is still refused.
+	dstDB2 := buildMockMySQLDB(true, []ColumnDescriptor{{Name: "code", Nullable: false, Collation: "utf8mb3_unicode_ci"}}, idx)
+	defer dstDB2.Close()
+	srcDB2 := buildMockMySQLDB(true, []ColumnDescriptor{{Name: "code", Nullable: false, Collation: "utf8_general_ci"}}, idx)
+	defer srcDB2.Close()
+	if err := CheckTableConstraintCompatibility(ctx, srcDB2, model.EngineMySQL, dstDB2, model.EngineMySQL, table, table, ConstraintCheckOptions{}); err == nil {
+		t.Fatal("utf8_general_ci vs utf8mb3_unicode_ci accepted")
+	}
+}
