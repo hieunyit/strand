@@ -102,71 +102,53 @@ func (v *LiveVerifier) VerifyKeyRanges(ctx context.Context, t model.TableID, cod
 			return nil, err
 		}
 		rep.RowsChecked += len(s)
-		suspects := map[snapshot.Key]keyedRow{}
+		// Suspects by key label (the re-check reads the whole range again); bounds from the first read.
+		rows := map[string]keyedRow{}
+		var suspects []string
 		for k, sv := range s {
 			if dv, ok := d[k]; !ok || dv.img != sv.img {
-				suspects[k] = sv
+				rows[sv.label] = sv
+				suspects = append(suspects, sv.label)
 			}
 		}
 		for k, dv := range d {
 			if _, ok := s[k]; !ok {
-				suspects[k] = dv
+				rows[dv.label] = dv
+				suspects = append(suspects, dv.label)
 			}
 		}
-		for k, row := range suspects {
-			real, hot, err := v.recheckKey(ctx, t, codec, pkIdx, list, k, row.bound)
-			if err != nil {
-				return nil, err
-			}
-			switch {
-			case real:
-				rep.Mismatches = append(rep.Mismatches, row.label)
-				rep.MismatchKeys = append(rep.MismatchKeys, row.bound)
-			case hot:
-				rep.UnverifiableHot = append(rep.UnverifiableHot, row.label)
+		if len(suspects) == 0 {
+			continue
+		}
+		rep.Suspects += len(suspects)
+		read := func(db *sql.DB, q snapshot.MySQLKeySQL, table model.TableID) sideRead {
+			return func(ctx context.Context, _ []string) (map[string]string, error) {
+				w, a, err := cond(q)
+				if err != nil {
+					return nil, err
+				}
+				m, err := readKeyedRows(ctx, db, codec, pkIdx, fmt.Sprintf("SELECT %s FROM %s WHERE %s", list, qt(table), w), a...)
+				if err != nil {
+					return nil, err
+				}
+				out := make(map[string]string, len(m))
+				for _, r := range m {
+					out[r.label] = r.img
+				}
+				return out, nil
 			}
 		}
+		bad, hot, err := recheckSuspects(ctx, suspects, v.cfg.Retries, read(v.cfg.Source, sq, t), read(v.cfg.Target, dq, v.target(t)), v.waiter())
+		if err != nil {
+			return nil, fmt.Errorf("row re-check of %s: %w", t, err)
+		}
+		for _, l := range bad {
+			rep.Mismatches = append(rep.Mismatches, l)
+			rep.MismatchKeys = append(rep.MismatchKeys, rows[l].bound)
+		}
+		rep.UnverifiableHot = append(rep.UnverifiableHot, hot...)
 	}
 	return rep, nil
-}
-
-func (v *LiveVerifier) recheckKey(ctx context.Context, t model.TableID, codec *snapshot.PKCodec, pkIdx []int, list string, k snapshot.Key, b snapshot.Bound) (real, hot bool, err error) {
-	sw, sa, err := snapshot.MySQLKeySQL{Table: t, Codec: codec}.Cmp("=", b)
-	if err != nil {
-		return false, false, err
-	}
-	dw, da, err := snapshot.MySQLKeySQL{Table: v.target(t), Codec: codec}.Cmp("=", b)
-	if err != nil {
-		return false, false, err
-	}
-	srcQ := fmt.Sprintf("SELECT %s FROM %s WHERE %s", list, qt(t), sw)
-	dstQ := fmt.Sprintf("SELECT %s FROM %s WHERE %s", list, qt(v.target(t)), dw)
-	w := v.waiter()
-	for attempt := 0; attempt < v.cfg.Retries; attempt++ {
-		s1, err := readKeyedRows(ctx, v.cfg.Source, codec, pkIdx, srcQ, sa...)
-		if err != nil {
-			return false, false, err
-		}
-		if err := waitMark(ctx, w); err != nil {
-			return false, false, err
-		}
-		d, err := readKeyedRows(ctx, v.cfg.Target, codec, pkIdx, dstQ, da...)
-		if err != nil {
-			return false, false, err
-		}
-		s2, err := readKeyedRows(ctx, v.cfg.Source, codec, pkIdx, srcQ, sa...)
-		if err != nil {
-			return false, false, err
-		}
-		switch classifyObs(keyedObs(s1, d, s2, k)) {
-		case verdictUnstable:
-			continue // row đổi trong cửa sổ: thử lại
-		case verdictMismatch:
-			return true, false, nil
-		}
-		return false, false, nil
-	}
-	return false, true, nil
 }
 
 func keyedObs(s1, d, s2 map[snapshot.Key]keyedRow, k snapshot.Key) rowObs {

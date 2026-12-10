@@ -39,6 +39,8 @@ type LiveConfig struct {
 	// không ai ghi tiến độ vào _strand_checkpoint nên chờ chỉ hết hạn rồi lỗi. Vẫn giữ S1 == S2
 	// để row đang đổi ở source được báo unverifiable_hot thay vì lệch. Mặc định false: hành vi cũ.
 	SkipApplyWait bool
+	// Waiter replaces the apply waiter of the re-check (tests); nil = wait on the pipeline checkpoint.
+	Waiter ApplyWaiter
 }
 
 // LiveReport là kết quả verify một bảng.
@@ -50,6 +52,8 @@ type LiveReport struct {
 	UnverifiableHot []string // PK quá nóng
 	// MismatchKeys: cận khóa của các row lệch (PK tổng quát, việc C) — để repair.
 	MismatchKeys []snapshot.Bound
+	// Suspects: rows that differed on the first read and were re-checked (target behind, row changing).
+	Suspects int
 }
 
 // LiveVerifier — xem chú thích package.
@@ -164,66 +168,38 @@ func (v *LiveVerifier) VerifyRanges(ctx context.Context, t model.TableID, pk str
 			return nil, err
 		}
 		rep.RowsChecked += len(s)
-		suspects := map[string]bool{}
-		for k, sv := range s {
-			if dv, ok := d[k]; !ok || dv != sv {
-				suspects[k] = true
+		suspects := diffKeys(s, d)
+		if len(suspects) == 0 {
+			continue
+		}
+		rep.Suspects += len(suspects)
+		// Re-check every suspect of the range together: one wait for the target per attempt instead of
+		// one per row (a target a few seconds behind a busy source made each row wait for it).
+		read := func(db *sql.DB, q string) sideRead {
+			return func(ctx context.Context, pending []string) (map[string]string, error) {
+				span, err := keySpan(pending)
+				if err != nil {
+					return nil, err
+				}
+				m, _, err := readRows(ctx, db, q, span[0], span[1])
+				return m, err
 			}
 		}
-		for k := range d {
-			if _, ok := s[k]; !ok {
-				suspects[k] = true
-			}
+		bad, hot, err := recheckSuspects(ctx, suspects, v.cfg.Retries, read(v.cfg.Source, srcQ), read(v.cfg.Target, dstQ), v.waiter())
+		if err != nil {
+			return nil, fmt.Errorf("row re-check of %s: %w", t, err)
 		}
-		for k := range suspects {
-			real, hot, err := v.recheck(ctx, t, pk, list, k)
-			if err != nil {
-				return nil, err
-			}
-			switch {
-			case real:
-				rep.Mismatches = append(rep.Mismatches, k)
-			case hot:
-				rep.UnverifiableHot = append(rep.UnverifiableHot, k)
-			}
-		}
+		rep.Mismatches = append(rep.Mismatches, bad...)
+		rep.UnverifiableHot = append(rep.UnverifiableHot, hot...)
 	}
 	return rep, nil
 }
 
-func (v *LiveVerifier) recheck(ctx context.Context, t model.TableID, pk, list, key string) (real, hot bool, err error) {
-	srcQ := fmt.Sprintf("SELECT %s FROM %s WHERE %s = ?", list, qt(t), qi(pk))
-	dstQ := fmt.Sprintf("SELECT %s FROM %s WHERE %s = ?", list, qt(v.target(t)), qi(pk))
-	w := v.waiter()
-	for attempt := 0; attempt < v.cfg.Retries; attempt++ {
-		s1, _, err := readRows(ctx, v.cfg.Source, srcQ, key)
-		if err != nil {
-			return false, false, err
-		}
-		if err := waitMark(ctx, w); err != nil {
-			return false, false, err
-		}
-		d, _, err := readRows(ctx, v.cfg.Target, dstQ, key)
-		if err != nil {
-			return false, false, err
-		}
-		s2, _, err := readRows(ctx, v.cfg.Source, srcQ, key)
-		if err != nil {
-			return false, false, err
-		}
-		switch classifyObs(obsOf(s1, d, s2, key)) {
-		case verdictUnstable:
-			continue // row đổi trong cửa sổ: thử lại
-		case verdictMismatch:
-			return true, false, nil
-		}
-		return false, false, nil
-	}
-	return false, true, nil
-}
-
 // waiter trả ApplyWaiter MySQL→MySQL của LiveVerifier (nil khi SkipApplyWait).
 func (v *LiveVerifier) waiter() ApplyWaiter {
+	if v.cfg.Waiter != nil {
+		return v.cfg.Waiter
+	}
 	if v.cfg.SkipApplyWait {
 		return nil
 	}

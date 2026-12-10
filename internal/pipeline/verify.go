@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"math/rand"
 	"sort"
 	"strings"
@@ -343,6 +344,7 @@ func genVerifyMode(liveMySQL, exact bool) string {
 type tableVerdict struct {
 	ranges, rows    int
 	mismatches, hot []string
+	suspects        int // rows re-checked because the first read differed (LiveVerifier)
 }
 
 // verifyTables chạy sample (rate) cho mọi bảng và verify các khóa trong keys; trả lỗi
@@ -391,6 +393,7 @@ func (p *Pipeline) verifyTablesKeys(ctx context.Context, rate float64, keys map[
 	sort.Slice(ids, func(i, j int) bool { return ids[i].String() < ids[j].String() })
 	var bad []string
 	for _, id := range ids {
+		started := time.Now()
 		m := p.table(id)
 		var ranges [][2]int64
 		if rate := rateOf(id); rate > 0 {
@@ -410,16 +413,17 @@ func (p *Pipeline) verifyTablesKeys(ctx context.Context, rate float64, keys map[
 			if err != nil {
 				return skipped, err
 			}
-			rep = tableVerdict{r.RangesChecked, r.RowsChecked, r.Mismatches, r.UnverifiableHot}
+			rep = tableVerdict{r.RangesChecked, r.RowsChecked, r.Mismatches, r.UnverifiableHot, 0}
 		} else {
 			r, err := lv.VerifyRanges(ctx, id, m.PK[0], ranges)
 			if err != nil {
 				return skipped, err
 			}
-			rep = tableVerdict{r.RangesChecked, r.RowsChecked, r.Mismatches, r.UnverifiableHot}
+			rep = tableVerdict{r.RangesChecked, r.RowsChecked, r.Mismatches, r.UnverifiableHot, r.Suspects}
 		}
 		p.log.Info("verify", "table", id.String(), "ranges", rep.ranges, "rows", rep.rows,
-			"mismatches", len(rep.mismatches), "unverifiable_hot", len(rep.hot))
+			"mismatches", len(rep.mismatches), "unverifiable_hot", len(rep.hot), "rechecked", rep.suspects,
+			"seconds", math.Round(time.Since(started).Seconds()*10)/10)
 		if n := len(rep.hot); n > 0 {
 			skipped[id] = "rows continued changing during verification"
 			p.metrics.VerifyUnverifiableHotTotal.WithLabelValues(p.id, id.String()).Add(float64(n))
@@ -435,6 +439,7 @@ func (p *Pipeline) verifyTablesKeys(ctx context.Context, rate float64, keys map[
 	}
 	sort.Slice(genIDs, func(i, j int) bool { return genIDs[i].String() < genIDs[j].String() })
 	for _, id := range genIDs {
+		started := time.Now()
 		m := p.table(id)
 		rate := rateOf(id)
 		if rate <= 0 && len(gen[id]) == 0 {
@@ -471,7 +476,7 @@ func (p *Pipeline) verifyTablesKeys(ctx context.Context, rate float64, keys map[
 			if err != nil {
 				return skipped, err
 			}
-			rep = tableVerdict{r.RangesChecked, r.RowsChecked, r.Mismatches, r.UnverifiableHot}
+			rep = tableVerdict{r.RangesChecked, r.RowsChecked, r.Mismatches, r.UnverifiableHot, r.Suspects}
 		default:
 			// PG→PG, MySQL→PG: mẫu theo tuple PK của source (SampleKeyRangesEngine, chặn theo rate) + khóa
 			// đã chạm, so chuỗi chính tắc và kiểm lại row lệch.
@@ -490,10 +495,11 @@ func (p *Pipeline) verifyTablesKeys(ctx context.Context, rate float64, keys map[
 			if err != nil {
 				return skipped, err
 			}
-			rep = tableVerdict{r.RangesChecked, r.RowsChecked, r.Mismatches, r.UnverifiableHot}
+			rep = tableVerdict{r.RangesChecked, r.RowsChecked, r.Mismatches, r.UnverifiableHot, 0}
 		}
 		p.log.Info("verify", "table", id.String(), "ranges", rep.ranges, "rows", rep.rows,
-			"mismatches", len(rep.mismatches), "unverifiable_hot", len(rep.hot))
+			"mismatches", len(rep.mismatches), "unverifiable_hot", len(rep.hot), "rechecked", rep.suspects,
+			"seconds", math.Round(time.Since(started).Seconds()*10)/10)
 		if n := len(rep.hot); n > 0 {
 			skipped[id] = "rows continued changing during verification"
 			p.metrics.VerifyUnverifiableHotTotal.WithLabelValues(p.id, id.String()).Add(float64(n))
