@@ -796,15 +796,20 @@ func (s *Server) apiBackupRunCancel(w http.ResponseWriter, r *http.Request, sess
 		writeErr(w, http.StatusInternalServerError, "audit log unavailable; refusing to cancel the backup run")
 		return
 	}
+	// Cancelling kills the job's scheduler process, which the reconciler restarts while the job is
+	// enabled. Move the due time to the next slot before the kill, or the restarted scheduler could see the
+	// run still due and start the same backup again at once; a failed cancel puts it back, so it never
+	// skips a scheduled run.
+	undo, err := s.skipBackupJobSlot(r.Context(), run.JobID)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
 	if err := s.jobRunner().Cancel(run.ProcessID); err != nil {
+		undo()
 		writeErr(w, http.StatusConflict, "backup run could not be cancelled: "+err.Error())
 		return
 	}
-	// Cancelling kills the job's scheduler process, which the reconciler restarts while the job is
-	// enabled. Move the due time to the next slot (only once the cancel succeeded: a failed cancel must not
-	// skip a scheduled run), or the restarted scheduler would see the run still due and start the same
-	// backup again at once.
-	s.skipBackupJobSlot(r.Context(), run.JobID)
 	now := time.Now().UTC()
 	dur := now.Sub(run.StartedAt)
 	// Only a run that is still running becomes cancelled: one that finished while the cancel was on its way
@@ -825,32 +830,33 @@ func (s *Server) apiBackupRunCancel(w http.ResponseWriter, r *http.Request, sess
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "run_id": run.ID, "status": status})
 }
 
-// skipBackupJobSlot moves an enabled job's next run to the slot after now (retrying when the job row
-// changes concurrently). Failures are logged: the run is already cancelled.
-func (s *Server) skipBackupJobSlot(ctx context.Context, jobID string) {
-	for attempt := 0; attempt < 3; attempt++ {
-		job, ok, err := s.db.st.GetBackupJob(ctx, jobID)
-		if err != nil || !ok || !job.Enabled {
-			if err != nil {
-				s.log.Error("move backup job next run after cancel", "job", jobID, "error", err)
-			}
-			return
-		}
-		now := s.now().UTC()
-		next := now.Add(time.Duration(job.EverySeconds) * time.Second)
-		if job.Schedule != nil && job.Schedule.Kind != backup.ScheduleInterval {
-			if n, err := job.Schedule.Next(now, now); err == nil {
-				next = n
-			}
-		}
-		moved, err := s.db.st.SetBackupJobNextRun(ctx, job.ID, job.UpdatedAt, next)
-		if err == nil && moved {
-			return
-		}
-		if err != nil {
-			s.log.Error("move backup job next run after cancel", "job", jobID, "error", err)
-			return
+// skipBackupJobSlot moves an enabled job's next run to the slot after now. undo puts the previous next
+// run back (when the job did not change meanwhile).
+func (s *Server) skipBackupJobSlot(ctx context.Context, jobID string) (undo func(), err error) {
+	job, ok, err := s.db.st.GetBackupJob(ctx, jobID)
+	if err != nil {
+		return nil, fmt.Errorf("read backup job: %w", err)
+	}
+	if !ok || !job.Enabled {
+		return func() {}, nil
+	}
+	now := s.now().UTC()
+	next := now.Add(time.Duration(job.EverySeconds) * time.Second)
+	if job.Schedule != nil && job.Schedule.Kind != backup.ScheduleInterval {
+		if n, err := job.Schedule.Next(now, now); err == nil {
+			next = n
 		}
 	}
-	s.log.Error("move backup job next run after cancel", "job", jobID, "error", "backup job changed concurrently")
+	if moved, err := s.db.st.SetBackupJobNextRun(ctx, job.ID, job.UpdatedAt, next); err != nil || !moved {
+		return nil, fmt.Errorf("backup job changed concurrently; retry the cancel")
+	}
+	prev := now // no next run recorded: it was due
+	if job.NextRunAt != nil {
+		prev = *job.NextRunAt
+	}
+	return func() {
+		if _, err := s.db.st.SetBackupJobNextRun(context.WithoutCancel(ctx), job.ID, job.UpdatedAt, prev); err != nil {
+			s.log.Error("restore backup job next run after a failed cancel", "job", jobID, "error", err)
+		}
+	}, nil
 }
