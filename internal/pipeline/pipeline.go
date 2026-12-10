@@ -202,6 +202,7 @@ type Pipeline struct {
 	mysqlSignals    *governor.MySQLDBSignalReader
 	breakerLogged   time.Time
 	verifying       atomic.Bool // chờ verify sau seed (02 §9)
+	fullVerify      externalFullVerify
 	strictMu        sync.Mutex
 	strictApplied   checkpoint.AppliedSet // row toàn cục ở chế độ strict (02 §4 quy tắc 5)
 	readyCh         <-chan *model.Txn     // nguồn Txn cho worker (strict: đã sắp theo seq)
@@ -325,6 +326,7 @@ func Run(ctx context.Context, opts Options) error {
 	p.seenCond = sync.NewCond(&p.seenMu)
 	p.pauseCond = sync.NewCond(&p.pauseMu)
 	p.touched = newTouchedKeys(200000)
+	p.fullVerify.done = make(chan struct{})
 	return stopRequestedIsClean(ctx, p.log, p.run(ctx))
 }
 
@@ -1339,6 +1341,7 @@ func (p *Pipeline) run(parent context.Context) (retErr error) {
 	postSeedPending := p.state.VerifyPending()
 	if postSeedPending {
 		p.touched.enable(touchPostSeed, true)
+		p.fullVerify.arm()
 	}
 	if strings.EqualFold(p.cfg.Verify.Delta, "on") {
 		p.touched.enable(touchDelta, true)

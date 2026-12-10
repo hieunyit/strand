@@ -222,6 +222,17 @@ func newVerifyCmd() *cobra.Command {
 				if cmd.Flags().Changed("rate") {
 					fullRate = rate
 				}
+				// A full verify of every table, against the pipeline's source, while the pipeline runs with
+				// post-seed verification pending: ask for a token now, report a clean result at the end.
+				var fullToken, fullSock string
+				if table == "" && running && !resume && replicaDSN == "" && repair == "report" {
+					if fullSock = pausedCheckSocket(cfg.Observability.AdminSocket); fullSock != "" {
+						bctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
+						fullToken, _ = admin.NewClient(fullSock).VerifyFullBegin(bctx)
+						cancel()
+					}
+				}
+				hot := 0
 				var bad []string
 				var incomplete []string
 				for _, id := range ids {
@@ -273,6 +284,7 @@ func newVerifyCmd() *cobra.Command {
 						fmt.Printf("verify %s (full, key %s): %d chunks, %d mismatched chunks, %d rows compared, %d mismatches\n",
 							id, strings.Join(pkCols, ","), rep.TotalChunks, rep.MismatchedChunks, rep.RowsChecked, len(rep.Mismatches))
 						if n := len(rep.UnverifiableHot); n > 0 {
+							hot += n
 							fmt.Printf("verify %s (full, key %s): %d unverifiable_hot\n", id, strings.Join(pkCols, ","), n)
 							if requireComplete {
 								incomplete = append(incomplete, fmt.Sprintf("%s has %d unverifiable hot keys", id, n))
@@ -315,6 +327,7 @@ func newVerifyCmd() *cobra.Command {
 					}
 					fmt.Printf("verify %s (full): %d chunks (%d hashed, %d resumed), %d mismatched chunks, %d rows compared, %d mismatches, %d unverifiable_hot\n",
 						id, rep.TotalChunks, rep.HashedChunks, rep.ResumedChunks, rep.MismatchedChunks, rep.RowsChecked, len(rep.Mismatches), len(rep.UnverifiableHot))
+					hot += len(rep.UnverifiableHot)
 					if n := len(rep.UnverifiableHot); requireComplete && n > 0 {
 						incomplete = append(incomplete, fmt.Sprintf("%s has %d unverifiable hot keys", id, n))
 					}
@@ -343,6 +356,24 @@ func newVerifyCmd() *cobra.Command {
 					}
 					if !slices.Equal(ids, current) {
 						return exitcode.New(exitcode.ErrVerifyIncomplete, exitcode.DataError, "table scope changed during full verify", nil)
+					}
+				}
+				if fullToken != "" {
+					if hot > 0 {
+						fmt.Fprintf(cmd.ErrOrStderr(), "post-seed verification of the pipeline continues on its own: %d rows kept changing during this verify\n", hot)
+						return nil
+					}
+					names := make([]string, len(ids))
+					for i, id := range ids {
+						names[i] = id.String()
+					}
+					dctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
+					msg, err := admin.NewClient(fullSock).VerifyFullDone(dctx, fullToken, names)
+					cancel()
+					if err != nil {
+						fmt.Fprintf(cmd.ErrOrStderr(), "pipeline did not take this result: %v\n", err)
+					} else {
+						fmt.Println("pipeline: " + msg)
 					}
 				}
 				return nil

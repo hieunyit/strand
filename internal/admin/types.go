@@ -17,6 +17,10 @@ const (
 	CmdCheckpointRewind = "checkpoint_rewind"
 	CmdSnapshotAdd      = "snapshot_add"
 	CmdVerifyDelta      = "verify_delta"
+	// A `strand verify --mode full` of every table tells the running pipeline it began (token) and that it
+	// found no difference, so post-seed verification only checks the keys changed since.
+	CmdVerifyFullBegin = "verify_full_begin"
+	CmdVerifyFullDone  = "verify_full_done"
 	// Lệnh chỉ quan sát cho Web UI (docs/PLAN-WEB-UI.md §5): không đổi trạng thái pipeline.
 	CmdStatus = "status"
 	CmdTables = "tables"
@@ -54,6 +58,13 @@ type SourceTable struct {
 	InPipeline bool   `json:"in_pipeline"`
 }
 
+// FullVerifyListener: optional; a clean full verify of every table completes the pending post-seed
+// verification (see CmdVerifyFullBegin).
+type FullVerifyListener interface {
+	VerifyFullBegin(ctx context.Context) (string, error)
+	VerifyFullDone(ctx context.Context, token string, tables []string) (string, error)
+}
+
 // DeltaVerifier là interface tùy chọn cho `strand verify --mode delta`.
 type DeltaVerifier interface {
 	VerifyDelta(ctx context.Context) (string, error)
@@ -83,6 +94,9 @@ type Request struct {
 	Soft         bool   `json:"soft,omitempty"`          // Dùng cho throttle set
 	RewindTo     string `json:"rewind_to,omitempty"`     // Dùng cho checkpoint rewind
 	Table        string `json:"table,omitempty"`         // Dùng cho snapshot add
+	// verify_full_done: the token verify_full_begin returned and the source tables the verify found equal.
+	Token          string   `json:"token,omitempty"`
+	VerifiedTables []string `json:"verified_tables,omitempty"`
 }
 
 // Response chứa kết quả trả về từ admin socket.

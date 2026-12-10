@@ -269,6 +269,23 @@ func (s *Server) dispatch(ctx context.Context, req Request) Response {
 		}
 		return Response{OK: true, CheckpointResult: res}
 
+	case CmdVerifyFullBegin, CmdVerifyFullDone:
+		fl, ok := s.handler.(FullVerifyListener)
+		if !ok {
+			return Response{OK: false, Error: "this pipeline does not take full verify results"}
+		}
+		var msg string
+		var err error
+		if req.Command == CmdVerifyFullBegin {
+			msg, err = fl.VerifyFullBegin(ctx)
+		} else {
+			msg, err = fl.VerifyFullDone(ctx, req.Token, req.VerifiedTables)
+		}
+		if err != nil {
+			return Response{OK: false, Error: err.Error()}
+		}
+		return Response{OK: true, Message: msg}
+
 	case CmdVerifyDelta:
 		dv, ok := s.handler.(DeltaVerifier)
 		if !ok {

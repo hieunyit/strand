@@ -555,15 +555,36 @@ func (p *Pipeline) postSeedVerify(ctx context.Context) {
 	}
 	version := p.state.verificationVersion()
 	p.log.Info("post-seed verify started", "window", window.String(), "source", string(p.srcEngine), "target", string(p.dstEngine))
-	skipped, err := p.verifyTables(ctx, 0.01, nil)
-	if err != nil {
+	// A clean full verify of every table (verify_external.go) replaces the sample pass and the window.
+	sampleCtx, stopSample := context.WithCancel(ctx)
+	go func() {
+		select {
+		case <-p.fullVerify.signalled():
+			stopSample()
+		case <-sampleCtx.Done():
+		}
+	}()
+	skipped, err := p.verifyTables(sampleCtx, 0.01, nil)
+	stopSample()
+	external := false
+	select {
+	case <-p.fullVerify.signalled():
+		external = true
+	default:
+	}
+	if err != nil && !(external && ctx.Err() == nil && errors.Is(err, context.Canceled)) {
 		p.finishPostSeedError(ctx, err, version)
 		return
 	}
-	select {
-	case <-ctx.Done():
-		return
-	case <-time.After(window):
+	if external {
+		skipped = map[model.TableID]string{}
+	} else {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(window):
+		case <-p.fullVerify.signalled():
+		}
 	}
 	keys, over, gen := p.takePostSeedKeys()
 	// SD-1/CP-1 không thay đổi. Bảng có tập khóa đã chạm không đầy đủ (vượt giới hạn hoặc lỗi mã hóa):

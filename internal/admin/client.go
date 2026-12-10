@@ -174,6 +174,25 @@ func (c *Client) VerifyDelta(ctx context.Context) (string, error) {
 	return resp.Message, nil
 }
 
+// VerifyFullBegin asks the pipeline for the token of a full verify starting now ("" with an error when
+// no post-seed verification is pending).
+func (c *Client) VerifyFullBegin(ctx context.Context) (string, error) {
+	resp, err := c.Call(ctx, Request{Command: CmdVerifyFullBegin})
+	if err != nil {
+		return "", err
+	}
+	return resp.Message, nil
+}
+
+// VerifyFullDone reports a full verify that found every listed table equal.
+func (c *Client) VerifyFullDone(ctx context.Context, token string, tables []string) (string, error) {
+	resp, err := c.Call(ctx, Request{Command: CmdVerifyFullDone, Token: token, VerifiedTables: tables})
+	if err != nil {
+		return "", err
+	}
+	return resp.Message, nil
+}
+
 // Status lấy thông tin tĩnh của lần chạy (epoch, uptime, governor...). Chỉ quan sát.
 func (c *Client) Status(ctx context.Context) (*StatusInfo, error) {
 	resp, err := c.Call(ctx, Request{Command: CmdStatus})
