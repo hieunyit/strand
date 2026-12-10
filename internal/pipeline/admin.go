@@ -117,6 +117,16 @@ func (h *adminHandler) Top(ctx context.Context) (*admin.TopInfo, error) {
 // A restarted process may resolve the same include glob to a different set of
 // tables, or find a different row key after an offline schema change.
 func (p *Pipeline) currentVerification() *admin.VerificationEvidence {
+	ev := p.storedOrPendingVerification()
+	if pr := p.seedProgress.snapshot(); pr != nil && p.verifying.Load() {
+		c := *ev
+		c.Progress = pr
+		return &c
+	}
+	return ev
+}
+
+func (p *Pipeline) storedOrPendingVerification() *admin.VerificationEvidence {
 	scope := p.verificationScope()
 	stored := p.state.verification(p.verificationFingerprint())
 	if stored != nil && len(stored.Tables) == len(scope) {

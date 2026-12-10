@@ -353,7 +353,7 @@
           {{if $mongo}}<span class="field-label">Collection (database.collection)</span>
           <input type="text" name="table" list="verify-tables" class="mono" placeholder="empty = every collection" autocomplete="off">
           {{else}}<span class="field-label">Table (schema.table)</span>
-          <input type="text" name="table" list="verify-tables" class="mono" placeholder="schema.table" autocomplete="off">{{end}}
+          <input type="text" name="table" list="verify-tables" class="mono" placeholder="schema.table (empty with full = every table)" autocomplete="off">{{end}}
         </label>
         <label class="field">
           {{if $mongo}}<span class="field-label">Sample size (documents per collection)</span>

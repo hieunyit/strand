@@ -391,8 +391,11 @@ func (p *Pipeline) verifyTablesKeys(ctx context.Context, rate float64, keys map[
 	}
 	p.tablesMu.RUnlock()
 	sort.Slice(ids, func(i, j int) bool { return ids[i].String() < ids[j].String() })
+	report, total, done := verifyProgress(ctx), len(ids)+len(genIDs), 0
 	var bad []string
 	for _, id := range ids {
+		report(id.String(), done, total)
+		done++
 		started := time.Now()
 		m := p.table(id)
 		var ranges [][2]int64
@@ -439,6 +442,8 @@ func (p *Pipeline) verifyTablesKeys(ctx context.Context, rate float64, keys map[
 	}
 	sort.Slice(genIDs, func(i, j int) bool { return genIDs[i].String() < genIDs[j].String() })
 	for _, id := range genIDs {
+		report(id.String(), done, total)
+		done++
 		started := time.Now()
 		m := p.table(id)
 		rate := rateOf(id)
@@ -526,6 +531,9 @@ func (p *Pipeline) verifyTablesKeys(ctx context.Context, rate float64, keys map[
 func (p *Pipeline) postSeedVerify(ctx context.Context) {
 	window := durationOr(p.cfg.Verify.PostSeedWindow, 30*time.Minute)
 	defer p.touched.enable(touchPostSeed, false)
+	defer p.seedProgress.clear()
+	p.seedProgress.phase("waiting_catch_up", time.Time{})
+	ctx = withVerifyProgress(ctx, p.seedProgress.table)
 	// Verify chỉ có nghĩa khi target đã theo kịp phần log từ P (catch-up xong) và bảng không có trong
 	// seed (seed PG một phần: snapshot logic) đã snapshot xong.
 	// Catching up after a seed can take longer than the post-seed window (an
@@ -556,6 +564,7 @@ func (p *Pipeline) postSeedVerify(ctx context.Context) {
 	version := p.state.verificationVersion()
 	p.log.Info("post-seed verify started", "window", window.String(), "source", string(p.srcEngine), "target", string(p.dstEngine))
 	// A clean full verify of every table (verify_external.go) replaces the sample pass and the window.
+	p.seedProgress.phase("sampling", time.Time{})
 	sampleCtx, stopSample := context.WithCancel(ctx)
 	go func() {
 		select {
@@ -579,6 +588,7 @@ func (p *Pipeline) postSeedVerify(ctx context.Context) {
 	if external {
 		skipped = map[model.TableID]string{}
 	} else {
+		p.seedProgress.phase("window", time.Now().Add(window).UTC())
 		select {
 		case <-ctx.Done():
 			return
@@ -586,6 +596,7 @@ func (p *Pipeline) postSeedVerify(ctx context.Context) {
 		case <-p.fullVerify.signalled():
 		}
 	}
+	p.seedProgress.phase("changed_keys", time.Time{})
 	keys, over, gen := p.takePostSeedKeys()
 	// SD-1/CP-1 không thay đổi. Bảng có tập khóa đã chạm không đầy đủ (vượt giới hạn hoặc lỗi mã hóa):
 	// mẫu + phần khóa còn lại không chứng minh đủ cửa sổ CDC, nên verify TOÀN BỘ bảng đó trước khi bỏ

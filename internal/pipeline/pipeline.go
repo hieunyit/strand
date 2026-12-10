@@ -203,6 +203,7 @@ type Pipeline struct {
 	breakerLogged   time.Time
 	verifying       atomic.Bool // chờ verify sau seed (02 §9)
 	fullVerify      externalFullVerify
+	seedProgress    postSeedProgress
 	strictMu        sync.Mutex
 	strictApplied   checkpoint.AppliedSet // row toàn cục ở chế độ strict (02 §4 quy tắc 5)
 	readyCh         <-chan *model.Txn     // nguồn Txn cho worker (strict: đã sắp theo seq)

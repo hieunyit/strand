@@ -169,8 +169,16 @@
   </section>
   <p data-bind-show="cdc_state"{{if not .View.Top}} hidden{{else}}{{if not .View.Top.CDCState}} hidden{{end}}{{end}}>CDC: <span data-bind="cdc_state">{{with .View.Top}}{{.CDCState}}{{end}}</span></p>
   {{with .View.Top}}{{with .Verification}}
-  <details class="mb" data-verification-status="{{.Status}}" data-verification-at="{{.CheckedAt.Format "2006-01-02T15:04:05.999999999Z07:00"}}">
-    <summary>Data verification: {{.Status}}</summary>
+  <details class="mb" data-verification-status="{{.Status}}" data-verification-at="{{.CheckedAt.Format "2006-01-02T15:04:05.999999999Z07:00"}}"{{if .Progress}} open{{end}}>
+    <summary>Data verification: {{.Status}}{{with .Progress}} &middot; post-seed verification in progress{{end}}</summary>
+    {{with .Progress}}<p data-verification-progress="{{.Phase}}"><strong>Now:</strong>
+      {{if eq .Phase "waiting_catch_up"}}waiting for the target to catch up with the source before verifying
+      {{else if eq .Phase "sampling"}}step 1 of 3, checking a ~1% sample of each table
+      {{else if eq .Phase "window"}}step 2 of 3, waiting until {{ts .WindowEndsAt}} ({{rel .WindowEndsAt}}); rows changed until then are checked in step 3
+      {{else if eq .Phase "changed_keys"}}step 3 of 3, checking the rows changed since the seed
+      {{else}}{{.Phase}}{{end}}{{if .Total}} &middot; table <span class="c-num">{{.Done}}/{{.Total}}</span>{{with .Table}} ({{.}}){{end}}{{end}} &middot; since {{rel .Since}}</p>
+    {{if or (eq .Phase "sampling") (eq .Phase "window")}}<p class="small">Not waiting: run <a href="/pipelines/{{$.View.Name}}/jobs#verify">Verify</a> (Jobs tab) with mode <strong>full</strong> and the table left empty. When it finds no difference the pipeline skips to step 3 and then becomes synced.</p>{{end}}
+    {{end}}
     {{if .Method}}<p>Historical evidence at the checked position. {{.Method}} · {{.CheckedAt}}</p>{{end}}
     {{if .EndCheckpoint}}<p>Applied checkpoint at completion <code>{{.EndCheckpoint}}</code></p>{{end}}
     {{if .Reason}}<p>{{.Reason}}</p>{{end}}

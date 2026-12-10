@@ -199,6 +199,21 @@ type VerificationEvidence struct {
 	Method        string              `json:"method"`
 	CheckedAt     time.Time           `json:"checked_at"`
 	Tables        []VerificationTable `json:"tables"`
+	// Progress: the post-seed verification running now (nil when none runs).
+	Progress *VerificationProgress `json:"progress,omitempty"`
+}
+
+// VerificationProgress: where the running post-seed verification is.
+type VerificationProgress struct {
+	// Phase: waiting_catch_up | sampling | window | changed_keys.
+	Phase string `json:"phase"`
+	// Table being checked, and tables done / in this pass (sampling, changed_keys).
+	Table string `json:"table,omitempty"`
+	Done  int    `json:"done,omitempty"`
+	Total int    `json:"total,omitempty"`
+	// WindowEndsAt: end of the post-seed window (phase window).
+	WindowEndsAt time.Time `json:"window_ends_at,omitzero"`
+	Since        time.Time `json:"since"`
 }
 
 type VerificationTable struct {

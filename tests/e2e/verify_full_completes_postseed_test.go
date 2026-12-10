@@ -1,10 +1,13 @@
 package e2e
 
 import (
+	"context"
 	"database/sql"
 	"strings"
 	"testing"
 	"time"
+
+	"strand/internal/admin"
 )
 
 // copyTable copies every row of table from one server to another (same schema on both).
@@ -68,6 +71,23 @@ func TestP1_E2E_FullVerifyCompletesPostSeedVerification(t *testing.T) {
 	if pipelineSynced(cfg.Socket) {
 		t.Fatal("synced before the 2h post-seed window: the test does not exercise the window")
 	}
+	// The verification evidence says where post-seed verification is (Web, strand top).
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		top, err := admin.NewClient(cfg.Socket).Top(ctx)
+		cancel()
+		if err == nil && top.Verification != nil && top.Verification.Progress != nil && top.Verification.Progress.Phase == "window" {
+			if until := time.Until(top.Verification.Progress.WindowEndsAt); until < 100*time.Minute || until > 2*time.Hour {
+				t.Fatalf("window ends in %s, want about 2h", until)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no window progress in top: %+v (err %v)", top, err)
+		}
+		time.Sleep(time.Second)
+	}
 
 	out, code := runStrandCLI(t, 10*time.Minute, "verify", "-c", path, "--mode", "full")
 	if code != 0 || !strings.Contains(out, "pipeline: post-seed verification now checks only the rows changed") {
@@ -76,6 +96,11 @@ func TestP1_E2E_FullVerifyCompletesPostSeedVerification(t *testing.T) {
 	src.exec(t, "UPDATE app.accounts SET balance = balance + 1 WHERE id BETWEEN 51 AND 60")
 	waitSynced(t, &cfg, p, 3*time.Minute)
 	waitStrandLog(t, p, "post-seed verification finished", time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if top, err := admin.NewClient(cfg.Socket).Top(ctx); err != nil || top.Verification == nil || top.Verification.Progress != nil || top.Verification.Status != "checked" {
+		t.Fatalf("verification after synced: %+v, err %v", top.Verification, err)
+	}
+	cancel()
 	if !strings.Contains(p.output.String(), `"verification":"checked"`) {
 		t.Fatalf("post-seed verification did not end ok\n%s", p.tail())
 	}

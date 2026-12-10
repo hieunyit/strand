@@ -52,3 +52,36 @@ func TestDataPathShowsVerificationNextToCDC(t *testing.T) {
 		}
 	})
 }
+
+// While post-seed verification runs the pipeline stays "bootstrapping" and data verification not_checked;
+// the page did not say what it was waiting for, nor how to finish without waiting out the window.
+func TestDataVerificationShowsPostSeedProgress(t *testing.T) {
+	e := newEnv(t, nil)
+	ends := time.Now().Add(25 * time.Minute).UTC()
+	setTestVerification(&admin.VerificationEvidence{Status: "not_checked", Tables: []admin.VerificationTable{{Table: "app.users", Status: "not_checked"}},
+		Progress: &admin.VerificationProgress{Phase: "window", WindowEndsAt: ends, Since: time.Now().Add(-5 * time.Minute)}})
+	defer setTestVerification(nil)
+	e.sampleNow()
+	c, _ := e.loginOK()
+	_, body := e.do(c, "GET", "/pipelines/orders", "", nil)
+	card := regexp.MustCompile(`(?s)<details class="mb" data-verification-status[^>]*>.*?</details>`).FindString(body)
+	text := html.UnescapeString(regexp.MustCompile(`\s+`).ReplaceAllString(regexp.MustCompile(`<[^>]+>`).ReplaceAllString(card, ""), " "))
+	for _, want := range []string{"post-seed verification in progress", "step 2 of 3, waiting until", "Verify (Jobs tab) with mode full"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("verification card lacks %q:\n%s", want, text)
+		}
+	}
+	if !strings.Contains(card, " open>") || !strings.Contains(card, `href="/pipelines/orders/jobs#verify"`) {
+		t.Fatalf("verification card:\n%s", card)
+	}
+
+	setTestVerification(&admin.VerificationEvidence{Status: "not_checked", Tables: []admin.VerificationTable{{Table: "app.users", Status: "not_checked"}},
+		Progress: &admin.VerificationProgress{Phase: "changed_keys", Table: "app.users", Done: 0, Total: 3, Since: time.Now()}})
+	e.sampleNow()
+	_, body = e.do(c, "GET", "/pipelines/orders", "", nil)
+	card = regexp.MustCompile(`(?s)<details class="mb" data-verification-status[^>]*>.*?</details>`).FindString(body)
+	text = html.UnescapeString(regexp.MustCompile(`\s+`).ReplaceAllString(regexp.MustCompile(`<[^>]+>`).ReplaceAllString(card, ""), " "))
+	if !strings.Contains(text, "step 3 of 3, checking the rows changed since the seed · table 0/3 (app.users)") || strings.Contains(text, "mode full") {
+		t.Fatalf("changed-keys step:\n%s", text)
+	}
+}

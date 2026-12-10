@@ -78,6 +78,22 @@ func printTop(top *admin.TopInfo) {
 		if v.Reason != "" {
 			fmt.Printf("  %s\n", v.Reason)
 		}
+		if pr := v.Progress; pr != nil {
+			step := map[string]string{
+				"waiting_catch_up": "chờ đích bắt kịp nguồn",
+				"sampling":         "bước 1/3: kiểm mẫu ~1% mỗi bảng",
+				"window":           "bước 2/3: chờ hết cửa sổ tới " + pr.WindowEndsAt.Local().Format(time.RFC3339),
+				"changed_keys":     "bước 3/3: kiểm các khóa đã đổi",
+			}[pr.Phase]
+			if step == "" {
+				step = pr.Phase
+			}
+			fmt.Printf("  Verify sau seed đang chạy: %s", step)
+			if pr.Total > 0 {
+				fmt.Printf(", bảng %d/%d %s", pr.Done, pr.Total, pr.Table)
+			}
+			fmt.Printf(" (từ %s)\n", pr.Since.Local().Format(time.RFC3339))
+		}
 		for _, table := range v.Tables {
 			fmt.Printf("  %s: %s %s %s %s\n", table.Table, table.Status, table.Method, table.Position, table.Reason)
 		}
