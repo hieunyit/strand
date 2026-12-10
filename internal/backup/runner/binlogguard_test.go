@@ -123,3 +123,82 @@ func TestBinlogGuardDetectsStatementsLeftOutOfTheReplay(t *testing.T) {
 		t.Fatalf("missed %v", missed)
 	}
 }
+
+// mysqlbinlog --database filters by the default database only: server-level statements run while the
+// source was the default database are in the replay stream and would change the target server's
+// accounts, grants, plugins... Both the prescan and the replay filter refuse them.
+func TestBinlogGuardRefusesServerLevelStatements(t *testing.T) {
+	server := []string{"information_schema", "mysql", "performance_schema", "sys", "shop", "other"}
+	for _, stmt := range []string{
+		"DROP USER 'app'@'%'",
+		"CREATE USER IF NOT EXISTS 'app'@'%' IDENTIFIED WITH 'caching_sha2_password' AS 'x'",
+		"  /* leading comment */ -- line comment\n  ALTER USER 'root'@'localhost' IDENTIFIED BY 'pw'",
+		"RENAME USER a TO b",
+		"GRANT ALL PRIVILEGES ON *.* TO 'app'@'%'",
+		"GRANT SELECT ON `shop`.* TO 'app'@'%'",
+		"GRANT SELECT ON orders TO 'app'@'%'",
+		"REVOKE ALL ON *.* FROM 'app'@'%'",
+		"/*!80000 GRANT SELECT ON *.* TO app */",
+		"grant role1 to app",
+		"SET PASSWORD FOR 'app'@'%' = 'x'",
+		"SET DEFAULT ROLE ALL TO app",
+		"CREATE ROLE r1",
+		"DROP ROLE r1",
+		"CREATE TABLESPACE ts ADD DATAFILE 'ts.ibd'",
+		"DROP TABLESPACE ts",
+		"CREATE UNDO TABLESPACE u ADD DATAFILE 'u.ibu'",
+		"CREATE LOGFILE GROUP lg ADD UNDOFILE 'u'",
+		"INSTALL PLUGIN x SONAME 'x.so'",
+		"UNINSTALL COMPONENT 'file://component_x'",
+		"INSTALL COMPONENT 'file://component_x'",
+		"CREATE SERVER s FOREIGN DATA WRAPPER mysql OPTIONS (HOST 'h')",
+		"CREATE RESOURCE GROUP rg TYPE = USER",
+		"SET RESOURCE GROUP rg",
+		"CREATE AGGREGATE FUNCTION f RETURNS INTEGER SONAME 'f.so'",
+		"FLUSH PRIVILEGES",
+		"flush tables",
+		"CHANGE MASTER TO MASTER_HOST='h'",
+		"CHANGE REPLICATION SOURCE TO SOURCE_HOST='h'",
+		"RESET MASTER",
+		"SET GLOBAL read_only = 1",
+		"SET PERSIST max_connections = 10",
+		"SET @@GLOBAL.read_only = 1",
+		"SET sql_mode = '', @@persist_only.x = 1",
+		"SET autocommit = 1, GLOBAL max_connections = 10",
+		"ALTER INSTANCE ROTATE INNODB MASTER KEY",
+	} {
+		t.Run(stmt, func(t *testing.T) {
+			for _, replay := range []bool{false, true} {
+				db := "shop"
+				if replay {
+					db = "shop_restore" // --rewrite-db renamed the use
+				}
+				in := binlogHead + binlogRows + binlogQuery("1373", db, stmt) + binlogQuery("1500", db, "INSERT INTO orders VALUES (1)") + binlogTail
+				_, out, err := runGuard(t, in, "shop", "shop_restore", server, replay)
+				if err == nil || !strings.Contains(err.Error(), "changes the server") || !strings.Contains(err.Error(), "binlog.000004 position 1373") {
+					t.Fatalf("replay=%v: %v", replay, err)
+				}
+				if replay && (strings.Contains(out, strings.TrimSpace(stmt)) || strings.Contains(out, "VALUES (1)")) {
+					t.Fatalf("replay forwarded the statement:\n%s", out)
+				}
+			}
+		})
+	}
+	// Not replayed (another default database): the prescan lets it through.
+	in := binlogHead + binlogQuery("1373", "other", "CREATE USER 'app'@'%'") + binlogQuery("1400", "", "GRANT ALL ON *.* TO app") + binlogTail
+	if _, _, err := runGuard(t, in, "shop", "shop_restore", server, false); err != nil {
+		t.Fatal(err)
+	}
+	// Session-level SET, and words that only look like server statements, pass.
+	ok := binlogHead + binlogRows +
+		binlogQuery("1373", "shop", "SET @@session.sql_mode = 'GLOBAL', autocommit = 1") +
+		binlogQuery("1400", "shop", "CREATE TABLE users (id int, user varchar(10), soname int)") +
+		binlogQuery("1450", "shop", "INSERT INTO orders (v) VALUES ('GRANT ALL ON *.*') -- FLUSH PRIVILEGES") +
+		binlogQuery("1500", "shop", "CREATE DEFINER=`root`@`localhost` FUNCTION f() RETURNS int DETERMINISTIC RETURN 1") +
+		binlogTail
+	for _, replay := range []bool{false, true} {
+		if _, _, err := runGuard(t, ok, "shop", "shop", server, replay); err != nil {
+			t.Fatalf("replay=%v: %v", replay, err)
+		}
+	}
+}

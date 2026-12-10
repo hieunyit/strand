@@ -192,6 +192,13 @@ func (g *binlogGuard) statement(text string) error {
 	}
 	toks := sqlTokens(text)
 	verb := firstWords(toks, 2)
+	if what := serverLevelStatement(toks); what != "" && (g.replay || g.db == g.src) {
+		// mysqlbinlog --database filters by the default database only: CREATE USER, GRANT, FLUSH ... run
+		// while the source was the default database are replayed, and they change the target server.
+		return fmt.Errorf("binlog statement at %s (%s) changes the server rather than tables of database %s; Strand never "+
+			"replays it into %s, so the restore was stopped before it. Restore to a target time before it, or replay the "+
+			"binlogs manually", g.position(), what, quoteMy(g.src), quoteMy(g.dst))
+	}
 	switch strings.ToUpper(firstWords(toks, 1)) {
 	case "", "SET", "BEGIN", "COMMIT", "ROLLBACK", "XA", "SAVEPOINT", "RELEASE":
 		return nil
@@ -251,6 +258,86 @@ func (g *binlogGuard) statement(text string) error {
 	return nil
 }
 
+// serverLevelStatement names the statement when it changes the server rather than a database: accounts,
+// privileges and roles (GRANT ... ON db.* included: grants belong to the server, not the restored copy),
+// tablespaces, servers, logfile and resource groups, plugins, components and loadable functions, FLUSH,
+// replication and binary log control, and global or persisted variables. It returns "" otherwise.
+func serverLevelStatement(toks []sqlTok) string {
+	words := make([]string, 0, 4)
+	for _, t := range toks {
+		if len(words) == 4 || t.kind != tokIdent {
+			break
+		}
+		words = append(words, strings.ToUpper(t.text))
+	}
+	if len(words) == 0 {
+		return ""
+	}
+	w := func(i int) string {
+		if i < len(words) {
+			return words[i]
+		}
+		return ""
+	}
+	switch words[0] {
+	case "GRANT", "REVOKE", "FLUSH", "PURGE", "SHUTDOWN", "RESTART":
+		return words[0]
+	case "INSTALL", "UNINSTALL":
+		if w(1) == "PLUGIN" || w(1) == "COMPONENT" {
+			return words[0] + " " + w(1)
+		}
+	case "CHANGE":
+		if w(1) == "MASTER" || w(1) == "REPLICATION" {
+			return strings.TrimSpace(words[0] + " " + w(1) + " " + w(2))
+		}
+	case "RESET":
+		if w(1) != "QUERY" { // RESET MASTER/SLAVE/REPLICA/PERSIST/BINARY LOGS AND GTIDS
+			return strings.TrimSpace("RESET " + w(1))
+		}
+	case "START", "STOP":
+		switch w(1) {
+		case "SLAVE", "REPLICA", "GROUP_REPLICATION":
+			return words[0] + " " + w(1)
+		}
+	case "CREATE", "ALTER", "DROP", "RENAME":
+		switch w(1) {
+		case "USER", "ROLE", "TABLESPACE", "SERVER", "INSTANCE":
+			return words[0] + " " + w(1)
+		case "UNDO", "LOGFILE", "RESOURCE":
+			return words[0] + " " + w(1) + " " + w(2)
+		}
+		if words[0] == "CREATE" && (w(1) == "FUNCTION" || w(1) == "AGGREGATE" && w(2) == "FUNCTION") {
+			for _, t := range toks {
+				if t.kind == tokIdent && strings.EqualFold(t.text, "SONAME") {
+					return "CREATE FUNCTION ... SONAME"
+				}
+			}
+		}
+	case "SET":
+		switch w(1) {
+		case "PASSWORD", "RESOURCE":
+			return "SET " + w(1)
+		case "DEFAULT":
+			if w(2) == "ROLE" {
+				return "SET DEFAULT ROLE"
+			}
+		}
+		for i, t := range toks {
+			switch {
+			case t.kind == tokVar && (strings.HasPrefix(t.text, "@@global.") || strings.HasPrefix(t.text, "@@persist.") ||
+				strings.HasPrefix(t.text, "@@persist_only.")):
+				return "SET " + t.text
+			case t.kind == tokIdent && (i == 1 || i > 1 && toks[i-1].kind == tokOther && toks[i-1].text == ","):
+				switch u := strings.ToUpper(t.text); u {
+				case "GLOBAL", "PERSIST", "PERSIST_ONLY":
+					return "SET " + u
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // unreplayed returns the positions recorded by prescan that the replay did not forward.
 func (g *binlogGuard) unreplayed(replay *binlogGuard) []string {
 	var out []string
@@ -281,6 +368,7 @@ const (
 	tokQuoted                   // `quoted` or "quoted" (an identifier under ANSI_QUOTES)
 	tokDot
 	tokOther
+	tokVar // a system variable (@@x, @@global.x), lower-cased
 )
 
 type sqlTok struct {
@@ -336,8 +424,10 @@ func sqlTokens(s string) []sqlTok {
 			out = append(out, sqlTok{tokQuoted, unquote(s[i:j], '`')})
 			i = j
 		case c == '@':
+			start := i
 			i++
-			if i < len(s) && s[i] == '@' {
+			system := i < len(s) && s[i] == '@'
+			if system {
 				i++
 			}
 			for i < len(s) {
@@ -348,6 +438,9 @@ func sqlTokens(s string) []sqlTok {
 				} else {
 					break
 				}
+			}
+			if system {
+				out = append(out, sqlTok{tokVar, strings.ToLower(s[start:i])})
 			}
 		case c == '.':
 			out = append(out, sqlTok{tokDot, "."})

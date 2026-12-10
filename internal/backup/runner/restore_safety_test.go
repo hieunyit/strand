@@ -93,3 +93,108 @@ func TestPGPITRRefusesPostgreSQL11(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// An existing empty target directory is often a mount point of its own: the base backup is staged inside
+// it, never in its parent (which would fill the parent file system and fail the final rename with EXDEV
+// or EBUSY only after the whole extract). The published directory has mode 0700 and no stage left.
+func TestPGRestoreStagesInsideAnExistingEmptyTarget(t *testing.T) {
+	var data bytes.Buffer
+	tw := tar.NewWriter(&data)
+	for _, f := range []struct{ name, content string }{{"PG_VERSION", "17\n"}, {"backup_label", "START WAL LOCATION: 0/2000028\n"}, {"global/pg_control", "x"}} {
+		if err := tw.WriteHeader(&tar.Header{Name: f.name, Mode: 0o600, Size: int64(len(f.content))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(f.content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	payload := data.Bytes()
+	parent := t.TempDir()
+	target := filepath.Join(parent, "mnt")
+	var inParent, inTarget []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The stage exists while the payload is fetched.
+		p, _ := filepath.Glob(filepath.Join(parent, ".strand-restore-*"))
+		inParent = append(inParent, p...)
+		q, _ := filepath.Glob(filepath.Join(target, ".strand-restore-*"))
+		inTarget = append(inTarget, q...)
+		if strings.HasSuffix(r.URL.Path, "/corrupt.tar") {
+			_, _ = w.Write(payload[:len(payload)/2])
+			return
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+	env := testEnv(t, map[string]string{
+		"STRAND_BACKUP_S3_ENDPOINT":             server.URL,
+		"STRAND_BACKUP_S3_ACCESS_KEY":           "test",
+		"STRAND_BACKUP_S3_SECRET_KEY":           "test",
+		"STRAND_BACKUP_S3_ALLOW_INSECURE_LOCAL": "true",
+	}, store.NewMem())
+	base := backup.Record{ID: "base", Engine: backup.EnginePostgres, Method: backup.MethodPGBaseBackup, Bucket: "backup-fixture",
+		ObjectKey: "base.tar", SHA256: fmt.Sprintf("%x", sha256.Sum256(payload)), Bytes: int64(len(payload)),
+		EndPosition: backup.Position{LSN: "0/2000100"}, Details: map[string]string{"timeline": "1"}}
+	wal := backup.Record{ID: "wal", Engine: backup.EnginePostgres, Method: backup.MethodWAL, Kind: backup.KindLog, Bucket: "backup-fixture",
+		ObjectKey: "wal", SHA256: base.SHA256, Bytes: base.Bytes, Details: map[string]string{"segment": "000000010000000000000002"}}
+
+	for _, plan := range []RestorePlan{{Chain: []backup.Record{base}}, {Chain: []backup.Record{base}, Logs: []backup.Record{wal}}} {
+		if err := os.RemoveAll(target); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		inParent, inTarget = nil, nil
+		if err := env.Restore(t.Context(), plan, RestoreTarget{Dir: target}); err != nil {
+			t.Fatal(err)
+		}
+		if len(inParent) != 0 || len(inTarget) == 0 {
+			t.Fatalf("logs=%d: stage in the parent %v, in the target %v", len(plan.Logs), inParent, inTarget)
+		}
+		want := []string{"PG_VERSION", "backup_label", "global"}
+		if len(plan.Logs) > 0 {
+			want = []string{"PG_VERSION", "backup_label", "global", "postgresql.auto.conf", "recovery.signal", "strand_wal"}
+		}
+		entries, err := os.ReadDir(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range entries {
+			got = append(got, e.Name())
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("logs=%d: target holds %v, want %v", len(plan.Logs), got, want)
+		}
+		if st, err := os.Stat(target); err != nil || st.Mode().Perm() != 0o700 {
+			t.Fatalf("target mode = %v, %v", st, err)
+		}
+		if len(plan.Logs) > 0 {
+			if _, err := os.Stat(filepath.Join(target, "strand_wal", "000000010000000000000002")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// A failed restore leaves the existing target in place and empty.
+	if err := os.RemoveAll(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bad := base
+	bad.ObjectKey = "corrupt.tar"
+	if err := env.Restore(t.Context(), RestorePlan{Chain: []backup.Record{bad}}, RestoreTarget{Dir: target}); err == nil {
+		t.Fatal("restore accepted a truncated payload")
+	}
+	if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+		t.Fatalf("failed restore left %v, %v", entries, err)
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(parent, ".strand-restore-*")); len(leftovers) != 0 {
+		t.Fatalf("staging leftovers %v", leftovers)
+	}
+}
