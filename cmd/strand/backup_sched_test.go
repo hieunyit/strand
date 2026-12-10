@@ -362,3 +362,70 @@ func TestManagedBackupSkipsSupersededDueTime(t *testing.T) {
 		t.Fatalf("stale scheduler modified the job: %+v, %v", current, err)
 	}
 }
+
+// A jitter longer than the window is drawn inside the window: with window_minutes 1 and jitter_seconds 3600
+// the run used to be clamped to the deadline and then recorded as missed without a slot attempt.
+func TestSchedulerJitterLongerThanWindowStillRuns(t *testing.T) {
+	fastSlots(t)
+	st := store.NewMem()
+	j := schedJob("jitwide", "h1")
+	j.Schedule = &backup.Schedule{Kind: backup.ScheduleDaily, At: "01:00", Timezone: "UTC"}
+	j.JitterSeconds = 3600
+	j.WindowMinutes = 1
+	createDue(t, st, j, time.Now().UTC().Add(-59500*time.Millisecond))
+	var runs atomic.Int32
+	stop := runLoop(t, st, j.ID, schedulerOptions{limits: concurrencyLimits{2, 1}, run: trackedRun(st, func(backup.Job) { runs.Add(1) })})
+	waitFor(t, "run or missed", func() bool {
+		g, _, _ := st.GetBackupJob(context.Background(), j.ID)
+		return g.LastRunStatus == backup.RunStatusSucceeded || g.LastRunStatus == backup.RunStatusMissed
+	})
+	log := stop()
+	g, _, _ := st.GetBackupJob(context.Background(), j.ID)
+	if runs.Load() != 1 || g.LastRunStatus != backup.RunStatusSucceeded {
+		t.Fatalf("runs=%d status=%s log=%q", runs.Load(), g.LastRunStatus, log)
+	}
+}
+
+func TestJitterDelayStaysInsideWindow(t *testing.T) {
+	maxN := func(n int64) int64 { return n - 1 }
+	for _, c := range []struct {
+		jitter, window int
+		want           time.Duration
+	}{
+		{3600, 1, 30 * time.Second},    // 1 min window keeps a 30 s margin
+		{3600, 60, 3570 * time.Second}, // capped to window - 30 s
+		{10, 60, 10 * time.Second},     // short jitter unchanged
+		{3600, 0, time.Hour},           // no window: no cap
+	} {
+		if got := jitterDelay(c.jitter, c.window, maxN); got != c.want {
+			t.Errorf("jitterDelay(%d, %d) = %s, want %s", c.jitter, c.window, got, c.want)
+		}
+	}
+}
+
+// A missed retry of a daily job keeps the job on its time of day: the next run is the schedule's next
+// occurrence, not now + every_seconds.
+func TestSchedulerMissedRetryKeepsSchedule(t *testing.T) {
+	fastSlots(t)
+	st := store.NewMem()
+	j := schedJob("retrymiss", "h1")
+	j.Schedule = &backup.Schedule{Kind: backup.ScheduleDaily, At: "01:00", Timezone: "UTC"}
+	j.WindowMinutes = 5
+	j.RetryMax, j.RetryBackoffSeconds, j.ConsecutiveFailures, j.LastRunStatus = 3, 60, 1, backup.RunStatusFailed
+	createDue(t, st, j, time.Now().UTC().Add(-3*time.Hour))
+	if g, _, _ := st.GetBackupJob(context.Background(), j.ID); g.LastRunStatus != backup.RunStatusFailed || g.ConsecutiveFailures != 1 {
+		t.Fatalf("setup: %+v", g)
+	}
+	var runs atomic.Int32
+	stop := runLoop(t, st, j.ID, schedulerOptions{limits: concurrencyLimits{2, 1}, run: trackedRun(st, func(backup.Job) { runs.Add(1) })})
+	waitFor(t, "missed status", func() bool {
+		g, _, _ := st.GetBackupJob(context.Background(), j.ID)
+		return g.LastRunStatus == backup.RunStatusMissed
+	})
+	stop()
+	g, _, _ := st.GetBackupJob(context.Background(), j.ID)
+	want, _ := j.Schedule.Next(time.Now(), time.Time{})
+	if runs.Load() != 0 || g.NextRunAt == nil || !g.NextRunAt.Equal(want) {
+		t.Fatalf("runs=%d next=%v want %s", runs.Load(), g.NextRunAt, want)
+	}
+}

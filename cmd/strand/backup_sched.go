@@ -244,12 +244,13 @@ func runScheduleLoop(ctx context.Context, errw, outw io.Writer, st store.Store, 
 			if cur.WindowMinutes > 0 {
 				deadline = due.Add(time.Duration(cur.WindowMinutes) * time.Minute)
 			}
-			// Jitter spreads simultaneous due times; it never pushes the start past the window.
+			// Jitter spreads simultaneous due times; it is drawn inside the window, so it never turns a run
+			// that was woken in time into a missed one.
+			tryOnce := false
 			if cur.JitterSeconds > 0 {
-				start := due.Add(time.Duration(rand.Int64N(int64(cur.JitterSeconds)*int64(time.Second) + 1)))
-				if !deadline.IsZero() && start.After(deadline) {
-					start = deadline
-				}
+				// A run that is woken in time for its window gets at least one slot attempt after the jitter.
+				tryOnce = deadline.IsZero() || !o.clock().After(deadline)
+				start := due.Add(jitterDelay(cur.JitterSeconds, cur.WindowMinutes, rand.Int64N))
 				if keep, err := waitUntilBackupDue(lockCtx, start, stillSame); err != nil || !keep {
 					if lockCtx.Err() != nil {
 						return nil
@@ -257,7 +258,7 @@ func runScheduleLoop(ctx context.Context, errw, outw io.Writer, st store.Store, 
 					return err
 				}
 			}
-			outcome, release, err := o.startInWindow(lockCtx, st, cur, deadline, stillSame)
+			outcome, release, err := o.startInWindow(lockCtx, st, cur, deadline, tryOnce, stillSame)
 			if err != nil {
 				if lockCtx.Err() != nil {
 					return nil
@@ -270,7 +271,9 @@ func runScheduleLoop(ctx context.Context, errw, outw io.Writer, st store.Store, 
 			case outcomeMissed:
 				n, ok := nextAfterRun(cur, o.clock())
 				if !ok {
-					n = o.clock().UTC().Add(time.Duration(cur.EverySeconds) * time.Second)
+					// Interval jobs: now + every. Schedule kinds whose missed run was a pending retry: the
+					// schedule's next occurrence, not now + every_seconds (which shifts the time of day).
+					n = cur.NextRunAfter(o.clock().UTC())
 				}
 				err := st.Locked(lockCtx, "backup-job-execution:"+jobID, func(execCtx context.Context) error {
 					current, found, err := st.GetBackupJob(execCtx, jobID)
@@ -323,15 +326,36 @@ const (
 	outcomeChanged
 )
 
+// jitterMargin is the part of the window jitter never uses: up to 30 s (half of a shorter window), so a
+// jittered start leaves time for a slot attempt.
+func jitterMargin(window time.Duration) time.Duration {
+	return min(window/2, 30*time.Second)
+}
+
+// jitterDelay draws the start delay of a run in [0, jitter_seconds], capped to the window less its margin
+// (window_minutes 0 = no cap). randN(n) returns a value in [0, n).
+func jitterDelay(jitterSeconds, windowMinutes int, randN func(int64) int64) time.Duration {
+	limit := time.Duration(jitterSeconds) * time.Second
+	if windowMinutes > 0 {
+		window := time.Duration(windowMinutes) * time.Minute
+		limit = min(limit, window-jitterMargin(window))
+	}
+	if limit <= 0 {
+		return 0
+	}
+	return time.Duration(randN(int64(limit) + 1))
+}
+
 // startInWindow acquires the job's run slot. It keeps retrying until the slot is free, the window (deadline,
-// zero = never) has passed (missed) or the job revision changed. On success the slot is held and renewed in
-// the background until release is called.
+// zero = never) has passed (missed) or the job revision changed; tryOnce makes the first attempt even when
+// the deadline has just passed (a run woken in time whose jitter ended at the edge of its window). On
+// success the slot is held and renewed in the background until release is called.
 func (o schedulerOptions) startInWindow(ctx context.Context, st store.Store, j backup.Job, deadline time.Time,
-	stillSame func() (bool, error)) (startOutcome, func(), error) {
+	tryOnce bool, stillSame func() (bool, error)) (startOutcome, func(), error) {
 	ttl, poll := slotTTL, slotPoll
 	req := store.SlotRequest{JobID: j.ID, Host: sourceHost(j), MaxTotal: o.limits.maxTotal, MaxPerHost: o.limits.maxPerHost, TTL: ttl}
-	for {
-		if !deadline.IsZero() && o.clock().After(deadline) {
+	for first := true; ; first = false {
+		if !(first && tryOnce) && !deadline.IsZero() && o.clock().After(deadline) {
 			return outcomeMissed, nil, nil
 		}
 		ok, err := st.AcquireBackupSlot(ctx, req, o.clock())
