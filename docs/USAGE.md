@@ -988,6 +988,7 @@ strand promote --pipeline billing --engine pg \
 
 - `--pipeline` phải trùng `name` của pipeline. Có `-c` thì mặc định lấy `name` trong file (khác thì báo lỗi); không có `-c` thì mặc định `default`.
 - `--engine auto` nhận diện engine từ DSN.
+- **`--schemas` (target PG)**: schema chứa bảng và sequence mà bước 2, 4, 5 xử lý. Không đặt mà có `-c`: lấy các schema target của pipeline từ cấu hình (phần schema của `tables.include`, glob khớp với schema có ở target; schema đích của `tables.rename`; bảng thêm bằng `snapshot add`; bỏ schema bị `tables.exclude: ["<schema>.*"]` loại hết) và in ra stderr. Pipeline MySQL → PG ghi database `shop` vào schema `shop`, không vào `public`. Không suy ra được, hoặc không có `-c`: `public` (có cảnh báo khi có `-c`). `--schemas` đặt tay luôn thắng. `promote rollback` làm giống vậy.
 - Không có `--source-app-roles` thì fence PG chỉ mang tính hợp tác: role ứng dụng có thể tự đặt lại `default_transaction_read_only`.
 - **Dùng kết nối của pipeline:** `--target-from-config` / `--fence-from-config` (cần `-c`) lấy host, port, database, TLS và SSH tunnel từ cấu hình, nên không phải gõ lại DSN và không trỏ nhầm sang máy khác. Tài khoản lấy từ biến môi trường `STRAND_PROMOTE_TARGET_USER` / `STRAND_PROMOTE_TARGET_PASSWORD` và `STRAND_PROMOTE_FENCE_USER` / `STRAND_PROMOTE_FENCE_PASSWORD`; không đặt thì dùng tài khoản của pipeline (thường là tài khoản replication, thiếu quyền promote). Mỗi phía chọn một trong hai: `--target`/`--fence` (hoặc `STRAND_PROMOTE_TARGET_DSN`/`STRAND_PROMOTE_FENCE_DSN`) hoặc `--*-from-config`. `strand promote rollback` nhận cùng các cờ. Web (tab **Promote** của pipeline) dùng cách này: chỉ hỏi user/mật khẩu admin, DSN đầy đủ nằm trong mục "Another server".
 - **`--dry-run` kiểm quyền** của tài khoản (chỉ đọc) trước khi đọc trạng thái promote, và thoát 3 `promote_privileges_missing` kèm danh sách quyền thiếu:
@@ -1034,7 +1035,7 @@ Trước khi promote:
 # Dừng ghi của ứng dụng vào target và trỏ ứng dụng về source trước.
 strand promote rollback -c /etc/strand/orders.yaml \
   --target "mysql://strand_admin:***@10.0.0.21:3306/strand" --fence "mysql://strand_admin:***@10.0.0.11:3306/"
-# PG: thêm --app-role, --schemas như lúc promote, và --source-app-roles để LOGIN lại các role bị NOLOGIN.
+# PG: thêm --app-role và --schemas như lúc promote (với -c, --schemas mặc định theo cấu hình).
 ```
 
 - **Chỉ tự động khi target chưa nhận ghi nào kể từ lúc promote mở ghi.** Ngay trước khi mở ghi (bước 5), promote lưu bộ đếm ghi theo bảng của target vào `_strand_promote_writes`: MySQL đọc `performance_schema.table_io_waits_summary_by_table` và table id của InnoDB (bắt được `TRUNCATE`); PostgreSQL đọc `pg_stat_user_tables` và `relfilenode`. Bảng `_strand_*` không tính.

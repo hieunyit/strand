@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -203,6 +204,13 @@ func newPromoteCmd() *cobra.Command {
 				}
 				defer targetDB.Close()
 				privTargetDB = targetDB
+				if !cmd.Flags().Changed("schemas") {
+					s, err := pipelineSchemas(cmd.Context(), targetDB, pcfg, promotePipelineID, cmd.ErrOrStderr())
+					if err != nil {
+						return err
+					}
+					promoteSchemas = s
+				}
 
 				pgTargetDriver := promote.NewPGTargetDriver(targetDB, promoteAppRole).
 					WithSchemas(promoteSchemas...).
@@ -429,7 +437,7 @@ func newPromoteCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&promoteFenceTimeout, "fence-timeout", promote.DefaultFenceTimeout, "Thời gian tối đa chờ FLUSH TABLES WITH READ LOCK và chờ session ứng dụng thoát khi fence source MySQL không có super_read_only (MySQL 5.5/5.6/5.7<5.7.8, MariaDB)")
 	cmd.Flags().BoolVar(&promoteObjectsPost, "objects-post", false, "MySQL target: trước khi mở ghi, tạo trigger và bật event (strand objects apply --phase post); cần -c. Tắt event_scheduler trên source khi fence. Lỗi thì dừng, target vẫn read-only")
 	cmd.Flags().StringVar(&promoteObjectsFrom, "objects-from", "", "Với --objects-post: đọc định nghĩa từ thư mục strand objects export (khi source không còn truy cập được)")
-	cmd.Flags().StringSliceVar(&promoteSchemas, "schemas", []string{"public"}, "Danh sách schema PostgreSQL chứa bảng và sequence cần promote")
+	cmd.Flags().StringSliceVar(&promoteSchemas, "schemas", []string{"public"}, "Danh sách schema PostgreSQL chứa bảng và sequence cần promote (mặc định với -c: các schema target của pipeline, suy ra từ tables.include/rename; không có -c: public)")
 
 	cmd.AddCommand(newPromoteRollbackCmd())
 	return cmd
@@ -488,4 +496,26 @@ func cutoverEvents(s *objects.Set) []string {
 		}
 	}
 	return out
+}
+
+// pipelineSchemas: the PostgreSQL target schemas promote and promote rollback act on when --schemas is not
+// given. With the pipeline config they are derived from it (a MySQL source database lands in the target
+// schema of the same name, not in public); without it, or when nothing can be derived, public with a warning.
+func pipelineSchemas(ctx context.Context, targetDB *sql.DB, pcfg *config.Config, pipelineID string, warn io.Writer) ([]string, error) {
+	if pcfg == nil {
+		return []string{"public"}, nil
+	}
+	schemas, missing, err := promote.PipelineTargetSchemas(ctx, targetDB, pipelineID, pcfg.Tables.Include, pcfg.Tables.Exclude, pcfg.Tables.Rename)
+	if err != nil {
+		return nil, fmt.Errorf("derive the target schemas from the pipeline config (pass --schemas to set them): %w", err)
+	}
+	if len(missing) > 0 {
+		fmt.Fprintf(warn, "warning: pipeline schema(s) %s not found on the target; ignored\n", strings.Join(missing, ", "))
+	}
+	if len(schemas) == 0 {
+		fmt.Fprintln(warn, "warning: cannot derive the target schemas from tables.include/rename; using public (pass --schemas to set them)")
+		return []string{"public"}, nil
+	}
+	fmt.Fprintf(warn, "target schemas (from the pipeline config; --schemas overrides): %s\n", strings.Join(schemas, ", "))
+	return schemas, nil
 }

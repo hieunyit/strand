@@ -114,6 +114,13 @@ Stop the application's writes to the target (and point it back to the source) be
 					return fmt.Errorf("connect target DB (PG): %w", err)
 				}
 				defer db.Close()
+				if !cmd.Flags().Changed("schemas") {
+					s, err := pipelineSchemas(ctx, db, pcfg, rollbackPipelineID, cmd.ErrOrStderr())
+					if err != nil {
+						return err
+					}
+					rollbackSchemas = s
+				}
 				tgt = promote.NewPGTargetDriver(db, rollbackAppRole).WithSchemas(rollbackSchemas...).WithPipeline(rollbackPipelineID)
 				store = promote.NewPGStateStore(db)
 			} else {
@@ -195,7 +202,7 @@ Stop the application's writes to the target (and point it back to the source) be
 	cmd.Flags().StringVar(&rollbackPipelineID, "pipeline", "default", "pipeline name (default: name in -c)")
 	cmd.Flags().StringVar(&rollbackEngine, "engine", "auto", "target engine: mysql | pg | auto (from the DSN)")
 	cmd.Flags().StringVar(&rollbackAppRole, "app-role", "app_rw", "PostgreSQL target: application role held read-only again")
-	cmd.Flags().StringSliceVar(&rollbackSchemas, "schemas", []string{"public"}, "PostgreSQL target: schemas of the application tables")
+	cmd.Flags().StringSliceVar(&rollbackSchemas, "schemas", []string{"public"}, "PostgreSQL target: schemas of the application tables (default with -c: the pipeline's target schemas from tables.include/rename; without -c: public)")
 	cmd.Flags().StringSliceVar(&rollbackSourceAppRoles, "source-app-roles", nil, "PostgreSQL source: roles the fence set NOLOGIN (LOGIN again)")
 	cmd.Flags().BoolVar(&rollbackForce, "force", false, "roll back even when the target took writes since promote (they stay on the target only)")
 	return cmd
