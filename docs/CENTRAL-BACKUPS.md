@@ -870,10 +870,12 @@ maintenance tick, also for a job disabled after the crash. `POST /api/v1/backup-
 
 `window_minutes`: a run not started within this many minutes of its due time
 (scheduler down, standby, or no concurrency slot free) is recorded as status
-`missed`, not run late, and the next occurrence is scheduled; the `missed`
-notification is sent. 0 = run whenever possible (catch-up, as before).
-`jitter_seconds` delays each start by a random 0..N seconds (never past the
-window). `STRAND_BACKUP_MAX_CONCURRENT` (default 2, 0 = unlimited) and
+`missed`, not run late, and the next occurrence is scheduled (also when the
+missed run was a retry); the `missed` notification is sent. 0 = run whenever
+possible (catch-up, as before). `jitter_seconds` delays each start by a random
+0..N seconds, drawn inside the window: with a window, N is capped to the window
+less 30 s, so a jitter longer than the window never turns runs into `missed`.
+`STRAND_BACKUP_MAX_CONCURRENT` (default 2, 0 = unlimited) and
 `STRAND_BACKUP_MAX_PER_HOST` (default 1, 0 = unlimited; host = connection
 host:port) are enforced across all scheduler processes of the active instance
 through slots in the metadata database (renewed while a run lasts, expiring 90 s
