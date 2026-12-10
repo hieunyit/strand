@@ -193,7 +193,7 @@ func (g *binlogGuard) statement(text string) error {
 	toks := sqlTokens(text)
 	verb := firstWords(toks, 2)
 	if what := serverLevelStatement(toks); what != "" && (g.replay || g.db == g.src) {
-		// mysqlbinlog --database filters by the default database only: CREATE USER, GRANT, FLUSH ... run
+		// mysqlbinlog --database filters by the default database only: CREATE USER, GRANT ... run
 		// while the source was the default database are replayed, and they change the target server.
 		return fmt.Errorf("binlog statement at %s (%s) changes the server rather than tables of database %s; Strand never "+
 			"replays it into %s, so the restore was stopped before it. Restore to a target time before it, or replay the "+
@@ -260,7 +260,7 @@ func (g *binlogGuard) statement(text string) error {
 
 // serverLevelStatement names the statement when it changes the server rather than a database: accounts,
 // privileges and roles (GRANT ... ON db.* included: grants belong to the server, not the restored copy),
-// tablespaces, servers, logfile and resource groups, plugins, components and loadable functions, FLUSH,
+// tablespaces, servers, logfile and resource groups, plugins, components and loadable functions,
 // replication and binary log control, and global or persisted variables. It returns "" otherwise.
 func serverLevelStatement(toks []sqlTok) string {
 	words := make([]string, 0, 4)
@@ -280,7 +280,7 @@ func serverLevelStatement(toks []sqlTok) string {
 		return ""
 	}
 	switch words[0] {
-	case "GRANT", "REVOKE", "FLUSH", "PURGE", "SHUTDOWN", "RESTART":
+	case "GRANT", "REVOKE", "PURGE", "SHUTDOWN", "RESTART":
 		return words[0]
 	case "INSTALL", "UNINSTALL":
 		if w(1) == "PLUGIN" || w(1) == "COMPONENT" {

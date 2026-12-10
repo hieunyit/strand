@@ -155,8 +155,6 @@ func TestBinlogGuardRefusesServerLevelStatements(t *testing.T) {
 		"CREATE RESOURCE GROUP rg TYPE = USER",
 		"SET RESOURCE GROUP rg",
 		"CREATE AGGREGATE FUNCTION f RETURNS INTEGER SONAME 'f.so'",
-		"FLUSH PRIVILEGES",
-		"flush tables",
 		"CHANGE MASTER TO MASTER_HOST='h'",
 		"CHANGE REPLICATION SOURCE TO SOURCE_HOST='h'",
 		"RESET MASTER",
@@ -195,6 +193,8 @@ func TestBinlogGuardRefusesServerLevelStatements(t *testing.T) {
 		binlogQuery("1400", "shop", "CREATE TABLE users (id int, user varchar(10), soname int)") +
 		binlogQuery("1450", "shop", "INSERT INTO orders (v) VALUES ('GRANT ALL ON *.*') -- FLUSH PRIVILEGES") +
 		binlogQuery("1500", "shop", "CREATE DEFINER=`root`@`localhost` FUNCTION f() RETURNS int DETERMINISTIC RETURN 1") +
+		// FLUSH PRIVILEGES / FLUSH TABLES only reload server state: harmless on the restore target.
+		binlogQuery("1550", "shop", "FLUSH PRIVILEGES") + binlogQuery("1600", "shop", "flush tables") +
 		binlogTail
 	for _, replay := range []bool{false, true} {
 		if _, _, err := runGuard(t, ok, "shop", "shop", server, replay); err != nil {

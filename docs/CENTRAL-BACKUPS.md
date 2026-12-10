@@ -695,7 +695,7 @@ exist, the directory must be empty — and the source is never written:
     so it would reach the target server): `CREATE`/`ALTER`/`DROP`/`RENAME USER`,
     `GRANT`, `REVOKE`, roles, `SET PASSWORD`, `SET DEFAULT ROLE`, tablespaces,
     logfile groups, `CREATE SERVER`, resource groups, `INSTALL`/`UNINSTALL
-    PLUGIN`/`COMPONENT`, `CREATE FUNCTION ... SONAME`, `FLUSH`, `CHANGE MASTER`/
+    PLUGIN`/`COMPONENT`, `CREATE FUNCTION ... SONAME`, `CHANGE MASTER`/
     `CHANGE REPLICATION SOURCE`, `RESET MASTER`, `PURGE BINARY LOGS`, replica
     start/stop, `ALTER INSTANCE`, and `SET GLOBAL`/`SET PERSIST`. `GRANT ... ON
     <db>.*` for the restored database itself is refused too: accounts and grants
