@@ -87,13 +87,33 @@ func StripGTIDPurged(dump []byte) []byte {
 
 // --- MySQL Partial Restore Stream Filter ---
 
+// myIdentRE matches one MySQL identifier as mysqldump writes it in its section comments and trigger
+// statements: backtick-quoted (a doubled backtick escapes one), double-quoted (ANSI_QUOTES, "" escapes a quote),
+// single-quoted, or bare. A quoted name may contain spaces, so it must not stop at whitespace: `order items`
+// is one table, not `order`.
+const myIdentRE = "(?:`((?:[^`]|``)*)`" + `|"((?:[^"]|"")*)"|'((?:[^']|'')*)'|([^\s` + "`" + `"']+))`
+
 var (
-	myTableStructureRE = regexp.MustCompile(`^-- Table structure for table [` + "`" + `"'']?([^` + "`" + `"' \t\r\n]+)`)
-	myTableDataRE      = regexp.MustCompile(`^-- Dumping data for table [` + "`" + `"'']?([^` + "`" + `"' \t\r\n]+)`)
-	myViewStructureRE  = regexp.MustCompile(`^-- (?:Temporary|Final) view structure for view [` + "`" + `"'']?([^` + "`" + `"' \t\r\n]+)`)
+	myTableStructureRE = regexp.MustCompile(`^-- Table structure for table ` + myIdentRE + `\s*$`)
+	myTableDataRE      = regexp.MustCompile(`^-- Dumping data for table ` + myIdentRE + `\s*$`)
+	myViewStructureRE  = regexp.MustCompile(`^-- (?:Temporary|Final) view structure for view ` + myIdentRE + `\s*$`)
 	mySectionHeaderRE  = regexp.MustCompile(`^-- (?:Table structure|Dumping data|Temporary view|Final view|Dumping events|Dumping routines|Dumping triggers|Current Database|Position to start)`)
-	myTriggerOnTableRE = regexp.MustCompile(`(?i)\bTRIGGER\s+[` + "`" + `"'']?([^` + "`" + `"' \t\r\n]+)[` + "`" + `"'']?\s+.*?\bON\s+[` + "`" + `"'']?([^` + "`" + `"' \t\r\n]+)`)
+	myTriggerOnTableRE = regexp.MustCompile(`(?is)\bTRIGGER\s+` + myIdentRE + `\s+.*?\bON\s+` + myIdentRE)
 )
+
+// myIdent returns the unescaped identifier captured by the myIdentRE that starts at group i of m.
+func myIdent(m []string, i int) string {
+	switch {
+	case m[i+3] != "":
+		return m[i+3]
+	case m[i] != "":
+		return strings.ReplaceAll(m[i], "``", "`")
+	case m[i+1] != "":
+		return strings.ReplaceAll(m[i+1], `""`, `"`)
+	default:
+		return strings.ReplaceAll(m[i+2], "''", "'")
+	}
+}
 
 var myCurrentDatabaseRE = regexp.MustCompile("^-- Current Database: `((?:[^`]|``)*)`")
 
@@ -204,21 +224,21 @@ func (f *mysqlPartialFilter) Read(p []byte) (int, error) {
 			trimmed := strings.TrimSpace(lineStr)
 
 			// Section start detection
-			if m := myTableStructureRE.FindStringSubmatch(trimmed); len(m) > 1 {
+			if m := myTableStructureRE.FindStringSubmatch(trimmed); m != nil {
 				f.flushTrigger()
-				f.inDropSec = !f.see(m[1])
+				f.inDropSec = !f.see(myIdent(m, 1))
 				if !f.inDropSec {
 					f.out.Write(line)
 				}
-			} else if m := myTableDataRE.FindStringSubmatch(trimmed); len(m) > 1 {
+			} else if m := myTableDataRE.FindStringSubmatch(trimmed); m != nil {
 				f.flushTrigger()
-				f.inDropSec = !f.isSelected(m[1])
+				f.inDropSec = !f.isSelected(myIdent(m, 1))
 				if !f.inDropSec {
 					f.out.Write(line)
 				}
-			} else if m := myViewStructureRE.FindStringSubmatch(trimmed); len(m) > 1 {
+			} else if m := myViewStructureRE.FindStringSubmatch(trimmed); m != nil {
 				f.flushTrigger()
-				f.inDropSec = !f.see(m[1])
+				f.inDropSec = !f.see(myIdent(m, 1))
 				if !f.inDropSec {
 					f.out.Write(line)
 				}
@@ -271,8 +291,8 @@ func (f *mysqlPartialFilter) flushTrigger() {
 	f.inTriggerBlock = false
 
 	m := myTriggerOnTableRE.FindStringSubmatch(bufStr)
-	if len(m) > 2 {
-		if f.isSelected(m[2]) {
+	if m != nil {
+		if f.isSelected(myIdent(m, 5)) {
 			f.out.WriteString(bufStr)
 		}
 	} else {
@@ -299,7 +319,8 @@ func unquotePGIdent(s string) string {
 	return s
 }
 
-// splitPGQualifiedIdent splits a qualified PostgreSQL identifier into its unquoted components.
+// splitPGQualifiedIdent splits a qualified PostgreSQL identifier into its unquoted components. Whitespace
+// is part of a name (a selected object may be written unquoted, e.g. `public.order items`).
 // e.g. `"my schema"."Customers"` -> ["my schema", "Customers"]
 // e.g. `public.orders` -> ["public", "orders"]
 func splitPGQualifiedIdent(s string) []string {
@@ -330,7 +351,7 @@ func splitPGQualifiedIdent(s string) []string {
 			} else if ch == '.' {
 				parts = append(parts, current.String())
 				current.Reset()
-			} else if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '(' || ch == ')' || ch == ',' || ch == ';' {
+			} else if ch == '(' || ch == ')' || ch == ',' || ch == ';' {
 				break
 			} else {
 				current.WriteByte(ch)
@@ -385,13 +406,17 @@ func parsePGCommentHeader(line string) (pgCommentHeader, bool) {
 	return h, true
 }
 
+// pgQualIdentRE matches a possibly qualified PostgreSQL identifier as pg_dump writes it in DDL: each part is
+// either double-quoted (and may then contain spaces, dots and "" escapes) or bare.
+const pgQualIdentRE = `(?:"(?:[^"]|"")*"|[^\s"(),;.]+)(?:\.(?:"(?:[^"]|"")*"|[^\s"(),;.]+))*`
+
 var (
-	pgIndexOnRE       = regexp.MustCompile(`(?i)\bON\s+(?:ONLY\s+)?([^\s(]+)`)
-	pgSeqOwnedByRE    = regexp.MustCompile(`(?i)\bOWNED\s+BY\s+([^\s;]+)`)
-	pgAlterTableRE    = regexp.MustCompile(`(?i)ALTER\s+TABLE\s+(?:ONLY\s+)?([^\s]+)`)
-	pgNextvalRE       = regexp.MustCompile(`(?i)nextval\('([^']+)'::regclass\)`)
-	pgAddConstraintRE = regexp.MustCompile(`(?i)ADD\s+CONSTRAINT\s+([^\s(]+)`)
-	pgReferencesRE    = regexp.MustCompile(`(?i)REFERENCES\s+([^\s(]+)`)
+	pgIndexOnRE       = regexp.MustCompile(`(?i)\bON\s+(?:ONLY\s+)?(` + pgQualIdentRE + `)`)
+	pgSeqOwnedByRE    = regexp.MustCompile(`(?i)\bOWNED\s+BY\s+(` + pgQualIdentRE + `)`)
+	pgAlterTableRE    = regexp.MustCompile(`(?i)ALTER\s+TABLE\s+(?:ONLY\s+)?(` + pgQualIdentRE + `)`)
+	pgNextvalRE       = regexp.MustCompile(`(?i)nextval\('((?:[^']|'')+)'::regclass\)`)
+	pgAddConstraintRE = regexp.MustCompile(`(?i)ADD\s+CONSTRAINT\s+(` + pgQualIdentRE + `)`)
+	pgReferencesRE    = regexp.MustCompile(`(?i)REFERENCES\s+(` + pgQualIdentRE + `)`)
 )
 
 // parsePGSchemaMetadata parses the DDL schema stream of pg_restore -s -f - into PGTOCInfo.
@@ -463,7 +488,7 @@ func parsePGSchemaMetadata(schemaDDL []byte) (PGTOCInfo, error) {
 					tableSchema = "public"
 				}
 
-				seqParts := splitPGQualifiedIdent(mNext[1])
+				seqParts := splitPGQualifiedIdent(strings.ReplaceAll(mNext[1], "''", "'"))
 				seqSchema, seqName := h.Schema, ""
 				if len(seqParts) >= 2 {
 					seqSchema = seqParts[0]
@@ -554,10 +579,89 @@ func parsePGSchemaMetadata(schemaDDL []byte) (PGTOCInfo, error) {
 	return info, scanner.Err()
 }
 
+// pgTOCEntry is one entry line of `pg_restore -l`: "dumpId; tableoid oid DESC namespace tag owner". The
+// namespace, tag and owner are printed unquoted, so a name with spaces ("order items") cannot be split off
+// by whitespace: the entry keeps "namespace tag" whole and FilterPGTOC matches it against known names.
+type pgTOCEntry struct {
+	desc  string // "TABLE", "TABLE DATA", "FK CONSTRAINT", ...
+	body  string // "namespace tag"
+	owner string
+}
+
+// pgTOCDescs are the multi-word entry types of pg_dump, longest first, so "TABLE DATA" is not read as
+// "TABLE" and "DEFAULT ACL" not as "DEFAULT".
+var pgTOCDescs = []string{
+	"MATERIALIZED VIEW DATA", "SEQUENCE OWNED BY", "PUBLICATION TABLES IN SCHEMA", "PUBLICATION TABLE",
+	"MATERIALIZED VIEW", "FK CONSTRAINT", "CHECK CONSTRAINT", "EVENT TRIGGER", "FOREIGN TABLE", "TABLE ATTACH",
+	"INDEX ATTACH", "LARGE OBJECT", "SEQUENCE SET", "TABLE DATA", "ROW SECURITY", "DEFAULT ACL",
+}
+
+func parsePGTOCLine(line string) (pgTOCEntry, bool) {
+	s := strings.TrimRight(strings.TrimLeft(line, " \t"), "\r\n")
+	if s == "" || s[0] == ';' {
+		return pgTOCEntry{}, false
+	}
+	_, s, ok := strings.Cut(s, ";")
+	if !ok {
+		return pgTOCEntry{}, false
+	}
+	s = strings.TrimLeft(s, " ")
+	// tableoid and oid
+	for i := 0; i < 2; i++ {
+		if _, s, ok = strings.Cut(s, " "); !ok {
+			return pgTOCEntry{}, false
+		}
+	}
+	var e pgTOCEntry
+	for _, d := range pgTOCDescs {
+		if strings.HasPrefix(s, d+" ") {
+			e.desc, s = d, s[len(d)+1:]
+			break
+		}
+	}
+	if e.desc == "" {
+		if e.desc, s, ok = strings.Cut(s, " "); !ok {
+			return pgTOCEntry{}, false
+		}
+	}
+	// The owner is the last field (empty for some entries, which then end in a space).
+	if i := strings.LastIndexByte(s, ' '); i >= 0 {
+		e.body, e.owner = s[:i], s[i+1:]
+	} else {
+		e.body = s
+	}
+	return e, true
+}
+
+// pgCutIdent splits a leading identifier as pg_dump's fmtId writes it (double-quoted or bare) off s.
+func pgCutIdent(s string) (ident, rest string) {
+	if strings.HasPrefix(s, `"`) {
+		for i := 1; i < len(s); i++ {
+			if s[i] == '"' {
+				if i+1 < len(s) && s[i+1] == '"' {
+					i++
+					continue
+				}
+				return unquotePGIdent(s[:i+1]), s[i+1:]
+			}
+		}
+		return unquotePGIdent(s), ""
+	}
+	if i := strings.IndexByte(s, ' '); i >= 0 {
+		return s[:i], s[i:]
+	}
+	return s, ""
+}
+
 // FilterPGTOC filters the raw output of `pg_restore -l` to keep only the selected tables and their
 // dependent objects (TABLE DATA, SEQUENCE, SEQUENCE OWNED BY, SEQUENCE SET, DEFAULT, CONSTRAINT,
-// INDEX, TRIGGER, COMMENT, POLICY, ROW SECURITY, and needed SCHEMAs). FK constraints to unselected
+// INDEX, TRIGGER, COMMENT, ACL, POLICY, ROW SECURITY, and needed SCHEMAs). FK constraints to unselected
 // tables are dropped and returned as warnings. If any selected table is not found, an error is returned.
+//
+// Names in the listing are unquoted and may contain spaces, so names are never split on whitespace:
+// a schema is matched against the schemas of the listing, and a table against the tables of the
+// listing (the longest one that fits wins, so "order items_pkey" of table "order items" never belongs
+// to table "order").
 func FilterPGTOC(toc []byte, selectedObjects []string, info PGTOCInfo) ([]byte, []string, error) {
 	if info.FKReferences == nil {
 		info.FKReferences = make(map[string]string)
@@ -569,247 +673,234 @@ func FilterPGTOC(toc []byte, selectedObjects []string, info PGTOCInfo) ([]byte, 
 		info.IndexTables = make(map[string]string)
 	}
 
-	normalizeTable := func(schema, table string) string {
-		schema = unquotePGIdent(schema)
-		table = unquotePGIdent(table)
+	normSchema := func(schema string) string {
 		if schema == "" || schema == "-" {
-			schema = "public"
+			return "public"
 		}
-		return schema + "." + table
+		return schema
 	}
 
-	normalizeObj := func(obj string) string {
+	normalizeObj := func(obj string) (schema, table string) {
 		obj = strings.TrimSpace(obj)
 		if obj == "" {
-			return ""
+			return "", ""
 		}
 		parts := splitPGQualifiedIdent(obj)
-		if len(parts) == 0 {
-			return ""
+		switch len(parts) {
+		case 0:
+			return "", ""
+		case 1:
+			return "public", parts[0]
+		default:
+			return normSchema(parts[0]), parts[1]
 		}
-		if len(parts) == 1 {
-			return "public." + parts[0]
-		}
-		return parts[0] + "." + parts[1]
 	}
 
 	selectedSet := make(map[string]bool, len(selectedObjects))
+	knownSchemas := map[string]bool{"public": true, "-": true}
 	for _, obj := range selectedObjects {
-		norm := normalizeObj(obj)
-		if norm != "" {
-			selectedSet[norm] = true
+		if schema, table := normalizeObj(obj); table != "" {
+			selectedSet[schema+"."+table] = true
+			knownSchemas[schema] = true
 		}
 	}
-
 	isTableSelected := func(schema, table string) bool {
-		return selectedSet[normalizeTable(schema, table)]
+		return selectedSet[normSchema(schema)+"."+table]
+	}
+	selectedOwner := func(owner string) bool {
+		if owner == "" {
+			return false
+		}
+		if !strings.Contains(owner, ".") {
+			owner = "public." + owner
+		}
+		return selectedSet[owner]
 	}
 
-	neededSchemas := make(map[string]bool)
-	seenTables := make(map[string]bool)
-
-	// First pass: find which tables exist and which schemas are needed
+	var lines []string
+	var entries []*pgTOCEntry
 	scanner := bufio.NewScanner(bytes.NewReader(toc))
+	scanner.Buffer(make([]byte, 0, 64*1024), 16<<20)
 	for scanner.Scan() {
 		line := scanner.Text()
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, ";") || trimmed == "" {
-			continue
-		}
-		parts := strings.SplitN(trimmed, ";", 2)
-		if len(parts) < 2 {
-			continue
-		}
-		fields := strings.Fields(parts[1])
-		if len(fields) < 3 {
-			continue
-		}
-		desc := fields[2]
-		switch desc {
-		case "TABLE", "VIEW":
-			if len(fields) >= 5 {
-				schema, table := fields[3], fields[4]
-				normKey := normalizeTable(schema, table)
-				seenTables[normKey] = true
-				if isTableSelected(schema, table) {
-					normSchema := unquotePGIdent(schema)
-					if normSchema == "" || normSchema == "-" {
-						normSchema = "public"
-					}
-					neededSchemas[normSchema] = true
+		lines = append(lines, line)
+		if e, ok := parsePGTOCLine(line); ok {
+			entries = append(entries, &e)
+			if e.desc == "SCHEMA" {
+				if _, name, ok := strings.Cut(e.body, " "); ok {
+					knownSchemas[name] = true
 				}
 			}
+		} else {
+			entries = append(entries, nil)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	// splitSchema splits "namespace rest" at the longest known schema.
+	splitSchema := func(body string) (schema, rest string) {
+		best := -1
+		for s := range knownSchemas {
+			if len(s) > best && strings.HasPrefix(body, s+" ") {
+				best, schema, rest = len(s), s, body[len(s)+1:]
+			}
+		}
+		if best < 0 {
+			schema, rest, _ = strings.Cut(body, " ")
+		}
+		return normSchema(schema), rest
+	}
+
+	// First pass: find which tables exist and which schemas are needed.
+	seenTables := make(map[string]map[string]bool) // schema -> tables
+	neededSchemas := make(map[string]bool)
+	for _, e := range entries {
+		if e == nil || (e.desc != "TABLE" && e.desc != "VIEW") {
+			continue
+		}
+		schema, table := splitSchema(e.body)
+		if seenTables[schema] == nil {
+			seenTables[schema] = map[string]bool{}
+		}
+		seenTables[schema][table] = true
+		if isTableSelected(schema, table) {
+			neededSchemas[schema] = true
 		}
 	}
 
-	// Verify all selected objects exist
+	// Verify all selected objects exist.
 	for _, obj := range selectedObjects {
-		norm := normalizeObj(obj)
-		if norm == "" {
+		schema, table := normalizeObj(obj)
+		if table == "" {
 			continue
 		}
-		if !seenTables[norm] {
+		if !seenTables[schema][table] {
 			return nil, nil, fmt.Errorf("table %q not found in backup", obj)
 		}
 	}
 
-	// Second pass: filter items
+	// splitTable splits "table name" (a CONSTRAINT, DEFAULT, TRIGGER, POLICY or FK CONSTRAINT tag) at the
+	// longest table of the schema it starts with.
+	splitTable := func(schema, rest string) (table, name string) {
+		best := -1
+		for t := range seenTables[schema] {
+			if len(t) > best && strings.HasPrefix(rest, t+" ") {
+				best, table, name = len(t), t, rest[len(t)+1:]
+			}
+		}
+		if best < 0 {
+			table, name, _ = strings.Cut(rest, " ")
+		}
+		return table, name
+	}
+
+	seqOwner := func(schema, seqName string) string {
+		if o := info.SequenceOwners[schema+"."+seqName]; o != "" {
+			return o
+		}
+		return info.SequenceOwners[seqName]
+	}
+	indexTable := func(schema, indexName string) string {
+		if t := info.IndexTables[schema+"."+indexName]; t != "" {
+			return t
+		}
+		return info.IndexTables[indexName]
+	}
+
+	// keepObjectRef reports whether a COMMENT or ACL tag ("TABLE name", "COLUMN tbl.col",
+	// "CONSTRAINT c ON tbl", ...) of an object in schema belongs to a selected table. pg_dump writes
+	// these tags with quoted identifiers.
+	keepObjectRef := func(schema, tag string) bool {
+		for _, kind := range []string{"MATERIALIZED VIEW ", "FOREIGN TABLE ", "TABLE ", "VIEW "} {
+			if strings.HasPrefix(tag, kind) {
+				return isTableSelected(schema, unquotePGIdent(tag[len(kind):]))
+			}
+		}
+		switch {
+		case strings.HasPrefix(tag, "COLUMN "):
+			table, _ := pgCutIdent(tag[len("COLUMN "):])
+			return isTableSelected(schema, table)
+		case strings.HasPrefix(tag, "SEQUENCE "):
+			return selectedOwner(seqOwner(schema, unquotePGIdent(tag[len("SEQUENCE "):])))
+		case strings.HasPrefix(tag, "INDEX "):
+			return selectedOwner(indexTable(schema, unquotePGIdent(tag[len("INDEX "):])))
+		}
+		for _, kind := range []string{"CONSTRAINT ", "TRIGGER ", "POLICY ", "RULE "} {
+			if strings.HasPrefix(tag, kind) {
+				_, rest := pgCutIdent(tag[len(kind):])
+				if strings.HasPrefix(rest, " ON ") {
+					return isTableSelected(schema, unquotePGIdent(rest[len(" ON "):]))
+				}
+				return false
+			}
+		}
+		return false
+	}
+
+	// Second pass: filter items.
 	var out bytes.Buffer
 	var warnings []string
-	scanner = bufio.NewScanner(bytes.NewReader(toc))
-
-	for scanner.Scan() {
-		line := scanner.Text()
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, ";") || trimmed == "" {
+	for i, line := range lines {
+		e := entries[i]
+		if e == nil {
 			out.WriteString(line + "\n")
 			continue
 		}
-		parts := strings.SplitN(trimmed, ";", 2)
-		if len(parts) < 2 {
-			out.WriteString(line + "\n")
-			continue
-		}
-		fields := strings.Fields(parts[1])
-		if len(fields) < 3 {
-			out.WriteString(line + "\n")
-			continue
-		}
-		desc := fields[2]
-
 		keep := false
-
-		switch desc {
+		switch e.desc {
 		case "SCHEMA":
-			// fields: [catId, objId, "SCHEMA", "-", schemaName, owner]
-			if len(fields) >= 5 {
-				schemaName := unquotePGIdent(fields[4])
-				keep = neededSchemas[schemaName]
-			}
+			// "- schemaName"
+			_, name, _ := strings.Cut(e.body, " ")
+			keep = neededSchemas[name]
 
-		case "TABLE", "VIEW":
-			// fields: [catId, objId, "TABLE", schema, tableName, owner]
-			if len(fields) >= 5 {
-				keep = isTableSelected(fields[3], fields[4])
-			}
-		}
+		case "TABLE", "VIEW", "TABLE DATA", "ROW SECURITY":
+			schema, table := splitSchema(e.body)
+			keep = isTableSelected(schema, table)
 
-		// Handle multi-word desc
-		descCombined := desc
-		if desc == "TABLE" && len(fields) >= 4 && fields[3] == "DATA" {
-			descCombined = "TABLE DATA"
-			// fields: [catId, objId, "TABLE", "DATA", schema, tableName, owner]
-			if len(fields) >= 6 {
-				keep = isTableSelected(fields[4], fields[5])
-			}
-		} else if desc == "SEQUENCE" && len(fields) >= 5 && fields[3] == "OWNED" && fields[4] == "BY" {
-			descCombined = "SEQUENCE OWNED BY"
-			// fields: [catId, objId, "SEQUENCE", "OWNED", "BY", schema, seqName, owner]
-			if len(fields) >= 7 {
-				schema, seqName := unquotePGIdent(fields[5]), unquotePGIdent(fields[6])
-				seqKey := normalizeTable(schema, seqName)
-				ownerTable := info.SequenceOwners[seqKey]
-				if ownerTable == "" {
-					ownerTable = info.SequenceOwners[seqName]
-				}
-				if ownerTable != "" {
-					if !strings.Contains(ownerTable, ".") {
-						ownerTable = "public." + ownerTable
-					}
-					keep = selectedSet[ownerTable]
-				} else {
-					warnings = append(warnings, fmt.Sprintf("sequence %s.%s dropped: owning table could not be resolved", schema, seqName))
-					keep = false
-				}
-			}
-		} else if desc == "SEQUENCE" && len(fields) >= 4 && fields[3] == "SET" {
-			descCombined = "SEQUENCE SET"
-			// fields: [catId, objId, "SEQUENCE", "SET", schema, seqName, owner]
-			if len(fields) >= 6 {
-				schema, seqName := unquotePGIdent(fields[4]), unquotePGIdent(fields[5])
-				seqKey := normalizeTable(schema, seqName)
-				ownerTable := info.SequenceOwners[seqKey]
-				if ownerTable == "" {
-					ownerTable = info.SequenceOwners[seqName]
-				}
-				if ownerTable != "" {
-					if !strings.Contains(ownerTable, ".") {
-						ownerTable = "public." + ownerTable
-					}
-					keep = selectedSet[ownerTable]
-				} else {
-					warnings = append(warnings, fmt.Sprintf("sequence %s.%s dropped: owning table could not be resolved", schema, seqName))
-					keep = false
-				}
-			}
-		} else if desc == "SEQUENCE" && len(fields) >= 5 {
-			// fields: [catId, objId, "SEQUENCE", schema, seqName, owner]
-			schema, seqName := unquotePGIdent(fields[3]), unquotePGIdent(fields[4])
-			seqKey := normalizeTable(schema, seqName)
-			ownerTable := info.SequenceOwners[seqKey]
-			if ownerTable == "" {
-				ownerTable = info.SequenceOwners[seqName]
-			}
-			if ownerTable != "" {
-				if !strings.Contains(ownerTable, ".") {
-					ownerTable = "public." + ownerTable
-				}
-				keep = selectedSet[ownerTable]
+		case "DEFAULT", "CONSTRAINT", "TRIGGER", "POLICY":
+			// "schema table name"
+			schema, rest := splitSchema(e.body)
+			table, _ := splitTable(schema, rest)
+			keep = isTableSelected(schema, table)
+
+		case "SEQUENCE", "SEQUENCE OWNED BY", "SEQUENCE SET":
+			schema, seqName := splitSchema(e.body)
+			if ownerTable := seqOwner(schema, seqName); ownerTable != "" {
+				keep = selectedOwner(ownerTable)
 			} else {
 				warnings = append(warnings, fmt.Sprintf("sequence %s.%s dropped: owning table could not be resolved", schema, seqName))
-				keep = false
 			}
-		} else if desc == "DEFAULT" {
-			// fields: [catId, objId, "DEFAULT", schema, tableName, colName, owner]
-			if len(fields) >= 5 {
-				keep = isTableSelected(fields[3], fields[4])
-			}
-		} else if desc == "CONSTRAINT" && len(fields) >= 5 {
-			// fields: [catId, objId, "CONSTRAINT", schema, tableName, constraintName, owner]
-			keep = isTableSelected(fields[3], fields[4])
-		} else if desc == "FK" && len(fields) >= 4 && fields[3] == "CONSTRAINT" {
-			descCombined = "FK CONSTRAINT"
-			// fields: [catId, objId, "FK", "CONSTRAINT", schema, tableName, constraintName, owner]
-			if len(fields) >= 7 {
-				schema, table, constraintName := unquotePGIdent(fields[4]), unquotePGIdent(fields[5]), unquotePGIdent(fields[6])
-				if isTableSelected(schema, table) {
-					fkKey := normalizeTable(schema, table) + "." + constraintName
-					refTable := info.FKReferences[fkKey]
-					if refTable == "" {
-						refTable = info.FKReferences[table+"."+constraintName]
+
+		case "FK CONSTRAINT":
+			schema, rest := splitSchema(e.body)
+			table, constraintName := splitTable(schema, rest)
+			if isTableSelected(schema, table) {
+				refTable := info.FKReferences[schema+"."+table+"."+constraintName]
+				if refTable == "" {
+					refTable = info.FKReferences[table+"."+constraintName]
+				}
+				if refTable == "" {
+					refTable = info.FKReferences[constraintName]
+				}
+				switch {
+				case refTable == "":
+					warnings = append(warnings, fmt.Sprintf("foreign key constraint %s on %s.%s dropped: referenced table could not be resolved", constraintName, schema, table))
+				case selectedOwner(refTable):
+					keep = true
+				default:
+					if !strings.Contains(refTable, ".") {
+						refTable = "public." + refTable
 					}
-					if refTable == "" {
-						refTable = info.FKReferences[constraintName]
-					}
-					if refTable == "" {
-						warnings = append(warnings, fmt.Sprintf("foreign key constraint %s on %s.%s dropped: referenced table could not be resolved", constraintName, schema, table))
-						keep = false
-					} else {
-						if !strings.Contains(refTable, ".") {
-							refTable = "public." + refTable
-						}
-						if selectedSet[refTable] {
-							keep = true
-						} else {
-							warnings = append(warnings, fmt.Sprintf("foreign key constraint %s on %s.%s dropped: referenced table %s is not selected", constraintName, schema, table, refTable))
-							keep = false
-						}
-					}
+					warnings = append(warnings, fmt.Sprintf("foreign key constraint %s on %s.%s dropped: referenced table %s is not selected", constraintName, schema, table, refTable))
 				}
 			}
-		} else if desc == "INDEX" && len(fields) >= 5 {
-			// fields: [catId, objId, "INDEX", schema, indexName, owner]
-			schema, indexName := unquotePGIdent(fields[3]), unquotePGIdent(fields[4])
-			idxKey := normalizeTable(schema, indexName)
-			table := info.IndexTables[idxKey]
-			if table == "" {
-				table = info.IndexTables[indexName]
-			}
-			if table != "" {
-				if !strings.Contains(table, ".") {
-					table = "public." + table
-				}
-				keep = selectedSet[table]
+
+		case "INDEX":
+			schema, indexName := splitSchema(e.body)
+			if table := indexTable(schema, indexName); table != "" {
+				keep = selectedOwner(table)
 			} else {
 				// If index cannot be resolved, check if it's a primary key index on a selected table
 				for sel := range selectedSet {
@@ -822,39 +913,13 @@ func FilterPGTOC(toc []byte, selectedObjects []string, info PGTOCInfo) ([]byte, 
 					}
 				}
 				warnings = append(warnings, fmt.Sprintf("index %s.%s dropped: owning table could not be resolved", schema, indexName))
-				keep = false
 			}
-		} else if desc == "TRIGGER" && len(fields) >= 5 {
-			// fields: [catId, objId, "TRIGGER", schema, tableName, triggerName, owner]
-			keep = isTableSelected(fields[3], fields[4])
-		} else if desc == "POLICY" && len(fields) >= 5 {
-			// fields: [catId, objId, "POLICY", schema, tableName, policyName, owner]
-			keep = isTableSelected(fields[3], fields[4])
-		} else if desc == "ROW" && len(fields) >= 4 && fields[3] == "SECURITY" {
-			descCombined = "ROW SECURITY"
-			// fields: [catId, objId, "ROW", "SECURITY", schema, tableName, owner]
-			if len(fields) >= 6 {
-				keep = isTableSelected(fields[4], fields[5])
-			}
-		} else if desc == "COMMENT" {
-			// fields: [catId, objId, "COMMENT", schema, "TABLE", tableName, owner]
-			// or:     [catId, objId, "COMMENT", schema, "COLUMN", tableName.col, owner]
-			if len(fields) >= 6 {
-				schema := unquotePGIdent(fields[3])
-				kind := fields[4]
-				target := fields[5]
-				tableName := unquotePGIdent(target)
-				if kind == "COLUMN" {
-					parts := splitPGQualifiedIdent(target)
-					if len(parts) >= 2 {
-						tableName = parts[0]
-					}
-				}
-				keep = isTableSelected(schema, tableName)
-			}
-		}
 
-		_ = descCombined
+		case "COMMENT", "ACL":
+			// "schema KIND tag" ("-" as schema for objects outside a schema)
+			schema, tag := splitSchema(e.body)
+			keep = keepObjectRef(schema, tag)
+		}
 		if keep {
 			out.WriteString(line + "\n")
 		}
