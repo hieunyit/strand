@@ -1,0 +1,44 @@
+;
+; Archive created at 2026-12-10 00:26:57 UTC
+;     dbname: postgres
+;     TOC Entries: 34
+;     Compression: gzip
+;     Dump Version: 1.16-0
+;     Format: CUSTOM
+;     Integer: 4 bytes
+;     Offset: 8 bytes
+;     Dumped from database version: 17.11 (Debian 17.11-1.pgdg13+2)
+;     Dumped by pg_dump version: 17.11 (Debian 17.11-1.pgdg13+2)
+;
+;
+; Selected TOC Entries:
+;
+221; 1255 16410 FUNCTION public f() postgres
+218; 1259 16386 TABLE public order postgres
+3448; 0 0 COMMENT public TABLE "order" postgres
+3449; 0 0 ACL public TABLE "order" postgres
+220; 1259 16395 TABLE public order items postgres
+3450; 0 0 COMMENT public TABLE "order items" postgres
+3451; 0 0 COMMENT public COLUMN "order items".v postgres
+3452; 0 0 ACL public TABLE "order items" postgres
+3453; 0 0 ACL public COLUMN "order items".v postgres
+219; 1259 16394 SEQUENCE public order items_id_seq postgres
+3454; 0 0 SEQUENCE OWNED BY public order items_id_seq postgres
+3455; 0 0 ACL public SEQUENCE "order items_id_seq" postgres
+217; 1259 16385 SEQUENCE public order_id_seq postgres
+3456; 0 0 SEQUENCE OWNED BY public order_id_seq postgres
+3280; 2604 16389 DEFAULT public order id postgres
+3281; 2604 16398 DEFAULT public order items id postgres
+3438; 0 16386 TABLE DATA public order postgres
+3440; 0 16395 TABLE DATA public order items postgres
+3457; 0 0 SEQUENCE SET public order items_id_seq postgres
+3458; 0 0 SEQUENCE SET public order_id_seq postgres
+3286; 2606 16402 CONSTRAINT public order items order items_pkey postgres
+3459; 0 0 COMMENT public CONSTRAINT "order items_pkey" ON "order items" postgres
+3283; 2606 16393 CONSTRAINT public order order_pkey postgres
+3287; 1259 16408 INDEX public order items_v_idx postgres
+3284; 1259 16409 INDEX public order_v_idx postgres
+3289; 2620 16411 TRIGGER public order items trg x postgres
+3288; 2606 16403 FK CONSTRAINT public order items order items_order_id_fkey postgres
+3435; 0 16395 ROW SECURITY public order items postgres
+3436; 3256 16412 POLICY public order items p one postgres

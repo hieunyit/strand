@@ -30,7 +30,9 @@ import (
 	"strand/internal/backup"
 )
 
-var validRestoreObjectNameRE = regexp.MustCompile(`^[A-Za-z0-9_$.-]+$`)
+// validRestoreObjectNameRE allows single spaces inside a name ("order items"): such tables exist, are
+// listed among a backup's objects, and the partial-restore filters match them exactly.
+var validRestoreObjectNameRE = regexp.MustCompile(`^[A-Za-z0-9_$.-]+(?: [A-Za-z0-9_$.-]+)*$`)
 
 // ValidateRestoreObjects checks that restore object names are valid and count does not exceed 1000.
 func ValidateRestoreObjects(objects []string) error {
@@ -40,7 +42,7 @@ func ValidateRestoreObjects(objects []string) error {
 	for _, o := range objects {
 		o = strings.TrimSpace(o)
 		if o == "" || !validRestoreObjectNameRE.MatchString(o) {
-			return fmt.Errorf("invalid object name %q: must match [A-Za-z0-9_$.-]", o)
+			return fmt.Errorf("invalid object name %q: must match [A-Za-z0-9_$.-] (single spaces allowed inside)", o)
 		}
 	}
 	return nil

@@ -174,6 +174,17 @@ func TestPGDumpParallelAndPartialRestore(t *testing.T) {
 	mustExec(t, pgApp, "CREATE INDEX idx_orders_archive_created ON orders_archive(created_at)")
 	mustExec(t, pgApp, "INSERT INTO orders_archive (info) SELECT 'archive ' || g FROM generate_series(1, 40) g")
 
+	// Names with spaces: pg_restore -l prints them unquoted ("TABLE public order items postgres").
+	mustExec(t, pg.DB, "CREATE ROLE rpp_reader")
+	mustExec(t, pgApp, `CREATE TABLE "order" (id serial primary key, v text)`)
+	mustExec(t, pgApp, `CREATE TABLE "order items" (id serial primary key, order_id int references "order"(id), v text)`)
+	mustExec(t, pgApp, `CREATE INDEX "order items_v_idx" ON "order items"(v)`)
+	mustExec(t, pgApp, `INSERT INTO "order" (v) SELECT 'o' || g FROM generate_series(1, 5) g`)
+	mustExec(t, pgApp, `INSERT INTO "order items" (order_id, v) SELECT (g % 5) + 1, 'i' || g FROM generate_series(1, 7) g`)
+	mustExec(t, pgApp, `GRANT SELECT ON "order items" TO rpp_reader`)
+	mustExec(t, pgApp, `GRANT SELECT ON "order" TO rpp_reader`)
+	mustExec(t, pgApp, `COMMENT ON TABLE "order items" IS 'line items'`)
+
 	st := store.NewMem()
 	e := testEnv(t, vars, st)
 	ctx := context.Background()
@@ -281,6 +292,44 @@ func TestPGDumpParallelAndPartialRestore(t *testing.T) {
 		t.Fatalf("expected idx_orders_archive_created to not exist, got %d (err: %v)", archiveIdxCount, err)
 	}
 
+	// 2b. Partial restore of "order items": the table "order" must not come along, and the COMMENT of
+	// "order items" must. (Its ACL entry stays in the list too; pg_restore runs with --no-privileges.)
+	itemsTarget := ordersTarget
+	itemsTarget.Database = "app_order_items"
+	itemsTarget.Objects = []string{"order items"}
+	if err := e.Restore(ctx, plan, itemsTarget); err != nil {
+		t.Fatalf("Restore \"order items\" only: %v", err)
+	}
+	itemsDB := waitSQL(t, "pgx", fmt.Sprintf("postgres://postgres:pgpw@127.0.0.1:%d/app_order_items?sslmode=disable", pg.Port))
+	var itemsTables string
+	if err := itemsDB.QueryRow("SELECT string_agg(table_name, ',' ORDER BY table_name) FROM information_schema.tables WHERE table_schema = 'public'").Scan(&itemsTables); err != nil || itemsTables != "order items" {
+		t.Fatalf(`tables after restoring "order items": %q (err: %v)`, itemsTables, err)
+	}
+	var itemsRows int
+	var itemsComment string
+	if err := itemsDB.QueryRow(`SELECT (SELECT count(*) FROM "order items"), coalesce(obj_description('"order items"'::regclass, 'pg_class'), '')`).Scan(&itemsRows, &itemsComment); err != nil {
+		t.Fatal(err)
+	}
+	if itemsRows != 7 || itemsComment != "line items" {
+		t.Fatalf(`"order items": rows=%d comment=%q, want 7 "line items"`, itemsRows, itemsComment)
+	}
+
+	orderTarget := ordersTarget
+	orderTarget.Database = "app_order"
+	orderTarget.Objects = []string{"order"}
+	if err := e.Restore(ctx, plan, orderTarget); err != nil {
+		t.Fatalf("Restore \"order\" only: %v", err)
+	}
+	orderDB := waitSQL(t, "pgx", fmt.Sprintf("postgres://postgres:pgpw@127.0.0.1:%d/app_order?sslmode=disable", pg.Port))
+	var orderTables string
+	var orderRows int
+	if err := orderDB.QueryRow("SELECT string_agg(table_name, ',' ORDER BY table_name) FROM information_schema.tables WHERE table_schema = 'public'").Scan(&orderTables); err != nil || orderTables != "order" {
+		t.Fatalf(`tables after restoring "order": %q (err: %v)`, orderTables, err)
+	}
+	if err := orderDB.QueryRow(`SELECT count(*) FROM "order"`).Scan(&orderRows); err != nil || orderRows != 5 {
+		t.Fatalf(`"order" rows = %d (err: %v), want 5`, orderRows, err)
+	}
+
 	// 3. Full restore with threads=4 into NEW database "app_full"
 	fullTarget := RestoreTarget{
 		Conn: backup.ConnSpec{
@@ -345,6 +394,11 @@ func TestMySQLDumpPartialRestore(t *testing.T) {
 	for i := 1; i <= 20; i++ {
 		mustExec(t, my.DB, "INSERT INTO shop.t_one VALUES (?, ?)", i, fmt.Sprintf("one-%d", i))
 	}
+	// Names with spaces: mysqldump writes them backtick-quoted in its section comments.
+	mustExec(t, my.DB, "CREATE TABLE shop.`order` (id INT PRIMARY KEY, v VARCHAR(50))")
+	mustExec(t, my.DB, "CREATE TABLE shop.`order items` (id INT PRIMARY KEY, v VARCHAR(50))")
+	mustExec(t, my.DB, "INSERT INTO shop.`order` VALUES (1, 'o1'), (2, 'o2')")
+	mustExec(t, my.DB, "INSERT INTO shop.`order items` VALUES (1, 'i1'), (2, 'i2'), (3, 'i3')")
 	for i := 1; i <= 30; i++ {
 		mustExec(t, my.DB, "INSERT INTO shop.t_two VALUES (?, ?)", i, fmt.Sprintf("two-%d", i))
 	}
@@ -410,6 +464,19 @@ func TestMySQLDumpPartialRestore(t *testing.T) {
 	var rowCount int
 	if err := my.DB.QueryRow("SELECT count(*) FROM shop_partial.t_one").Scan(&rowCount); err != nil || rowCount != 20 {
 		t.Fatalf("t_one row count want 20, got %d (%v)", rowCount, err)
+	}
+
+	for _, tc := range []struct{ table, db string }{{"order items", "shop_items"}, {"order", "shop_order"}} {
+		target := partialTarget
+		target.Database = tc.db
+		target.Objects = []string{tc.table}
+		if err := e.Restore(ctx, plan, target); err != nil {
+			t.Fatalf("Restore %q: %v", tc.table, err)
+		}
+		var tables string
+		if err := my.DB.QueryRow("SELECT GROUP_CONCAT(TABLE_NAME ORDER BY TABLE_NAME) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?", tc.db).Scan(&tables); err != nil || tables != tc.table {
+			t.Fatalf("tables after restoring %q: %q (err: %v)", tc.table, tables, err)
+		}
 	}
 }
 

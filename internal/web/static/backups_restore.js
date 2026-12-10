@@ -497,11 +497,11 @@
         if (advanced) { advanced.open = true; }
         return false;
       }
-      var validRE = /^[A-Za-z0-9_$.-]+$/;
+      var validRE = /^[A-Za-z0-9_$.-]+(?: [A-Za-z0-9_$.-]+)*$/;
       for (var i = 0; i < objs.length; i++) {
         if (!validRE.test(objs[i])) {
           if (errObjects) {
-            errObjects.textContent = 'Invalid object name "' + objs[i] + '": must match [A-Za-z0-9_$.-]';
+            errObjects.textContent = 'Invalid object name "' + objs[i] + '": must match [A-Za-z0-9_$.-] (single spaces allowed inside)';
             errObjects.hidden = false;
           }
           if (advanced) { advanced.open = true; }
